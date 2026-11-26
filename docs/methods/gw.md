@@ -81,3 +81,58 @@ static W of the result. Restricted or unrestricted
 the SCF's PCM potential stays in the Fock matrix every cycle and the solute's
 response to its own added charge enters as a static operator from the
 screened reaction field ΔW, whose diagonal is Duchemin et al.'s Eq. (18).
+
+**The screened tadpole** — `screened_tadpole(mf, orbitals=None, ncore=0, df_coeff=None)`
+(`src/SingleReference/GW/screened_tadpole.py`) returns, for occupied orbitals of a closed-shell
+RHF, the one term of order 1/N_f that G0W0@HF leaves out, T_c = ⟨p|W_RPA(0)[δD_lin]|p⟩, beside
+the G0W0@HF root it corrects. δD_lin is the linearized-GW correlation density of Σ_c alone (the
+house's unrelaxed GW density on the RPA screening, whose ov block has no static term on HF) and
+W_RPA(0) the static RPA-screened Coulomb interaction. So T_c = v δn⁽¹⁾ with
+δn⁽¹⁾ = (1 − P0(0)v)⁻¹ δn_bare: the static Hartree response to the linearized-GW density,
+screened. In a large-N_f counting (v → (2/N_f)v) G0W0@HF + T_c is exact through O(1/N_f)
+([FCI vertex split](fci-vertex-split.md), the density side); T_c moves the quasiparticle energy
+ω to ω + T_c and the ionization energy to IP[G0W0] − T_c (`ip_g0w0_tc_ev`).
+
+```python
+from pyscf import gto, scf
+from src.Base.pyscf.pyscf_interface import get_density_fitting_coefficients
+from src.SingleReference.GW.screened_tadpole import screened_tadpole
+
+mol = gto.M(atom='O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692', basis='def2-tzvpp')
+mf = scf.RHF(mol).run(conv_tol=1e-10)
+B = get_density_fitting_coefficients(mol, mf.density_fit(auxbasis='def2-tzvpp-ri'))
+rec = screened_tadpole(mf, df_coeff=B)        # the HOMO and the HOMO-1 level
+homo = rec['orbitals'][0]
+homo['g0w0']['ip_ev'], homo['tc_ev'], homo['ip_g0w0_tc_ev']
+```
+
+- **What it is for.** On the FCI split's ADA panel (35 valence levels of 21 molecules in 6-31G
+  and cc-pVDZ, frozen core, FCI as exact), the G0W0@HF error follows T_c with slope 1:
+  IP[G0W0@HF] − IP_exact = 0.18 eV + 1.01 T_c, r = 0.89, scatter 0.10 eV (slope 0.82 in the
+  second basis). T_c is then a per-state error estimate of G0W0@HF as well as a correction to
+  it, and whether that holds in realistic bases is open.
+- **The record** (eV): per orbital `tc_ev`, its bare part `tc_bare_ev` = ⟨p|J[δD_lin]|p⟩, the
+  unscreened Hartree-exchange shift `hx_bare_ev` = ⟨p|(J − K/2)[δD_lin]|p⟩ (what Σ_x and v_H of the
+  linearized-GW density matrix add to G0W0@HF to first order), `g0w0` (the root of the sum over
+  the RPA poles at η = 0 by the one root finder, its Z, and the linearized solution) and
+  `ip_g0w0_tc_ev`; beside them the lowest RPA excitation, the trace of δD_lin (zero), the sizes,
+  the timings and the root finder's flags.
+- **The factor.** Everything runs on B_P,pq with Σ_P B_P,pq B_P,rs = (pq|rs): `df_coeff`, else the
+  fit of a density-fitted mean field (`mf.with_df`), else, for a small system, the exact
+  factorization of `get_density_fitting_coefficients`, refused before it is built where the
+  nmo⁴ ERI matrix alone exceeds `SCREENED_TADPOLE_EXACT_FACTOR_GB` (1 GB: more than 105
+  orbitals). A cc-pvdz-ri fit moves T_c of H2O/cc-pVDZ by at most 3.4·10⁻⁴ eV.
+- **Cost.** One dense RPA Casida problem (the house's, every state) is the whole cost; the
+  density is summed over its states in blocks of at most `SCREENED_TADPOLE_BLOCK_GB` (0.5 GB),
+  so nothing of the states times nmo² is held. C2H4/def2-TZVPP (118 orbitals, n_ov = 880) takes
+  0.2 s.
+- **What is refused.** Anything but a converged, aufbau, closed-shell RHF in the gas phase: on a
+  Kohn-Sham reference the missing O(1/N_f) term is a different one, the starting-point term
+  ⟨p|v(δn⁽¹⁾ − δn_X)|p⟩, which is not built. `ncore` freezes the lowest orbitals out of the
+  screening, the density and the self-energy alike, as the FCI split's active space does, and may
+  not split a degenerate level.
+- **Checked** in `tests/test_screened_tadpole.py`: T_c, its bare part and the G0W0@HF IP equal
+  the panel's records for He and H2 in cc-pVDZ and cc-pVTZ and frozen-core HF/6-31G (3.4·10⁻¹¹ eV
+  at worst); the factor route equals the split's four-index formulas to 2·10⁻¹⁴ relative; δD_lin
+  equals the house's unrelaxed GW density in any blocks of states; the root equals
+  `calc_qp_energy`'s to 2.4·10⁻⁸ eV.

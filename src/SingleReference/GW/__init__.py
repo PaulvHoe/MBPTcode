@@ -41,6 +41,10 @@
                               exact one-hole main pole against G0W with RPA,
                               TDHF, static-BSE and FCI screening, and the
                               density side (the screened tadpole T_c)
+    screened_tadpole.py       the screened tadpole T_c, the O(1/N_f) term
+                              G0W0@HF leaves out, at any size on a
+                              three-index factor, beside the G0W0@HF root
+                              it corrects
 
 Every quasiparticle equation is solved by the one root finder,
 `Solvers.qp_equation.find_qp_root`. Every symmetric eigenproblem goes through

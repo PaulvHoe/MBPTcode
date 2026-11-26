@@ -3404,6 +3404,17 @@ FCI_SPLIT_FOCK_BAR = 1e-6
 # pyscf's exact diagonalization of 400 determinants or fewer (O2 as an RHF singlet in STO-3G,
 # ncore = 4); <S^2> = 2.0 for both.
 FCI_SPLIT_SPIN_SQUARE_BAR = 1e-6
+# The screened tadpole T_c of G0W0@HF (`SingleReference.GW.screened_tadpole`). Its linearized-GW
+# density is summed over the RPA states in blocks whose working set, the block's amplitudes w^s_ia
+# and their ratios and the w^s_ik ((2 n_ov + nocc^2) doubles a state), stays within
+# SCREENED_TADPOLE_BLOCK_GB (GB of 1e9 bytes), and its virtual-virtual contraction over the
+# auxiliary index in chunks of the same budget; the density does not depend on the blocks
+# (tests/test_screened_tadpole.py). Without a fit (no df_coeff, no mf.with_df) the factor is the
+# exact one of `Base.pyscf.pyscf_interface.get_density_fitting_coefficients`, an eigendecomposition
+# of the nmo^2 x nmo^2 ERI matrix, refused before any work where that matrix alone exceeds
+# SCREENED_TADPOLE_EXACT_FACTOR_GB (more than 105 orbitals at 1 GB).
+SCREENED_TADPOLE_BLOCK_GB = 0.5
+SCREENED_TADPOLE_EXACT_FACTOR_GB = 1.0
 # Reused by `SingleReference.GW.fci_vertex_split`, each with its reader there: FCI_CONV_TOL (the
 # ground state's Davidson, `SingleReference.GW.fci_vertex_split.ground_state`); QP_DEGENERACY_TOL
 # (the degenerate level of `SingleReference.GW.fci_vertex_split.level_members`, the house's one

@@ -108,7 +108,9 @@ src/SingleReference/
                                self-energies on the soft-mode triplet
                                spectrum (soft_mode_qp.py), the exact FCI
                                vertex split of G0W@HF ionization energies
-                               on an active space (fci_vertex_split.py)
+                               on an active space (fci_vertex_split.py),
+                               the screened tadpole T_c that corrects
+                               G0W0@HF (screened_tadpole.py)
     LinearResponse/            Casida, RPA, the Casida Davidson, RPA
                                correlation energies, the BSE(2) kernel, the
                                soft-mode split of a TDHF triplet instability
