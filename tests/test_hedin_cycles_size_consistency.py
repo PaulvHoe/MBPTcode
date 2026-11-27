@@ -15,7 +15,8 @@ Three terms that break size consistency, two of them asserted as measured and on
   from (H) the cycle-1 line of H2/STO-3G holds 2.0189 electrons at beta = 40 / Ha (2.0186 at 80, converged in
   the grids, and 2.0422 at 20, where its lowest empty level, 0.2 Ha above the start's chemical potential, is
   thermally occupied). From (HF) it holds 2.0000. The Hartree term of cycle 2 then feels the other molecule's
-  excess charge dN as a uniform potential dN / R on A (-3.8e-4 at 50 bohr): from (H), cycle 2 of every scheme
+  excess charge dN as a uniform potential +dN / R on A, which raises A's levels by +3.8e-4 Ha at 50 bohr ([G]^-1
+  moves by -3.8e-4): from (H), cycle 2 of every scheme
   is block-diagonal but size consistent only after this term, which grows with the number of molecules. The
   excess charge is reported.
 - The cycle-2 polarizability of SG-Gamma/W, P^(2) = G^(1) G^(1) Gamma^(2), does not conserve charge: the charge
@@ -65,6 +66,9 @@ OFF_TOL = 1e-12
 BLOCK_TOL = 1e-8
 #: the induced charge of a bubble at Omega != 0: zero for the start's, and SG-Gamma/W's above this
 CHARGE_ZERO, CHARGE_FLOOR = 1e-12, 1e-3
+#: the flags the runs may raise: at beta = 40 / Ha the cycle-1 line from (H) has its lowest empty level 0.197 Ha
+#: above the chemical potential (the start's 0.378), occupied by 3.7e-4, and 'hedin_line_near_mu' reports it
+THERMAL = {'hedin_line_near_mu'}
 NN = np.arange(4)
 
 
@@ -108,7 +112,7 @@ def compare(single, pair, A, B, scheme, start):
         rows.append((np.abs(i2[:, A][:, :, B]).max(),
                      np.abs(i2[:, A][:, :, A] - i1 + shift[np.ix_(A, A)][None]).max(),
                      np.trace(h1.lines[n].density()).real - single.nelec))
-    return rows, set(h1.numerical_flags) | set(h2.numerical_flags)
+    return rows, {f['flag'] for f in h1.numerical_flags + h2.numerical_flags} - THERMAL
 
 
 def check_start(start):
@@ -122,8 +126,8 @@ def check_start(start):
                 'after the Hartree potential of B\'s density change',
                 ', '.join(f'{r[0]:.0e}' for r in rows) + ' between, ' + ', '.join(f'{r[1]:.1e}' for r in rows) + ' on A')
     print(f'  [report] ({start}) excess charge of the single molecule\'s G^(0), G^(1), G^(2): '
-          + ', '.join(f'{r[2]:+.5f}' for r in rows) + f', its potential on the other molecule in cycle 2, '
-          f'-dN / R at {DISTANCES[0]:g} bohr: {-rows[1][2] / DISTANCES[0]:+.2e}')
+          + ', '.join(f'{r[2]:+.5f}' for r in rows) + f', the shift of [G]^-1 it puts on the other molecule in '
+          f'cycle 2, -dN / R at {DISTANCES[0]:g} bohr: {-rows[1][2] / DISTANCES[0]:+.2e} (its levels rise by +dN / R)')
     residual = []
     for distance in DISTANCES:
         single, pair, A, B, _ = systems(distance)

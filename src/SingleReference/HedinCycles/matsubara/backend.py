@@ -36,8 +36,10 @@ import numpy as np
 from scipy.sparse.linalg import LinearOperator, gmres
 from scipy.special import expit, psi
 
-from src.Base.numerical_flags import flag
-from src.Base.numerics.constants import HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_DIAGNOSTICS_MAX_N
+from src.Base.numerical_flags import collecting, flag, gathered
+from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_DIAGNOSTICS_MAX_N,
+                                         HEDIN_MAX_MEMORY_MB, HEDIN_MEMORY_ARRAYS, HEDIN_THERMAL_FACTOR,
+                                         HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
@@ -61,6 +63,10 @@ def _trigamma(z):
 
 class HedinBSEWarning(UserWarning):
     """The BSE of a kernel at fixed form stopped above its tolerance."""
+
+
+class HedinThermalWarning(UserWarning):
+    """A cycle's line has a level close enough to the chemical potential to be occupied at the run's beta."""
 
 
 #: the readings of Sigma_xc = -G W Gamma: '4,1' meets W at the vertex's density end first, '1,4' at the
@@ -175,9 +181,13 @@ class LinearizedLine:
     response to dSigma = Sigma^(n) - Sigma^(0), summed over every fermionic frequency (the static part of dSigma
     exactly on the model line, the rest on the grid). It has no Green's function, only density(), and serves as
     the source of a Hartree term (run_cycles' hartree='linearized'). The Dyson line of a cycle keeps the
-    start's chemical potential and need not hold the electron count, and this density does: on H2/STO-3G from
-    'H' its trace moves by 1e-11 where the cycle-1 line's moves by +0.019. The tangent engine has no rule for it
-    yet (a later cycle that differentiates it raises NotImplementedError)."""
+    start's chemical potential and need not hold the electron count, and this density does, up to the cut of
+    the fermion grid: its frequency-dependent part is summed on the grid without a tail, so its count moves as
+    nu_max^-3 (from 'HF' at the default 20 Ha by -1.4e-5 on H2/6-31G and -6.0e-5 on He/cc-pVDZ, at 80 Ha by
+    -2.1e-7 and -8.2e-7, at 320 Ha by -3.3e-9 on H2/6-31G), where the cycle-1 line's count, converged, is
+    +1.8e-4 and +1.3e-4 (H2/STO-3G from 'H': 1e-11 against +0.019 at beta = 80). The line's own density has a cut of the
+    same kind (He/cc-pVDZ: +6.6e-5 at 20 Ha). The tangent engine has no rule for it yet (a later cycle that
+    differentiates it raises NotImplementedError)."""
 
     def __init__(self, backend, d_sigma):
         self.ctx, self.recipe = backend.ctx, ('linearized', d_sigma)
@@ -378,7 +388,10 @@ class MatsubaraBackend:
 
     numerics: a Numerics, whose hedin section gives the temperature, the grids, the BSE of a kernel at fixed
     form and the start line's SCF (Numerics() if None). A Grids is read as a hedin section with those grids
-    and every other setting at its default, the shorthand of the tests."""
+    and every other setting at its default, the shorthand of the tests.
+
+    numerical_flags holds the named flags raised while the backend was built (the start line's), which
+    run_cycles adds to every history it runs on this backend."""
 
     def __init__(self, system, start, numerics=None, w_order='4,1'):
         if w_order not in W_ORDERS:
@@ -388,7 +401,10 @@ class MatsubaraBackend:
         self.numerics = Numerics() if numerics is None else numerics
         self.w_order = w_order
         self.system = system
-        self.start = start_line(system, start, self.numerics.hedin)
+        flags = []
+        with collecting(flags):
+            self.start = start_line(system, start, self.numerics.hedin)
+        self.numerical_flags = gathered(flags)
         self.start_name = start
         self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap)
         C = self.start.C
@@ -396,6 +412,26 @@ class MatsubaraBackend:
         self.ctx = Context(grids, self.start.mu, B, system.spin)
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
+
+    def check_memory(self, cycles):
+        """Refuse, before any work, a run of `cycles` cycles whose tangent engine would not fit this job's memory:
+        from cycle 2 on it holds per transfer up to HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2
+        complex numbers, and the start line a pair map of N^4 for every boson frequency. The allowance is this
+        job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
+        from src.Base.utils.parallel.memory import allocation_max_memory_mb
+        if cycles < 2:
+            return
+        g, N, naux = self.grids, self.ctx.N, self.ctx.naux
+        bosons = 2 * g.m_boson + 1
+        tangents = HEDIN_MEMORY_ARRAYS * bosons * naux ** 2 * N ** 2 * 16 / 1e6
+        pair_maps = bosons * N ** 4 * 16 / 1e6
+        allowed = float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+        if tangents + pair_maps > allowed:
+            raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {(tangents + pair_maps) / 1e3:.3g} '
+                             f'GB ({HEDIN_MEMORY_ARRAYS} tangent arrays of {bosons} boson frequencies x {naux}^2 '
+                             f'Coulomb factors x {N}^2 orbitals, and the pair maps), above the {allowed / 1e3:.3g} GB '
+                             f'this job may use: use smaller grids (a lower beta or smaller cutoffs), fewer Coulomb '
+                             f'factors, or more memory')
 
     # ------------------------------------------------------------------ one-particle
     def zero_self_energy(self):
@@ -415,8 +451,20 @@ class MatsubaraBackend:
         return SelfEnergy(self.ctx, static, None, ('sigma_x', G))
 
     def dyson(self, d_sigma):
+        """The line [i nu + mu - diag(e) - d_sigma]^-1. A level of its model nearer the chemical potential than
+        the start's, occupied at beta by more than HEDIN_THERMAL_TOL and HEDIN_THERMAL_FACTOR times the start's
+        nearest level, raises 'hedin_line_near_mu' (HedinThermalWarning)."""
         h = np.diag(self.e).astype(complex) + d_sigma.static
-        return Line(self.ctx, h, d_sigma.dyn, ('dyson', d_sigma))
+        line = Line(self.ctx, h, d_sigma.dyn, ('dyson', d_sigma))
+        beta = self.grids.beta
+        x, x0 = np.abs(line.x).min(), np.abs(self.line0.x).min()
+        occupied, start = np.exp(-beta * x), np.exp(-beta * x0)
+        if occupied > HEDIN_THERMAL_TOL and occupied > HEDIN_THERMAL_FACTOR * start:
+            flag('hedin_line_near_mu', f'a line of the cycles has a level {x:.4f} Ha from the chemical potential '
+                 f'(the start\'s nearest: {x0:.4f} Ha), occupied by {occupied:.1e} at beta = {beta:.2f} where the '
+                 f'start\'s holds {start:.1e}: a larger Numerics.hedin.beta keeps the cycles at T = 0',
+                 HedinThermalWarning)
+        return line
 
     def linearized_line(self, d_sigma):
         """The start's density plus its first-order response to d_sigma (LinearizedLine), the source of the
@@ -655,6 +703,8 @@ class MatsubaraBackend:
 
         excess_charge   tr rho(G^(n)) minus the electron count. The Dyson lines keep the start's mu and need
                         not conserve the particle number (H2/STO-3G from 'H': +0.019 at cycle 1).
+        mu_distance     the distance (Ha) of the line's model level nearest the chemical potential, the
+                        start's for n = 0 ('hedin_line_near_mu' when a cycle's comes too near).
         hartree_charge  the same for the density that cycle n's Hartree term is built on (n >= 1): the
                         excess charge of G^(n-1), or with hartree='linearized' that of its linearized density.
         sigma_change    max |Sigma^(n) - Sigma^(n-1)| over the fermion grid (n >= 1).
@@ -662,13 +712,16 @@ class MatsubaraBackend:
                         (n >= 1), the distance of the cycle's Dyson equation from singular.
         screening_min   the smallest |eigenvalue| of 1 - P^(n)(Omega) over the boson grid, where the run keeps
                         W^(n) (SG-Gamma/W from cycle 2).
-        chain_min       the smallest |eigenvalue| of 1 + Lambda_H over the boson grid, SG-Gamma/W's chain-rule
-                        factor (from cycle 2; it is 1 at cycle 2 with the lag, where Lambda_H vanishes).
+        hartree_feedback_min  the smallest |eigenvalue| of 1 + Lambda_H over the boson grid, the Hartree-feedback
+                        factor that SG-Gamma/W's vertex inverts (from cycle 2, and 1 at cycle 2 with the lag,
+                        where Lambda_H vanishes). TEST_PLAN's chain-rule factor, the smallest eigenvalue of
+                        dG^(n-1)/dG^(0), which vanishes where the map from G^(0) to G^(n-1) folds, is not logged.
         bubble_charge   the largest charge tr(G^(n-1) Gamma^Q G^(n-1)) that a source Q induces at Omega_m,
                         m = 1, 2, 4, 8 (inside the boson grid), where the run keeps Gamma^(n) (SG-Gamma/W from
                         cycle 2). A bubble that conserves charge has none.
         start_bse_min   (n = 0) the smallest |eigenvalue| of 1 - K chi(0) for the start's two BSEs, as the pair
-                        (I/L: Hartree plus the start's exchange; Gamma/W: the start's exchange, 1 from 'H'),
+                        (I/L with the Hartree term and the start's exchange, Gamma/W with the start's exchange
+                        alone, 1 from 'H'),
                         dense in pair space and None above HEDIN_DIAGNOSTICS_MAX_N orbitals. In spin orbitals
                         it holds every spin channel, for a closed shell in spatial orbitals the singlet.
         start_bse_min_triplet  (n = 0, spatial orbitals) the same in the triplet channel, where the Hartree
@@ -680,7 +733,8 @@ class MatsubaraBackend:
         ctx, g = self.ctx, self.grids
         G = hist.lines[n]
         s = ctx.spin
-        out = {'excess_charge': float(s * np.trace(G.density()).real - self.system.nelec)}
+        out = {'excess_charge': float(s * np.trace(G.density()).real - self.system.nelec),
+               'mu_distance': float(np.abs(G.x).min())}
         if n == 0:
             out['start_bse_min'] = self._start_bse_min(start_level(self, self.start_name))
             if s == 2:
@@ -700,7 +754,7 @@ class MatsubaraBackend:
             lam_h = vertex.recipe[2] if vertex.recipe[0] == 'sg_vertex' else None
             if lam_h is not None and hasattr(lam_h, 'coeff'):
                 factor = np.eye(ctx.naux)[None] + np.swapaxes(lam_h.coeff, 1, 2)
-                out['chain_min'] = float(min(np.abs(np.linalg.eigvals(F)).min() for F in factor))
+                out['hartree_feedback_min'] = float(min(np.abs(np.linalg.eigvals(F)).min() for F in factor))
             legs = Legs(hist.lines[n - 1], vertex)
             ms = [m for m in (1, 2, 4, 8) if m <= g.m_boson]
             out['bubble_charge'] = float(s * max(np.abs(np.trace(legs.pair_density(m), axis1=-2, axis2=-1)).max()

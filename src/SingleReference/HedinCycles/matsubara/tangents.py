@@ -283,7 +283,7 @@ class Tangents:
         acc = np.zeros_like(out)
         # the blocks of w are sized for the largest transfer of the vertex box, so that every transfer uses
         # the same blocks: blocks that grew by one frequency per transfer made the macOS allocator keep each
-        # freed block (1.7 GB resident for H2/STO-3G at the default grids, with 0.35 GB alive)
+        # freed block (1.7 GB resident for H2/STO-3G at milestone 2's default grids, with 0.35 GB alive)
         nD_max = 2 * (nf + max(abs(m), g.m_vertex))
         per_w = 16 * N * N * (2 * nD_max * (Q + 1) + (2 * nf * (2 * Q + 2 * R) if dynamic else 0))
         for sl in self._wblocks(per_w):

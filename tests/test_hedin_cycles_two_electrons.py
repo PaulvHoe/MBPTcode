@@ -69,7 +69,7 @@ from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 from src.SingleReference.HedinCycles.schemes import run_cycles
 
-#: the default box at beta = 72 / Ha (the hedin section's defaults), and He's grids
+#: the default box (16 transfers) at beta = 72 / Ha on milestone 2's fixed grids of 128, and He's grids
 GRIDS = Grids(beta=72.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=16)
 HE_GRIDS = Grids(beta=30.0, n_fermion=64, n_vertex=8, m_boson=128, m_vertex=8)
 #: the transfer boxes of the extrapolation, a geometric sequence
@@ -98,7 +98,7 @@ def inverse_lines(system, start, scheme, grids, lam, cycles):
     alg = MatsubaraBackend(system.scaled(lam), start, grids)
     exact = np.array(exact_inverse(alg, 1j * grids.nu(nn) + alg.start.mu))
     hist = run_cycles(alg, scheme, start, cycles)
-    return [np.linalg.inv(hist.lines[n].at(nn)) for n in range(1, cycles + 1)], exact, hist.numerical_flags
+    return [np.linalg.inv(hist.lines[n].at(nn)) for n in range(1, cycles + 1)], exact, [f['flag'] for f in hist.numerical_flags]
 
 
 def slope_check(label, v, p):

@@ -1,23 +1,33 @@
 """The per-cycle diagnostics of the Hedin cycles (TEST_PLAN section 8), CycleHistory.diagnostics (fast).
 
-The diagnostics are reported and not asserted by the runs. This file checks what they report, against
-independent numbers, on H2/STO-3G (beta = 20 / Ha, n_fermion = m_boson = 32, n_vertex = 8, m_vertex = 4):
+The diagnostics are reported and not asserted by the runs. This file checks what they report against numbers
+built another way, on H2/STO-3G (beta = 20 / Ha, n_fermion = m_boson = 32, n_vertex = 8, m_vertex = 4) in spin
+orbitals, and in spatial orbitals for the triplet channel:
 
 1. One dict per line, with the keys of MatsubaraBackend.cycle_diagnostics for each scheme and cycle, and empty
    dicts from the 0-D backend.
 2. The excess charge of the cycle-1 line: none from 'HF' (7.8e-10 here, the thermal occupation of its levels at
    beta = 20, below 1e-8) and +0.042 from 'H' (above 1e-2), the particle number the Dyson lines do not conserve
    (tests/test_hedin_cycles_size_consistency.py).
-3. The start's Gamma/W BSE from 'HF': start_bse_min equals 1 - lambda_max of K chi(0) as the dimer test
-   computes it (largest_static_eigenvalue), to 1e-12. From 'H' its kernel vanishes and the value is 1.
-4. SG-Gamma/W's chain-rule factor: exactly 1 at cycle 2 with the lag (Lambda_H vanishes there) and not 1
-   without it.
-5. The charge SG-Gamma/W's cycle-2 bubble induces: above 1e-3 from both starts (measured 1.5e-2 from 'H' and
+3. The start's two BSEs, both entries of start_bse_min from both starts (and start_bse_min_triplet in spatial
+   orbitals), against min |eig(1 - K chi(0))| built from the two-electron integrals and the start's levels
+   alone: chi_ab = (f_a - f_b) / (e_a - e_b), f the Fermi occupation at beta (-beta f (1 - f) for a degenerate
+   pair), and K_(pq),(rs) = a_H s (pq|sr) - a_x (pr|sq) in the start's orbitals, a_H and a_x the kernel's
+   Hartree and exchange weights and s the spin factor (I/L: a_H = 1 and a_x = 1 from 'HF', Gamma/W: the
+   exchange alone, 1 from 'H'). To 1e-12.
+4. dyson_min against 1 / max over nu of ||G^(n)(i nu) [G^(0)(i nu)]^-1||_2, since (1 - G^(0) dSigma)^-1 =
+   G^(n) [G^(0)]^-1, from the lines themselves (to 1e-10, measured to rounding), and screening_min against
+   min |eig(1 - P^(2))| of SG-Gamma/W's polarizability rebuilt from G^(1) and Gamma^(2) (to 1e-10).
+5. SG-Gamma/W's Hartree-feedback factor 1 + Lambda_H: exactly 1 at cycle 2 with the lag (Lambda_H vanishes
+   there) and off 1 by more than 1e-6 without it.
+6. The charge SG-Gamma/W's cycle-2 bubble induces: above 1e-3 from both starts (measured 1.5e-2 from 'H' and
    9.2e-3 from 'HF' here, 1.1e-2 and 4.0e-3 at beta = 40 in the size-consistency test), where the start's
    bubble induces none.
-6. The change of Sigma is positive and every Dyson denominator keeps its distance from singular in (0, 2).
+7. The thermal flag: from 'H' at beta = 20 the cycle-1 and cycle-2 lines have a level 0.197 and 0.208 Ha from the
+   chemical potential (mu_distance, the start's 0.378), occupied far more than the start's, and raise
+   'hedin_line_near_mu'. At the default beta (74 / Ha) they do not.
 
-Run: python tests/test_hedin_cycles_diagnostics.py (2 s), or under pytest.
+Run: python tests/test_hedin_cycles_diagnostics.py (4 s), or under pytest.
 """
 import os
 import sys
@@ -26,16 +36,20 @@ import warnings
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
-from test_hedin_cycles_dimer import largest_static_eigenvalue
+import numpy as np
+from pyscf import gto, scf
+
 from test_hedin_cycles_matsubara import check, h2
 from src.SingleReference.HedinCycles import zero_d
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
+from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 from src.SingleReference.HedinCycles.schemes import run_cycles
 
 GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
-KEYS = {0: {'excess_charge', 'start_bse_min'}, 1: {'excess_charge', 'hartree_charge', 'sigma_change', 'dyson_min'}}
-SG_GW_KEYS = KEYS[1] | {'screening_min', 'chain_min', 'bubble_charge'}
+KEYS = {0: {'excess_charge', 'mu_distance', 'start_bse_min'},
+        1: {'excess_charge', 'mu_distance', 'hartree_charge', 'sigma_change', 'dyson_min'}}
+SG_GW_KEYS = KEYS[1] | {'screening_min', 'hartree_feedback_min', 'bubble_charge'}
 
 
 def check_keys(runs):
@@ -50,28 +64,85 @@ def check_keys(runs):
     return ok
 
 
+def start_bse_reference(alg, triplet=False):
+    """min |eig(1 - K chi(0))| of the start's I/L and Gamma/W BSEs from the integrals and the start's levels
+    alone (no Kernel or Line code): chi_ab = (f_a - f_b) / (e_a - e_b), -beta f_a (1 - f_a) for a degenerate
+    pair, and K_(pq),(rs) = a_H s (pq|sr) - a_x (pr|sq) in the start's orbitals."""
+    C, e, mu, beta = alg.start.C, alg.e, alg.start.mu, alg.grids.beta
+    s, N = alg.system.spin, len(alg.e)
+    eri = np.einsum('ip,jq,kr,ls,ijkl->pqrs', C, C, C, C, alg.system.eri())
+    f = 1.0 / (1.0 + np.exp(beta * (e - mu)))
+    de = e[:, None] - e[None, :]
+    near = np.abs(de) < 1e-10
+    chi = np.where(near, -beta * f[:, None] * (1 - f[:, None]), (f[:, None] - f[None, :]) / np.where(near, 1.0, de))
+    hartree = s * np.einsum('pqsr->pqrs', eri).reshape(N * N, N * N)
+    exchange = np.einsum('prsq->pqrs', eri).reshape(N * N, N * N)
+    a_x = 1.0 if alg.start_name == 'HF' else 0.0
+    out = []
+    for K in ((0.0 if triplet else 1.0) * hartree - a_x * exchange, -a_x * exchange):
+        if not np.any(K):
+            out.append(1.0)
+            continue
+        out.append(float(np.abs(np.linalg.eigvals(np.eye(N * N) - K * chi.reshape(-1)[None, :])).min()))
+    return tuple(out)
+
+
+def dyson_reference(alg, hist, n):
+    """The smallest singular value of 1 - G^(0) dSigma^(n) over the fermion grid, from the lines:
+    1 / max over nu of ||G^(n) [G^(0)]^-1||_2."""
+    nn = alg.grids.fermion_n
+    Gn, G0 = hist.lines[n].at(nn), alg.line0.at(nn)
+    return float(min(1.0 / np.linalg.norm(a @ np.linalg.inv(b), 2) for a, b in zip(Gn, G0)))
+
+
 def check_values(runs, algs):
     ok = True
     hf, h = runs['HF', 'sg_gw'].diagnostics, runs['H', 'sg_gw'].diagnostics
     ok &= check(abs(hf[1]['excess_charge']) < 1e-8 and h[1]['excess_charge'] > 1e-2,
                 'the excess charge of the cycle-1 line: none from HF, the Dyson line\'s from H',
                 f"{hf[1]['excess_charge']:+.1e} and {h[1]['excess_charge']:+.4f}")
-    ref = 1 - largest_static_eigenvalue(algs['HF'])
-    ok &= check(abs(hf[0]['start_bse_min'][1] - ref) < 1e-12 and h[0]['start_bse_min'][1] == 1.0,
-                'the start\'s Gamma/W BSE: 1 - lambda_max of K chi(0) from HF, 1 from H',
-                f"{hf[0]['start_bse_min'][1]:.12f} against {ref:.12f}")
+    worst, shown = 0.0, []
+    for start in ('H', 'HF'):
+        got, ref = runs[start, 'sg_gw'].diagnostics[0]['start_bse_min'], start_bse_reference(algs[start])
+        worst = max(worst, *(abs(a - b) for a, b in zip(got, ref)))
+        shown.append(f'{start}: ' + ', '.join(f'{x:.6f}' for x in got))
+    spatial = from_pyscf(scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12),
+                         'H2/STO-3G', spin_adapted=True)
+    for start in ('H', 'HF'):
+        d = run_cycles(MatsubaraBackend(spatial, start, GRIDS), 'sg_il', start, 1).diagnostics[0]
+        for key, triplet in (('start_bse_min', False), ('start_bse_min_triplet', True)):
+            ref = start_bse_reference(MatsubaraBackend(spatial, start, GRIDS), triplet)
+            worst = max(worst, *(abs(a - b) for a, b in zip(d[key], ref)))
+    ok &= check(worst < 1e-12, "the start's I/L and Gamma/W BSEs (spin orbitals, and singlet and triplet in spatial "
+                'orbitals) equal min |eig(1 - K chi(0))| from the integrals and levels', f'{worst:.1e}, ' + '; '.join(shown))
+    dyson = max(abs(d['dyson_min'] - dyson_reference(algs[start], hist, n)) / d['dyson_min']
+                for (start, _), hist in runs.items() for n, d in enumerate(hist.diagnostics) if n >= 1)
+    hist = runs['HF', 'sg_gw']
+    P = algs['HF'].polarizability(hist.lines[1], hist.vertices[2]).data
+    screen = min(np.abs(np.linalg.eigvals(np.eye(algs['HF'].ctx.naux) - Pm)).min() for Pm in P)
+    ok &= check(dyson < 1e-10 and abs(hist.diagnostics[2]['screening_min'] - screen) < 1e-10,
+                'dyson_min equals 1 / max ||G^(n) [G^(0)]^-1|| from the lines, screening_min min |eig(1 - P^(2))|',
+                f"{dyson:.1e} relative, screening {hist.diagnostics[2]['screening_min']:.6f} against {screen:.6f}")
     unlagged = run_cycles(algs['HF'], 'sg_gw', 'HF', 2, lag=False).diagnostics[2]
-    ok &= check(hf[2]['chain_min'] == 1.0 and h[2]['chain_min'] == 1.0 and unlagged['chain_min'] != 1.0,
-                'SG-Gamma/W\'s chain-rule factor is 1 at cycle 2 with the lag, not without it',
-                f"{hf[2]['chain_min']}, {h[2]['chain_min']}, unlagged {unlagged['chain_min']:.6f}")
+    key = 'hartree_feedback_min'
+    ok &= check(hf[2][key] == 1.0 and h[2][key] == 1.0 and abs(1.0 - unlagged[key]) > 1e-6,
+                "SG-Gamma/W's Hartree-feedback factor is 1 at cycle 2 with the lag, not without it",
+                f'{hf[2][key]}, {h[2][key]}, unlagged {unlagged[key]:.6f}')
     ok &= check(min(hf[2]['bubble_charge'], h[2]['bubble_charge']) > 1e-3,
                 'SG-Gamma/W\'s cycle-2 bubble induces a charge', f"{h[2]['bubble_charge']:.1e} (H), "
                 f"{hf[2]['bubble_charge']:.1e} (HF)")
-    worst = [(d['sigma_change'], d['dyson_min']) for hist in runs.values() for d in hist.diagnostics[1:]]
-    ok &= check(all(s > 0 and 0 < m < 2 for s, m in worst),
-                'the change of Sigma is positive, every Dyson denominator is away from singular',
-                f'dyson_min from {min(m for _, m in worst):.3f} to {max(m for _, m in worst):.3f}')
     return ok
+
+
+def check_thermal_flag(runs):
+    names = lambda h: [f['flag'] for f in h.numerical_flags]
+    warm = runs['H', 'sg_il']
+    distance = [d['mu_distance'] for d in warm.diagnostics]
+    cold = run_cycles(MatsubaraBackend(h2(), 'H'), 'sg_il', 'H', 2)
+    return check(names(warm).count('hedin_line_near_mu') == 2 and 'hedin_line_near_mu' not in names(cold)
+                 and distance[1] < 0.6 * distance[0],
+                 "(H) the cycles' lines near the chemical potential raise 'hedin_line_near_mu' at beta = 20, "
+                 'not at the default beta', 'mu_distance ' + ', '.join(f'{x:.3f}' for x in distance))
 
 
 def run():
@@ -83,6 +154,8 @@ def run():
     ok = check_keys(runs)
     print('\n-- the values')
     ok &= check_values(runs, algs)
+    print('\n-- the thermal flag')
+    ok &= check_thermal_flag(runs)
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

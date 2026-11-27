@@ -1,14 +1,17 @@
-"""The finite-basis backend of the Hedin cycles on the Matsubara axis, in spin orbitals.
+"""The finite-basis backend of the Hedin cycles on the Matsubara axis, in spin orbitals or, for a closed shell,
+in spatial orbitals.
 
 The map of the package:
 
-    systems.py    a system: its one-electron Hamiltonian in spin orbitals, its Coulomb factors B^P
-                  (v = sum_P B^P B^P) and electron count; the Hubbard dimer, a pyscf mean field
+    systems.py    a system (its one-electron Hamiltonian, its Coulomb factors B^P with v = sum_P B^P B^P,
+                  its electron count and spin, spin orbitals or a closed shell in spatial orbitals), the
+                  Hubbard dimer and a pyscf mean field, which stays as the system's Reference
     starts.py     the start line: the aufbau Hartree or Hartree-Fock SCF with DIIS, its levels and gap
     grids.py      the Matsubara grids: the one-particle and boson grids and the vertex box
     backend.py    MatsubaraBackend, the operations of algebra.py: lines and their model sums, the
                   three-point objects, the tails of the frequency sums, the BSEs, Kernel, the w_order
     tangents.py   the tangent engine: the derivative along the map and the kernels at fixed form
+    quasiparticles.py  quasiparticle energies of a cycle by Pade continuation, with its checks
 
 See docs/methods/hedin-cycles.md, section "The Matsubara backend".
 """

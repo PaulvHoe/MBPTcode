@@ -122,7 +122,7 @@ def cycle_two(system, M):
     delta = il.sigmas[2].at_grid() - gw.sigmas[2].at_grid()
     identity = np.abs(delta - formula).max() / np.abs(delta).max()
     return (occupied_error(alg, il.lines[2]), occupied_error(alg, gw.lines[2]), identity,
-            set(il.numerical_flags) | set(gw.numerical_flags))
+            {f['flag'] for f in il.numerical_flags + gw.numerical_flags})
 
 
 def check_cycle_two(name, system):

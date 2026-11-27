@@ -3429,6 +3429,11 @@ HEDIN_SCF_MAX_ITER = 500
 # is below this has no room for the chemical potential, and the Matsubara cycles at low temperature
 # are refused (the Hartree line of a one-electron system, whose level is degenerate and half filled).
 HEDIN_GAP_MIN = 1e-6
+# HEDIN_START_REFERENCE_TOL (Ha): the HF start's levels against those of the closed-shell RHF its system was built
+# from (from_pyscf). A larger difference raises 'hedin_start_off_reference': the SCF ended on another solution
+# (N2/STO-3G from the core Hamiltonian's aufbau density: 0.37 Ha off) or the mean field was not converged.
+# From the RHF's own density the start reproduces its levels to rounding.
+HEDIN_START_REFERENCE_TOL = 1e-4
 # HEDIN_BSE_TOL, HEDIN_BSE_MAX_ITER: the vertex (or L) BSE of a kernel that depends on frequency (the
 # cycle-based schemes' kernel at fixed form) is solved by GMRES on the vertex's static part and its part on
 # the vertex box, every source and transfer at once, to the relative residual HEDIN_BSE_TOL in at most
@@ -3438,30 +3443,69 @@ HEDIN_BSE_TOL = 1e-10
 HEDIN_BSE_MAX_ITER = 300
 # HEDIN_BETA_GAP: the inverse temperature of the Hedin cycles' Matsubara backend when Numerics.hedin.beta is
 # None, as beta * gap with the start line's gap: the distance to T = 0 is of order exp(-beta gap / 2) =
-# 7e-13. HEDIN_N_FERMION, HEDIN_M_BOSON: the one-particle grid (fermionic n in [-n_fermion, n_fermion)) and
-# the boson grid (bosonic m in [-m_boson, m_boson]). HEDIN_N_VERTEX, HEDIN_M_VERTEX: the vertex box (n in
-# [-n_vertex, n_vertex), transfers |m| <= m_vertex). Provisional (milestone 2, the Hubbard dimer and
-# H2/STO-3G, to be measured on molecules in milestone 3). Two rules from those measurements: m_vertex well
-# inside m_boson (a transfer near the boson grid's edge loses the internal frequencies whose partner leaves
-# the grid, and the two routes lose them differently: on H2 the SG difference identity misses by 2.3e-4,
-# 1.2e-3 and 2.9e-3 for m_vertex = 4, 8 and 16 with m_boson = 32), and n_vertex >= m_vertex (mirroring a
-# vertex shears its box by up to m_vertex, and the asymmetry of P^(2) this leaves, where P^(2) should be
-# symmetric, falls as n_vertex grows: 1.5e-3, 8e-5 and 6e-6 for n_vertex = 4, 8 and 16 with m_vertex = 4).
-# The defaults keep m_vertex = m_boson / 8 and n_vertex = m_vertex. At beta = 20 the dimer's cycle-2 errors
-# converge to 1 % with n_fermion = 64, m_boson = 128, n_vertex = 8 and m_vertex = 32, a box that breaks the
-# second rule harmlessly there (P^(2) of the half-filled dimer is symmetric by particle-hole symmetry).
-# Milestone 3 found the default box too small for the vertex of cycle 2: on H2/STO-3G at beta = 72 / Ha the
-# cut of the box, a lambda^3 error, is 61 % of the error of cycle 2 from (HF) at v -> 0.1 v and falls as
-# m_vertex^-2.7 (with m_boson = 8 m_vertex), tests/test_hedin_cycles_two_electrons.py.
+# 7e-13. The grids are set by energy, their counts following from beta (Grids.from_section):
+# HEDIN_NU_CUTOFF (Ha) the one-particle grid, n_fermion the least with (2 n_fermion + 1) pi / beta >= it,
+# HEDIN_OMEGA_CUTOFF (Ha) the boson grid, m_boson the least with 2 pi m_boson / beta >= it, and HEDIN_BOX_GAP
+# the vertex box, whose transfers reach HEDIN_BOX_GAP times the start's gap (m_vertex = n_vertex =
+# round(beta HEDIN_BOX_GAP gap / (2 pi)), 16 at the default beta). Two rules hold the counts: m_boson at least
+# HEDIN_BOSON_BOX_RATIO m_vertex (a transfer near the boson grid's edge loses the internal frequencies whose
+# partner leaves the grid, and the two routes lose them differently: on H2 the SG difference identity misses
+# by 2.3e-4, 1.2e-3 and 2.9e-3 for m_vertex = 4, 8 and 16 with m_boson = 32), and n_vertex >= m_vertex (mirroring
+# a vertex shears its box by up to m_vertex, and the asymmetry of P^(2) this leaves, where P^(2) should be
+# symmetric, falls as n_vertex grows: 1.5e-3, 8e-5 and 6e-6 for n_vertex = 4, 8 and 16 with m_vertex = 4), equal by
+# default because a wider fermionic box buys nothing for the SG schemes (H2/6-31G from (HF), SG-I/L cycle 2 at
+# m_vertex = 8: n_vertex 8 and 16 agree to eight digits).
+# Measured in milestone 3 on ADA (jobs 1253434 and 1254720, 2026-11-26, the user's target about 10 meV) on
+# dSigma_pp(i nu_0) of the HOMO and LUMO, cycles 1 and 2 of SG-I/L and SG-Gamma/W, spatial orbitals, default beta,
+# against each scan's limit from a power-law tail through its three largest cutoffs:
+# - the one-particle grid moves only cycle 2, as its cutoff^-2.7 to ^-3, by 10 meV at 10 Ha on He/cc-pVDZ from (HF)
+#   (0.4 meV on H2/STO-3G from (H)) and by 1.6 meV at 20 Ha, at almost no cost (n_fermion barely enters the time).
+# - the boson grid converges as its cutoff^-3 on H2/STO-3G, H2/6-31G and He/cc-pVDZ, and 15 Ha leaves under
+#   0.5 meV on the H2 molecules, 5 to 6 meV on He/cc-pVDZ and about 3 meV on H2O/STO-3G, whose core slows its tail
+#   (the cost grows linearly with m_boson).
+# - the box decides cycle 2 and misses the target: 1.8 times the gap leaves about 20 meV on H2/STO-3G from (HF) and
+#   35 to 110 meV on He/cc-pVDZ, H2/6-31G and H2O/STO-3G (H2O from a 2 to a 3 Ha box still moves by 28 meV). The
+#   transfer tail is not the cause (without it, cycle 2 of H2/6-31G moves by 2.5 and 0.8 meV at 4 and 8 transfers,
+#   where doubling the box moves it by 38 and 22 meV). Most likely the vertex reaches its 1/Omega decay only beyond
+#   about twice the span of the levels (H2/STO-3G, span 1.25 Ha, converges as the box^-2.5 from about 3 Ha). The
+#   user kept 1.8 (2026-11-27), and milestone 4 starts with the box.
+# The counts grow with beta, so a small start gap makes every cutoff expensive (H2/6-31G from (H): beta 166).
 HEDIN_BETA_GAP = 56.0
-# HEDIN_DIAGNOSTICS_MAX_N: the largest number of spin orbitals for which MatsubaraBackend.cycle_diagnostics forms
+HEDIN_NU_CUTOFF = 20.0
+HEDIN_OMEGA_CUTOFF = 15.0
+HEDIN_BOX_GAP = 1.8
+HEDIN_BOSON_BOX_RATIO = 8
+# HEDIN_THERMAL_TOL, HEDIN_THERMAL_FACTOR: a cycle's line whose level nearest the chemical potential is
+# occupied at the run's beta by more than HEDIN_THERMAL_TOL, and by more than HEDIN_THERMAL_FACTOR times the
+# start's nearest level, raises 'hedin_line_near_mu': the cycles can bring a level closer to mu than the start
+# has it (H2/STO-3G from (H): the cycle-1 line's lowest empty level 0.2 Ha above mu, occupied by 0.019 at
+# beta = 20 and 4.6e-7 at the default 74), and the temperature set by the start's gap no longer keeps them at
+# T = 0. A larger Numerics.hedin.beta removes it.
+HEDIN_THERMAL_TOL = 1e-6
+HEDIN_THERMAL_FACTOR = 10.0
+# HEDIN_DIAGNOSTICS_MAX_N: the largest number of orbitals of the run (spin orbitals, or spatial orbitals for a closed
+# shell in spatial form) for which MatsubaraBackend.cycle_diagnostics forms
 # the start's BSEs densely in pair space (an (N^2, N^2) eigenvalue problem, 2.6e6 elements at 40), for the
 # smallest eigenvalue of 1 - K chi(0). Above it start_bse_min is (None, None).
 HEDIN_DIAGNOSTICS_MAX_N = 40
-HEDIN_N_FERMION = 128
-HEDIN_M_BOSON = 128
-HEDIN_N_VERTEX = 16
-HEDIN_M_VERTEX = 16
+# HEDIN_QP_PADE_POINTS: the default of Numerics.hedin.qp_pade_points, the Matsubara points with nu > 0, lowest
+# first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles) fits
+# the Thiele-Pade continuation of the frequency-dependent part of a cycle's dSigma_pp = (Sigma^(n) - Sigma^(0))_pp
+# (all of them when the grid has fewer). With 64 the roots of cycle 1 equal the house pole sums' to the grid's own
+# error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ, both starts). HEDIN_QP_ETA (Ha), HEDIN_QP_WINDOW (Ha),
+# HEDIN_QP_CAUSAL_TOL: the continued dSigma_pp is read on w + i HEDIN_QP_ETA at 4001 points within HEDIN_QP_WINDOW
+# of the root (5e-4 Ha apart, so that eta spans 20 of them and a pole near the axis is resolved, and a window about
+# a valence gap wide, which holds the satellites near the root), and a positive Im whose integral is above
+# HEDIN_QP_CAUSAL_TOL of the integral of |Im| raises 'hedin_qp_negative_weight': clean fits give 0 (every cycle 1,
+# cycle 2 of H2/6-31G from (HF)) and flagged ones 0.07 to 0.93 (cycle 2 on H2/STO-3G). HEDIN_QP_STABILITY_TOL (Ha):
+# a root that moves by more when the fit keeps the lowest half of its points, or a fit without a root, raises
+# 'hedin_qp_unstable': stable roots move by 0 (cycle 1) to 5e-6 Ha (cycle 2 on H2/STO-3G and H2/6-31G), an
+# unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27.
+HEDIN_QP_PADE_POINTS = 64
+HEDIN_QP_ETA = 0.01
+HEDIN_QP_WINDOW = 1.0
+HEDIN_QP_CAUSAL_TOL = 1e-2
+HEDIN_QP_STABILITY_TOL = 1e-4
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
 # bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle,
 # and 60 keeps the Krylov basis (60 vectors of the vertex's size) small next to the tangents' own arrays.
@@ -3472,3 +3516,12 @@ HEDIN_CONFLUENT = 1e-9
 # HEDIN_TILE_GB: the working set, in GB, of one block of the tangent engine's sums over internal bosonic
 # frequencies when Numerics.layout.tile_gb is None (the sums run in blocks of frequencies that fit it).
 HEDIN_TILE_GB = 0.25
+# HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
+# (MatsubaraBackend.check_memory, called by run_cycles before any work). Per transfer the tangent engine holds up to
+# HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2 complex numbers at once (tangents.py: the triangle, the
+# shifted pair sum and their sum or solve), and the start line keeps a pair map of N^4 for every boson frequency.
+# Above this job's share of a SLURM allocation (allocation_max_memory_mb), and off SLURM above HEDIN_MAX_MEMORY_MB
+# (MB of 1e6 bytes, the workstation's budget), the run is refused. The counts grow as one over the start's gap:
+# LiH/STO-3G from (H), gap 0.0033 Ha, would need about 60 GB at the default grids.
+HEDIN_MEMORY_ARRAYS = 3
+HEDIN_MAX_MEMORY_MB = 4000

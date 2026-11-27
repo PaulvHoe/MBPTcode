@@ -1,8 +1,8 @@
 """TEST_PLAN's Tier 2 on small molecules: the order of exactness by coupling scaling (milestone 3, slow).
 
 The two-electron integrals are scaled, v -> lambda v (System.scaled), and the start is rerun at each lambda =
-0.1, 0.05 and 0.025. ||X|| is the Frobenius norm of X over the four lowest Matsubara frequencies and all spin
-orbitals. (The largest element is not smooth in lambda once the element that holds it changes: on H2/6-31G the
+0.1, 0.05 and 0.025. ||X|| is the Frobenius norm of X over the four lowest Matsubara frequencies and all
+orbitals of the run (the spatial orbitals of one spin block, 1/sqrt(2) of the spin-orbital norm). (The largest element is not smooth in lambda once the element that holds it changes: on H2/6-31G the
 error of cycle 1 against exact diagonalization moves from (6,6) to (0,0) between lambda = 0.05 and 0.025, which
 bends its slopes to 2.10 and 1.98.) s_1 and s_2 are the slopes of log ||X|| against log lambda between 0.1 and
 0.05 and between 0.05 and 0.025. If ||X|| = C lambda^p (1 + a lambda + O(lambda^2)), then
@@ -92,7 +92,7 @@ def scaling_norms(system, start, schemes, grids=GRIDS, lambdas=LAMBDAS):
         sig = {}
         for s in schemes:
             hist = run_cycles(alg, s, start, 2)
-            flags.update(hist.numerical_flags)
+            flags.update(f['flag'] for f in hist.numerical_flags)
             sig[s] = [x.at_grid()[low] for x in hist.sigmas]
         for s in schemes:
             for n in (1, 2):

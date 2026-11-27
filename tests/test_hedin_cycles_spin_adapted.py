@@ -13,7 +13,8 @@ tangent) and the polarizability (and its tangent). The checks:
 2. The same with hartree='linearized' (SG-I/L and SG-Gamma/W, both starts).
 3. The diagnostics: the excess charge, the Hartree term's charge and the bubble charge are the same, and the
    spin-orbital start_bse_min (every spin channel) is the smaller of the spatial singlet and triplet ones.
-4. The refusals: an odd electron count in spatial orbitals, a spin other than 1 or 2.
+4. The refusals: an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations
+   that do not match a mean field's orbitals, and spin adaptation of an open shell.
 
 The grids are small (beta = 10 / Ha, n_fermion = m_boson = 16, n_vertex = 4, m_vertex = 2): the identities are
 exact at any grid. On H2/6-31G at beta = 20 / Ha (n_fermion = m_boson = 32, n_vertex = 8, m_vertex = 4) a run of
@@ -24,6 +25,7 @@ Run: python tests/test_hedin_cycles_spin_adapted.py, or under pytest.
 import os
 import sys
 import warnings
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
@@ -121,7 +123,17 @@ def check_refusals():
     h, B = np.eye(2), np.zeros((1, 2, 2))
     ok = check(refused(lambda: System(h, B, 1, spin=2), 'even number of electrons'),
                'an odd electron count in spatial orbitals is refused')
-    ok &= check(refused(lambda: System(h, B, 2, spin=3), 'spin must be 1'), 'a spin other than 1 or 2 is refused')
+    ok &= check(refused(lambda: System(h, B, 2, spin=3), 'spin must be the integer 1')
+                and refused(lambda: System(h, B, 2, spin=2.0), 'spin must be the integer 1'),
+                'a spin other than the integer 1 or 2 is refused (2.0 included)')
+    mf = scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12)
+    cut = SimpleNamespace(mol=mf.mol, mo_coeff=mf.mo_coeff, mo_occ=mf.mo_occ[:1], mo_energy=mf.mo_energy,
+                          get_hcore=mf.get_hcore)
+    ok &= check(refused(lambda: from_pyscf(cut), 'mo_occ has shape'),
+                'from_pyscf refuses occupations that do not match the orbitals')
+    triplet = scf.ROHF(gto.M(atom='O 0 0 0; O 0 0 1.2', basis='sto-3g', spin=2, verbose=0)).run()
+    ok &= check(refused(lambda: from_pyscf(triplet, spin_adapted=True), 'needs a closed shell'),
+                'from_pyscf refuses spin adaptation of an open shell')
     return ok
 
 

@@ -87,9 +87,10 @@ class CycleHistory:
     For SG-Gamma/W, vertices[n] and screened[n] hold Gamma^(n) and W^(n) from cycle 2 on (None
     before), and legs holds the start's G^(0) Gamma^(1) G^(0). For SG-I/L, l1 holds the start's L^(1).
     For every other scheme these stay None. numerical_flags holds the named flags raised during the run
-    (`src.Base.numerical_flags`), each distinct one once. diagnostics[n] holds the backend's per-cycle
+    (`src.Base.numerical_flags`) and those the backend raised as it was built (its numerical_flags, the start
+    line's), each distinct one once. diagnostics[n] holds the backend's per-cycle
     diagnostics of cycle n (TEST_PLAN section 8: the excess charge of G^(n), the change of Sigma, the distance
-    of each Dyson equation, screening and chain-rule factor from singular, the charge a bubble induces), a dict
+    of each Dyson equation, screening and Hartree-feedback factor from singular, the charge a bubble induces), a dict
     of named numbers, empty for a backend without cycle_diagnostics (the 0-D backend). hartree_lines[n] holds
     the source of cycle n's Hartree term (G^(n-1), or with hartree='linearized' its linearized density from
     cycle 2 on, and G^(0) for n = 0).
@@ -131,15 +132,19 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line'):
     lag=False takes SG-Gamma/W's vertex with respect to the Hartree term of G^(n-1) itself
     (Sigma_H[G^(n-1)] in place of Sigma_H[G^(n-2)] in both Lambda pieces). That cycle is SG-I/L
     exactly (the test of the lag), and lag=False is refused for the other schemes. A backend built on
-    a start line (one with start_name, the Matsubara backend) refuses any other start.
+    a start line (one with start_name, the Matsubara backend) refuses any other start, and a backend with
+    check_memory (the Matsubara backend) refuses, before any work, a run that would not fit this job's memory.
 
     hartree='line' (the default) builds the Hartree term of cycle n on G^(n-1). hartree='linearized' builds
     it, from cycle 2 on, on the linearized density of G^(n-1): the start's density plus its first-order
     response to Sigma^(n-1) - Sigma^(0) (the backend's linearized_line). The Dyson lines keep the start's
     chemical potential and need not hold the electron count (H2/STO-3G from 'H': +0.019 electrons at cycle 1),
     so the Hartree term of the next cycle carries the excess, and two molecules R apart feel each other's as
-    dN / R. The linearized density holds the count (to 1e-11 there) and differs from the line's density at
-    second order in the interaction, so cycle 2 keeps its order of exactness. Cycle 1 is the same either way.
+    dN / R. The linearized density holds the count up to the fermion grid's cut, which falls as nu_max^-3 (1e-11
+    there at beta = 80, 1e-5 to 6e-5 electrons from 'HF' on H2/6-31G and He/cc-pVDZ at the default 20 Ha, see
+    LinearizedLine). It differs from the line's density at second order in Sigma^(n-1) - Sigma^(0), which is
+    second order in the interaction from 'H' and fourth from 'HF', so cycle 2 keeps its order of exactness.
+    Cycle 1 is the same either way.
     It needs a backend with linearized_line (not the 0-D one) and lag=True.
     """
     validate(scheme, start, cycles, lag, hartree)
@@ -154,10 +159,13 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line'):
                          f'start={built_on!r}, not {start!r} (its line already holds that start\'s '
                          f'static self-energy)')
 
+    check_memory = getattr(alg, 'check_memory', None)
+    if check_memory is not None:
+        check_memory(cycles)
     flags = []
     with collecting(flags):
         hist = _run(alg, scheme, start, cycles, lag, hartree)
-    hist.numerical_flags = gathered(flags)
+    hist.numerical_flags = gathered(flags + list(getattr(alg, 'numerical_flags', [])))
     report = getattr(alg, 'cycle_diagnostics', None)
     hist.diagnostics = [report(hist, n) if report else {} for n in range(len(hist.lines))]
     return hist

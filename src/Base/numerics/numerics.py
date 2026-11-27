@@ -38,6 +38,8 @@ setting from it (`chain_settings.chain_setting`); the drivers build it
 its fields, `Numerics(bse={'solver': 'dense'})`, which the constructor turns
 into the section's record.
 """
+import math
+import numbers
 from dataclasses import asdict, dataclass, field, fields, replace
 from typing import Optional
 
@@ -71,8 +73,8 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          XC_GRID_LEVEL, XC_GRID_LEVEL_UNRECORDED)
 from src.Base.numerics.constants import (WALK_GROUND_MAX_CYCLE, WALK_GROUND_TRUST_BOHR)
 from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTION
-from src.Base.numerics.constants import (HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL, HEDIN_M_BOSON,
-                                         HEDIN_M_VERTEX, HEDIN_N_FERMION, HEDIN_N_VERTEX,
+from src.Base.numerics.constants import (HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL,
+                                         HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_PADE_POINTS,
                                          HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL)
 from src.Base.numerics.constants import (ORBITAL_MULTIPLIER_MAX_ITER,
                                          ORBITAL_MULTIPLIER_RESIDUAL_TOL,
@@ -488,32 +490,55 @@ class ADCNumerics:
 class HedinNumerics:
     """The Matsubara backend of the Hedin cycles (`SingleReference.HedinCycles.matsubara`).
 
-    beta: the inverse temperature, 1/Hartree, None for HEDIN_BETA_GAP over the start line's gap; n_fermion,
-    m_boson: the one-particle grid (fermionic n in [-n_fermion, n_fermion)) and the boson grid (bosonic m in
-    [-m_boson, m_boson]), beyond which a line is its model and a boson sum its tail; n_vertex, m_vertex: the
-    box of a vertex's frequency-dependent part (n_vertex <= n_fermion, m_vertex <= m_boson); bse_tol,
-    bse_max_iter: the GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual;
-    scf_tol, scf_max_iter: the start line's aufbau SCF (the density change, the commutator below its square
-    root).
+    beta: the inverse temperature, 1/Hartree, None for HEDIN_BETA_GAP over the start line's gap. The grids are
+    set by energy, their counts following from beta (Grids.from_section): nu_cutoff (Ha) the reach of the
+    one-particle grid (fermionic n in [-n_fermion, n_fermion)), omega_cutoff (Ha) that of the boson grid
+    (bosonic m in [-m_boson, m_boson]), beyond which a line is its model and a boson sum its tail, and box_gap
+    the reach of the vertex box (the box of a vertex's frequency-dependent part, n in [-n_vertex, n_vertex) and
+    transfers |m| <= m_vertex) in units of the start's gap. n_fermion, n_vertex, m_boson, m_vertex: counts that
+    override the cutoffs when given (None follows the cutoffs), taken as given: the rules that tie the counts
+    to each other (Grids.from_section) hold only for counts that follow the cutoffs. bse_tol, bse_max_iter: the
+    GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
+    the start line's aufbau SCF (the density change, the commutator below its square root). qp_pade_points: the
+    lowest Matsubara points with nu > 0 through which the quasiparticle module continues a cycle's self-energy
+    (all of them when the grid has fewer), at least 4.
     """
     beta: Optional[float] = None
-    n_fermion: int = HEDIN_N_FERMION
-    n_vertex: int = HEDIN_N_VERTEX
-    m_boson: int = HEDIN_M_BOSON
-    m_vertex: int = HEDIN_M_VERTEX
+    nu_cutoff: float = HEDIN_NU_CUTOFF
+    omega_cutoff: float = HEDIN_OMEGA_CUTOFF
+    box_gap: float = HEDIN_BOX_GAP
+    n_fermion: Optional[int] = None
+    n_vertex: Optional[int] = None
+    m_boson: Optional[int] = None
+    m_vertex: Optional[int] = None
     bse_tol: float = HEDIN_BSE_TOL
     bse_max_iter: int = HEDIN_BSE_MAX_ITER
     scf_tol: float = HEDIN_SCF_TOL
     scf_max_iter: int = HEDIN_SCF_MAX_ITER
+    qp_pade_points: int = HEDIN_QP_PADE_POINTS
 
     def __post_init__(self):
-        if self.beta is not None and not self.beta > 0:
-            raise ValueError(f'hedin.beta={self.beta!r}: a positive inverse temperature or None')
-        for name in ('n_fermion', 'n_vertex', 'm_boson', 'm_vertex', 'bse_max_iter', 'scf_max_iter'):
+        def finite_positive(value):
+            return (not isinstance(value, bool) and isinstance(value, numbers.Real) and math.isfinite(value)
+                    and value > 0)
+        if self.beta is not None and not finite_positive(self.beta):
+            raise ValueError(f'hedin.beta={self.beta!r}: a finite positive inverse temperature or None')
+        for name in ('nu_cutoff', 'omega_cutoff', 'box_gap'):
             value = getattr(self, name)
-            if isinstance(value, bool) or int(value) != value or value < 1:
+            if not finite_positive(value):
+                raise ValueError(f'hedin.{name}={value!r}: a finite positive cutoff')
+        for name in ('n_fermion', 'n_vertex', 'm_boson', 'm_vertex', 'bse_max_iter', 'scf_max_iter',
+                     'qp_pade_points'):
+            value = getattr(self, name)
+            if value is None and name in ('n_fermion', 'n_vertex', 'm_boson', 'm_vertex'):
+                continue
+            if not finite_positive(value) or int(value) != value:
                 raise ValueError(f'hedin.{name}={value!r}: a positive count')
-        if self.n_vertex > self.n_fermion or self.m_vertex > self.m_boson:
+        if self.qp_pade_points < 4:
+            raise ValueError(f'hedin.qp_pade_points={self.qp_pade_points!r}: at least 4 (the stability check fits '
+                             f'half of them)')
+        if ((self.n_vertex is not None and self.n_fermion is not None and self.n_vertex > self.n_fermion)
+                or (self.m_vertex is not None and self.m_boson is not None and self.m_vertex > self.m_boson)):
             raise ValueError('hedin: the vertex box must lie inside the one-particle and boson grids')
 
 

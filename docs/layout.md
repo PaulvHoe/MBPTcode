@@ -125,7 +125,8 @@ src/SingleReference/
                                zero-dimensional backend (diagram counts and
                                0-D values) and the finite-basis Matsubara
                                backend (matsubara/: systems, start lines,
-                               the operations and their tangents)
+                               the operations and their tangents, and
+                               quasiparticle energies by Pade continuation)
     Parquet/                   the parquet approximation of Marie and Loos,
                                ported from Quack: FLEX, osPA, evPA and qsPA,
                                closed shell (restricted.run_parquet) and in

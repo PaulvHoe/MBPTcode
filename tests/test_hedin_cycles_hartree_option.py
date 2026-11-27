@@ -17,13 +17,14 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
    of [G^(2)]^-1 - [G_exact]^-1 at the four lowest frequencies, beta = 72 / Ha, the default box) scales as
    lambda^3 for SG-I/L and SG-Gamma/W (extrapolated slopes 2 s_2 - s_1 measured 3.06 and 3.01).
 4. The option changes cycle 2 at lambda^3 from 'H' and lambda^5 from 'HF' (the Frobenius norm of the difference
-   of the two Sigma^(2) at the four lowest frequencies, extrapolated slopes measured 3.00 and 5.00), and cycle 1
-   not at all.
+   of the two Sigma^(2) at the four lowest frequencies, extrapolated slopes measured 3.00 and 5.00), with lambda
+   the scale of the two-electron integrals (v -> lambda v), and cycle 1 not at all: its Hartree term is the
+   start's in both runs, and its self-energy agrees to rounding (below 1e-12, measured 0).
 5. With hartree='line' the source of each Hartree term is the previous line itself, and the refusals: an
    unknown hartree, lag=False with 'linearized' (its tangent is not written), and a backend without
    linearized_line (the 0-D one).
 
-Run: python tests/test_hedin_cycles_hartree_option.py (about 40 s), or under pytest.
+Run: python tests/test_hedin_cycles_hartree_option.py (27 s), or under pytest.
 """
 import os
 import sys
@@ -57,14 +58,16 @@ def slopes(v):
 
 def check_count():
     alg = MatsubaraBackend(h2(), 'H', COLD)
-    line = run_cycles(alg, 'sg_il', 'H', 2).diagnostics
+    by_line = run_cycles(alg, 'sg_il', 'H', 2)
+    line = by_line.diagnostics
     lin = run_cycles(alg, 'sg_il', 'H', 2, hartree='linearized').diagnostics
     ok = check(abs(lin[2]['hartree_charge']) < 1e-9 and line[2]['hartree_charge'] > 1e-2,
                '(H) the linearized density holds the electron count, the cycle-1 line does not',
                f"{lin[2]['hartree_charge']:+.1e} against {line[2]['hartree_charge']:+.4f}")
-    ok &= check(line[2]['hartree_charge'] == line[1]['excess_charge'],
+    same = by_line.hartree_lines[2] is by_line.lines[1]
+    ok &= check(same and abs(line[2]['hartree_charge'] - line[1]['excess_charge']) < 1e-14,
                 "(H) with hartree='line' the Hartree term of cycle 2 is built on G^(1) itself",
-                f"{line[2]['hartree_charge']:+.6f} and {line[1]['excess_charge']:+.6f}")
+                f"the same object: {same}, charges {line[2]['hartree_charge']:+.6f} and {line[1]['excess_charge']:+.6f}")
     return ok
 
 
@@ -102,15 +105,16 @@ def check_change():
     ok, mol = True, h2()
     low = slice(SMALL.n_fermion, SMALL.n_fermion + 4)
     for start, power in (('H', 3), ('HF', 5)):
-        d, first = [], 0.0
+        d, first, sources = [], 0.0, True
         for lam in LAMBDAS:
             alg = MatsubaraBackend(mol.scaled(lam), start, SMALL)
             a = run_cycles(alg, 'sg_il', start, 2)
             b = run_cycles(alg, 'sg_il', start, 2, hartree='linearized')
             d.append(np.linalg.norm(b.sigmas[2].at_grid()[low] - a.sigmas[2].at_grid()[low]))
             first = max(first, np.abs(b.sigmas[1].at_grid() - a.sigmas[1].at_grid()).max())
+            sources &= a.hartree_lines[1] is alg.line0 and b.hartree_lines[1] is alg.line0
         s1, s2, p = slopes(d)
-        ok &= check(abs(p - power) < SLOPE_TOL and first == 0.0,
+        ok &= check(abs(p - power) < SLOPE_TOL and sources and first < 1e-12,
                     f'({start}) the option changes cycle 2 at lambda^{power} and cycle 1 not at all',
                     ', '.join(f'{x:.2e}' for x in d) + f', slopes {s1:.2f}, {s2:.2f}, extrapolated {p:.2f}; '
                     f'cycle 1 {first:.0e}')

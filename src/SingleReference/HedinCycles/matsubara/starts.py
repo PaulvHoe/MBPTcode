@@ -1,17 +1,29 @@
 """The start lines of the Hedin cycles on a System: self-consistent Hartree ('H') or Hartree-Fock ('HF').
 
 Both are solved at zero temperature by aufbau: the nocc lowest levels of the Fock matrix F = h + s J[D]
-(Hartree) or F = h + s J[D] - K[D] (Hartree-Fock) are occupied, with D the density matrix of one spin block,
-s the system's spin (1 for spin orbitals, 2 for a closed shell in spatial orbitals, where nocc = nelec / 2),
+(Hartree) or F = h + s J[D] - K[D] (Hartree-Fock) are occupied, with D the density matrix over the system's
+orbitals (all spin orbitals for spin = 1, one spin block for spin = 2), s the system's spin (1 for spin
+orbitals, 2 for a closed shell in spatial orbitals, where nocc = nelec / 2),
 J[D]_pq = sum_P B^P_pq tr(B^P D) and K[D] = sum_P B^P D B^P. The chemical potential mu lies in
 the middle of the gap between the highest occupied and the lowest empty level. A start line without a
 gap (a degenerate, partly filled level, as the Hartree line of a one-electron system has) cannot be
 put on the Matsubara axis at low temperature and is refused.
+
+The SCF begins from the density of the system's reference mean field when it has one (System.reference,
+set by from_pyscf), else from the aufbau density of h, from which it can end on another solution (N2/STO-3G:
+a symmetry-broken one, 0.37 Ha from the RHF's HOMO). The HF start's levels are checked against the
+reference's where those are Hartree-Fock levels: a difference above HEDIN_START_REFERENCE_TOL keeps the start
+and raises the flag 'hedin_start_off_reference' (HedinStartWarning).
 """
 import numpy as np
 
-from src.Base.numerics.constants import HEDIN_GAP_MIN
+from src.Base.numerical_flags import flag
+from src.Base.numerics.constants import HEDIN_GAP_MIN, HEDIN_START_REFERENCE_TOL
 from src.Base.numerics.numerics import HedinNumerics
+
+
+class HedinStartWarning(UserWarning):
+    """The HF start ended on levels other than those of the mean field its system was built from."""
 
 
 class StartLine:
@@ -41,13 +53,18 @@ def fock(system, D, start):
 
 def start_line(system, start, hedin=None):
     """Solve the start's mean field by aufbau with DIIS on the commutator FD - DF, to the density change
-    hedin.scf_tol in at most hedin.scf_max_iter iterations (a Numerics hedin section, its defaults if None)."""
+    hedin.scf_tol in at most hedin.scf_max_iter iterations (a Numerics hedin section, its defaults if None),
+    from the reference density of the system if it has one, else from the aufbau density of h."""
     hedin = HedinNumerics() if hedin is None else hedin
     if start not in ('H', 'HF'):
         raise ValueError(f"unknown start {start!r}: choose 'H' or 'HF'")
     nocc = system.nocc
-    e, C = np.linalg.eigh(system.h)
-    D = C[:, :nocc] @ C[:, :nocc].T
+    reference = getattr(system, 'reference', None)
+    if reference is not None:
+        D = np.array(reference.density, dtype=float)
+    else:
+        e, C = np.linalg.eigh(system.h)
+        D = C[:, :nocc] @ C[:, :nocc].T
     focks, errors = [], []
     for _ in range(hedin.scf_max_iter):
         F = fock(system, D, start)
@@ -83,4 +100,11 @@ def start_line(system, start, hedin=None):
         raise ValueError(f'the {start} start of {system.name!r} has no gap ({line.gap:.1e} Ha between the '
                          f'highest occupied and the lowest empty level): the chemical potential cannot be '
                          f'put between them, so the Matsubara cycles at low temperature are refused')
+    if start == 'HF' and reference is not None and reference.levels is not None:
+        off = float(np.abs(np.sort(e) - np.sort(reference.levels)).max())
+        if off > HEDIN_START_REFERENCE_TOL:
+            flag('hedin_start_off_reference',
+                 f'the HF start of {system.name!r} ended on levels up to {off:.2e} Ha from those of the mean field '
+                 f'the system was built from: its SCF found another solution, or the mean field is not converged',
+                 HedinStartWarning)
     return line

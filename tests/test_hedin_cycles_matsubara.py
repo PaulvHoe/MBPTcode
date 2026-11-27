@@ -15,7 +15,10 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
    -v G K L) are separate code paths, whose summands and tails agree transfer by transfer.
 3. Refusals: the Hartree start of a one-electron system (the H atom), whose level is degenerate and half
    filled, has no gap for the chemical potential. An unknown w_order, a start other than the backend's and
-   a hedin section or Grids with a bad temperature, count or box are refused.
+   a hedin section or Grids with a bad temperature, count or box are refused, so is a hedin section with a
+   non-positive, non-finite or missing cutoff, temperature or count, a box from box_gap that does not fit an
+   explicit grid, and two cycles whose tangent engine does not fit the job's memory (MatsubaraBackend.
+   check_memory, before any work, with cycle 1 still allowed).
 4. The derivative along the map (tangents.py) of Sigma^(1), both routes and both starts, on an
    asymmetric dimer: against central finite differences at Omega = 0 (the start line's h shifted by a
    random symmetric matrix), and gauge covariance at Omega != 0: in the direction Y = i Omega (a uniform
@@ -40,10 +43,16 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
    both orders), and from (HF), whose kernel is not a second derivative, cycle-based Gamma/W leaves
    cycle-based I/L. From (H) the two readings differ only by the vertex box's truncation (not asserted).
 8. Numerics: without a hedin section the backend takes beta = HEDIN_BETA_GAP over the start's gap and the
-   default grids, and a BSE of a kernel at fixed form that stops short (bse_max_iter = 1) keeps its result
+   grids from the energy cutoffs (HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_BOX_GAP), explicit counts
+   overriding them, and a BSE of a kernel at fixed form that stops short (bse_max_iter = 1) keeps its result
    and raises the flag 'hedin_bse_not_converged', which run_cycles collects into the history.
 9. The triangles at Omega != 0 on the cycle-1 line, for a complex non-Hermitian static direction and a
    direction on the vertex box, against a brute-force sum over 6000 fermionic frequencies.
+10. The start line from the reference mean field: on N2/STO-3G the HF start of a system from from_pyscf
+   reproduces the RHF's levels (measured 7.5e-14 Ha in spatial and 7.8e-14 in spin orbitals) with no flag,
+   where the aufbau density of h leads the same SCF to a symmetry-broken solution (reported). A reference
+   whose levels are off by 0.01 Ha raises 'hedin_start_off_reference', in the backend's flags and in a
+   run's history.
 
 Exactness against exact diagonalization on the dimer is tests/test_hedin_cycles_dimer.py.
 
@@ -59,12 +68,14 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 import numpy as np
 from pyscf import gto, scf
 
-from src.Base.numerics.constants import HEDIN_BETA_GAP, HEDIN_M_BOSON, HEDIN_N_FERMION
+from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO, HEDIN_BOX_GAP, HEDIN_NU_CUTOFF,
+                                         HEDIN_OMEGA_CUTOFF)
 from src.Base.numerics.numerics import Numerics
 from src.SingleReference.BSE.second_order_qp import cycle_self_energy
 from src.SingleReference.HedinCycles.matsubara.backend import Boson, Line, MatsubaraBackend, ThreePoint
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
+from src.SingleReference.HedinCycles.matsubara.starts import start_line
+from src.SingleReference.HedinCycles.matsubara.systems import Reference, System, from_pyscf, hubbard_dimer
 from src.SingleReference.HedinCycles.matsubara.tangents import LineTangent, Seed, Tangents
 from src.SingleReference.HedinCycles.schemes import SCHEMES, gw_level, il_level, run_cycles, start_level
 
@@ -191,6 +202,38 @@ def check_refusals():
             except ValueError:
                 caught.append(True)
         ok &= check(all(caught), f'a hedin section and a Grids with {name} = {value!r} are refused')
+    bad = [('nu_cutoff', 0.0), ('omega_cutoff', -1.0), ('box_gap', True), ('nu_cutoff', None),
+           ('omega_cutoff', float('inf')), ('beta', float('inf')), ('qp_pade_points', 3), ('bse_max_iter', None)]
+    caught = []
+    for name, value in bad:
+        try:
+            Numerics(hedin={name: value})
+            caught.append(f'{name} = {value!r} accepted')
+        except ValueError:
+            pass
+    ok &= check(not caught, 'a hedin section with a non-positive, non-finite or missing cutoff, temperature or count '
+                'is refused', ', '.join(caught) or f'{len(bad)} cases')
+    try:
+        MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(m_boson=8)))
+        box = False
+    except ValueError as err:
+        box = 'set n_vertex and m_vertex' in str(err)
+    ok &= check(box, 'a box from box_gap that does not fit an explicit boson grid is refused, naming the counts to set')
+    saved = {k: os.environ.get(k) for k in ('SLURM_JOB_ID', 'SLURM_MEM_PER_NODE')}
+    os.environ.update(SLURM_JOB_ID='1', SLURM_MEM_PER_NODE='2')
+    try:
+        big = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'HF', grids(10.0, 1024))
+        try:
+            run_cycles(big, 'sg_il', 'HF', 2)
+            memory = False
+        except ValueError as err:
+            memory = 'this job may use' in str(err)
+        one = len(run_cycles(big, 'sg_il', 'HF', 1).sigmas) == 2
+    finally:
+        for k, v in saved.items():
+            os.environ.pop(k) if v is None else os.environ.update({k: v})
+    ok &= check(memory and one, 'two cycles that do not fit the job\'s memory (a 2 MB allocation) are refused before '
+                'any work, and cycle 1, which holds no tangents, runs')
     return ok
 
 
@@ -461,10 +504,17 @@ def check_triangles_at_nonzero_transfer():
 
 def check_numerics():
     alg = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H')
-    g = alg.grids
-    ok = check(abs(g.beta * alg.start.gap - HEDIN_BETA_GAP) < 1e-12 and g.n_fermion == HEDIN_N_FERMION
-               and g.m_boson == HEDIN_M_BOSON, 'without a hedin section: beta = HEDIN_BETA_GAP / gap, default grids',
-               f'beta {g.beta:.3f} for the gap {alg.start.gap:.3f}')
+    g, gap = alg.grids, alg.start.gap
+    M = int(round(g.beta * HEDIN_BOX_GAP * gap / (2 * np.pi)))
+    reach = (g.nu(g.n_fermion) >= HEDIN_NU_CUTOFF - 1e-9 > g.nu(g.n_fermion - 1)
+             or g.n_fermion == g.n_vertex)
+    boson = g.m_boson == max(int(np.ceil(g.beta * HEDIN_OMEGA_CUTOFF / (2 * np.pi) - 1e-12)), HEDIN_BOSON_BOX_RATIO * M)
+    ok = check(abs(g.beta * gap - HEDIN_BETA_GAP) < 1e-12 and g.m_vertex == g.n_vertex == M and reach and boson,
+               'without a hedin section: beta = HEDIN_BETA_GAP / gap, the grids from the energy cutoffs',
+               f'beta {g.beta:.3f} for the gap {gap:.3f}, {g}')
+    explicit = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(n_fermion=40, m_boson=50))).grids
+    ok &= check(explicit.n_fermion == 40 and explicit.m_boson == 50 and explicit.m_vertex == M,
+                'explicit counts override the cutoffs, the others still follow them', f'{explicit}')
     short = Numerics(hedin=dict(beta=5.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4, bse_max_iter=1))
     alg = MatsubaraBackend(hubbard_dimer(1.0, 1.0, eps=(0.0, 0.4)), 'HF', short)
     hist = run_cycles(alg, 'cb_gw', 'HF', 2)
@@ -472,6 +522,33 @@ def check_numerics():
     ok &= check(names == ['hedin_bse_not_converged'] and np.isfinite(hist.sigmas[2].at_grid()).all(),
                 'a BSE of a kernel at fixed form stopped short keeps its result and flags it in the history',
                 f'{names}')
+    return ok
+
+
+def check_start_from_reference():
+    mf = scf.RHF(gto.M(atom='N 0 0 0; N 0 0 1.098', basis='sto-3g', verbose=0)).run(conv_tol=1e-12)
+    ok = True
+    for spin_adapted in (False, True):
+        system = from_pyscf(mf, 'N2/STO-3G', spin_adapted=spin_adapted)
+        alg = MatsubaraBackend(system, 'HF', grids(10.0, 16))
+        ref = np.sort(np.concatenate([mf.mo_energy] * (1 if spin_adapted else 2)))
+        off = np.abs(np.sort(alg.e) - ref).max()
+        ok &= check(off < 1e-10 and not alg.numerical_flags,
+                    f"N2/STO-3G ({'spatial' if spin_adapted else 'spin'} orbitals): the HF start from the RHF's "
+                    f"density reproduces its levels", f'{off:.1e} Ha, flags {alg.numerical_flags or "none"}')
+    bare = System(system.h, system.B, system.nelec, 'N2/STO-3G without reference', spin=2)
+    core = start_line(bare, 'HF')
+    print(f'  [report] from the aufbau density of h the same SCF ends at HOMO {core.e[core.nocc - 1]:+.4f} and LUMO '
+          f'{core.e[core.nocc]:+.4f} Ha (RHF: {mf.mo_energy[6]:+.4f} and {mf.mo_energy[7]:+.4f})')
+    h2_system = h2()
+    shifted = Reference(h2_system.reference.density, h2_system.reference.levels + 0.01)
+    wrong = System(h2_system.h, h2_system.B, h2_system.nelec, 'H2/STO-3G, levels off', reference=shifted)
+    alg = MatsubaraBackend(wrong, 'HF', grids(10.0, 16))
+    hist = run_cycles(alg, 'sg_il', 'HF', 1)
+    names = [f['flag'] for f in alg.numerical_flags], [f['flag'] for f in hist.numerical_flags]
+    ok &= check(names == (['hedin_start_off_reference'], ['hedin_start_off_reference']),
+                "a reference whose levels are off by 0.01 Ha raises 'hedin_start_off_reference' in the backend "
+                "and the history", f'{names}')
     return ok
 
 
@@ -495,6 +572,8 @@ def run():
     ok &= check_numerics()
     print('\n-- 9. the triangles at Omega != 0')
     ok &= check_triangles_at_nonzero_transfer()
+    print('\n-- 10. the start line from the reference mean field')
+    ok &= check_start_from_reference()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

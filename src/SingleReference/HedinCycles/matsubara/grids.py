@@ -32,12 +32,27 @@ class Grids:
 
     @classmethod
     def from_section(cls, hedin, gap):
-        """The grids of a Numerics hedin section, beta from HEDIN_BETA_GAP / gap when the section leaves it
-        unset (gap the start line's, in Hartree)."""
-        from src.Base.numerics.constants import HEDIN_BETA_GAP
-        beta = hedin.beta if hedin.beta is not None else HEDIN_BETA_GAP / gap
-        return cls(beta=float(beta), n_fermion=int(hedin.n_fermion), n_vertex=int(hedin.n_vertex),
-                   m_boson=int(hedin.m_boson), m_vertex=int(hedin.m_vertex))
+        """The grids of a Numerics hedin section: beta from HEDIN_BETA_GAP / gap when the section leaves it
+        unset (gap the start line's, in Hartree), and every count the section leaves unset from its cutoffs:
+        m_vertex = round(beta box_gap gap / (2 pi)) (at least 1), n_vertex = m_vertex, m_boson the least with
+        2 pi m_boson / beta >= omega_cutoff and at least HEDIN_BOSON_BOX_RATIO m_vertex, and n_fermion the least
+        with (2 n_fermion + 1) pi / beta >= nu_cutoff and at least n_vertex. Counts the section gives are taken
+        as given, so those rules then hold only between the counts that follow the cutoffs. A box from box_gap
+        that does not fit inside a given grid is refused, naming the counts to set."""
+        from src.Base.numerics.constants import HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO
+        beta = float(hedin.beta if hedin.beta is not None else HEDIN_BETA_GAP / gap)
+        m_vertex = hedin.m_vertex or max(1, int(round(beta * hedin.box_gap * gap / (2 * np.pi))))
+        n_vertex = hedin.n_vertex or m_vertex
+        m_boson = hedin.m_boson or max(int(np.ceil(beta * hedin.omega_cutoff / (2 * np.pi) - 1e-12)),
+                                       HEDIN_BOSON_BOX_RATIO * m_vertex)
+        n_fermion = hedin.n_fermion or max(int(np.ceil((beta * hedin.nu_cutoff / np.pi - 1) / 2 - 1e-12)),
+                                           n_vertex, 1)
+        if m_vertex > m_boson or n_vertex > n_fermion:
+            raise ValueError(f'hedin: the vertex box (n_vertex {n_vertex}, m_vertex {m_vertex}) does not fit inside '
+                             f'the given grids (n_fermion {n_fermion}, m_boson {m_boson}): set n_vertex and m_vertex '
+                             f'as well, or a smaller box_gap')
+        return cls(beta=beta, n_fermion=int(n_fermion), n_vertex=int(n_vertex), m_boson=int(m_boson),
+                   m_vertex=int(m_vertex))
 
     def section(self):
         """These grids as the fields of a Numerics hedin section."""
