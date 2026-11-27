@@ -130,41 +130,72 @@ def hubbard_dimer(t=1.0, U=1.0, eps=(0.0, 0.0), nelec=2, spin_adapted=False):
     return spatial(h, B, nelec, name) if spin_adapted else spin_orbital(h, B, nelec, name)
 
 
-def from_pyscf(mf, name='', spin_adapted=False):
-    """A molecule in the orthonormal basis of a pyscf mean field's orbitals (all electrons). spin_adapted=True
-    gives the closed shell in spatial orbitals (an even number of electrons). A mean field that carries its
-    occupations (one that was run) becomes the system's Reference: spin up where mo_occ > 0 and spin down
-    where mo_occ > 1 are the start lines' first density, and the levels of a closed-shell Hartree-Fock mean
-    field (no xc) are the HF start's check. Without occupations (orbitals set by hand) there is none. Refused:
-    an mo_occ whose length differs from mo_coeff's columns (orbitals dropped without their occupations), and
-    spin_adapted=True for occupations other than 0 and 2 (spin adaptation needs a closed shell)."""
-    from pyscf import ao2mo
+def from_pyscf(mf, name='', spin_adapted=False, ncore=0):
+    """A molecule in the orthonormal basis of a pyscf mean field's orbitals. spin_adapted=True gives the closed
+    shell in spatial orbitals (an even number of electrons). A mean field that carries its occupations (one that
+    was run) becomes the system's Reference: spin up where mo_occ > 0 and spin down where mo_occ > 1 are the
+    start lines' first density, and the levels of a closed-shell Hartree-Fock mean field (no xc) are the HF
+    start's check. Without occupations (orbitals set by hand) there is none.
+
+    ncore > 0 freezes the ncore lowest orbitals, doubly occupied, at the mean field's own density: the system is
+    then the active space of every orbital above them, with the core's Hartree-Fock potential in its one-body
+    part and the other electrons (pyscf's CASCI effective Hamiltonian, as GW.fci_vertex_split builds the active
+    space of its exact references), and its Reference holds the mean field's active occupations and levels.
+
+    Refused: an mo_occ whose length differs from mo_coeff's columns (orbitals dropped without their
+    occupations), spin_adapted=True for occupations other than 0 and 2 (spin adaptation needs a closed shell),
+    and an ncore that is not an integer with 0 <= ncore and every core orbital doubly occupied below the
+    highest occupied one, that splits a degenerate level (levels closer than QP_DEGENERACY_TOL), or that comes
+    with a mean field without occupations."""
+    from pyscf import ao2mo, mcscf
+    from src.Base.numerics.constants import QP_DEGENERACY_TOL
     mol = mf.mol
     C = np.asarray(mf.mo_coeff)
     if C.ndim != 2:
         raise ValueError('from_pyscf needs a restricted mean field (one set of orbitals)')
-    n = C.shape[1]
-    h = C.T @ mf.get_hcore() @ C
-    eri = ao2mo.restore(1, ao2mo.full(mol, C), n)
-    name = name or mol.atom.__str__()[:40]
-    make = spatial if spin_adapted else spin_orbital
+    n_all = C.shape[1]
     occ = getattr(mf, 'mo_occ', None)
-    if occ is None:
-        return make(h, coulomb_factors(eri), mol.nelectron, name)
-    if np.shape(occ) != (n,):
-        raise ValueError(f'mo_occ has shape {np.shape(occ)} for {n} orbitals (the columns of mo_coeff): give the '
+    if occ is not None and np.shape(occ) != (n_all,):
+        raise ValueError(f'mo_occ has shape {np.shape(occ)} for {n_all} orbitals (the columns of mo_coeff): give the '
                          f'occupations of the same orbitals, or mo_occ = None for orbitals set by hand')
+    if isinstance(ncore, (bool, np.bool_)) or not isinstance(ncore, (int, np.integer)) or ncore < 0:
+        raise ValueError(f'ncore = {ncore!r}: a non-negative integer')
+    name = name or mol.atom.__str__()[:40]
+    e = getattr(mf, 'mo_energy', None)
+    if ncore:
+        if occ is None:
+            raise ValueError('a frozen core needs the mean field\'s occupations: give a mean field that was run')
+        occ_all = np.asarray(occ, dtype=float)
+        nocc = int(np.count_nonzero(occ_all > 0))
+        if not (ncore < nocc and np.all(occ_all[:ncore] == 2)):
+            raise ValueError(f'ncore = {ncore}: the core must be doubly occupied orbitals below the highest occupied '
+                             f'one ({nocc} occupied)')
+        if e is not None and abs(float(e[ncore]) - float(e[ncore - 1])) < QP_DEGENERACY_TOL:
+            raise ValueError(f'ncore = {ncore} splits the degenerate level at {float(e[ncore]):.6f} Ha')
+        n, nelec = n_all - ncore, mol.nelectron - 2 * ncore
+        cas = mcscf.CASCI(mf, n, nelec)
+        cas.verbose = 0
+        h = np.asarray(cas.get_h1eff()[0])
+        eri = ao2mo.restore(1, cas.get_h2eff(), n)
+        occ = occ_all[ncore:]
+        e = None if e is None else np.asarray(e, dtype=float)[ncore:]
+    else:
+        n, nelec = n_all, mol.nelectron
+        h = C.T @ mf.get_hcore() @ C
+        eri = ao2mo.restore(1, ao2mo.full(mol, C), n)
+    make = spatial if spin_adapted else spin_orbital
+    if occ is None:
+        return make(h, coulomb_factors(eri), nelec, name)
     occ = np.asarray(occ, dtype=float)
     if spin_adapted and not np.all((occ == 0) | (occ == 2)):
         raise ValueError(f'spin_adapted=True needs a closed shell (every mo_occ 0 or 2), got {sorted(set(occ.tolist()))}')
     up, down = np.diag((occ > 0).astype(float)), np.diag((occ > 1).astype(float))
-    e = getattr(mf, 'mo_energy', None)
     closed_hf = (bool(np.all((occ == 0) | (occ == 2))) and getattr(mf, 'xc', None) is None
                  and e is not None and np.shape(e) == (n,))
     e = np.asarray(e, dtype=float) if closed_hf else None
     if spin_adapted:
-        return spatial(h, coulomb_factors(eri), mol.nelectron, name, Reference(up, e))
+        return spatial(h, coulomb_factors(eri), nelec, name, Reference(up, e))
     density = np.zeros((2 * n, 2 * n))
     density[:n, :n], density[n:, n:] = up, down
     levels = np.sort(np.concatenate([e, e])) if closed_hf else None
-    return spin_orbital(h, coulomb_factors(eri), mol.nelectron, name, Reference(density, levels))
+    return spin_orbital(h, coulomb_factors(eri), nelec, name, Reference(density, levels))

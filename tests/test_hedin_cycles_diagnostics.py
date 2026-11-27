@@ -27,7 +27,7 @@ orbitals, and in spatial orbitals for the triplet channel:
    chemical potential (mu_distance, the start's 0.378), occupied far more than the start's, and raise
    'hedin_line_near_mu'. At the default beta (74 / Ha) they do not.
 
-Run: python tests/test_hedin_cycles_diagnostics.py (4 s), or under pytest.
+Run: python tests/test_hedin_cycles_diagnostics.py (7 s), or under pytest.
 """
 import os
 import sys

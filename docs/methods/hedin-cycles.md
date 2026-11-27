@@ -306,16 +306,40 @@ there they return the inverse of a nearly singular matrix, unflagged.
   electron count (see the properties below), and the linearized density does, up to the cut of the fermion
   grid: its frequency-dependent part is summed on the grid without a tail, so its count moves as ν_max⁻³, with
   ν_max the grid's largest frequency. On H2/STO-3G from `'H'` its trace moves by 1e-11 at β = 80/Ha where the
-  cycle-1 line's moves by +0.019. From `'HF'` at the default 20 Ha it moves by −1.4e-5 electrons on H2/6-31G
-  and −6.0e-5 on He/cc-pVDZ (−2.1e-7 and −8.2e-7 at 80 Ha), where the converged line's moves by +1.8e-4 and
-  +1.3e-4. The line's own density has a cut of the same kind (He/cc-pVDZ: +6.6e-5 at 20 Ha). With the
+  cycle-1 line's moves by +0.019. From `'HF'` at 20 Ha it moves by −1.4e-5 electrons on H2/6-31G and −6.0e-5
+  on He/cc-pVDZ, and at the default 80 Ha by −2.1e-7 and −8.2e-7, where the converged line's moves by +1.8e-4
+  and +1.3e-4. The line's own density has a cut of the same kind (He/cc-pVDZ: +6.6e-5 at 20 Ha). With the
   two-electron integrals scaled as v → λv, the linearized density differs from the line's at second order in
   Σ^(n−1) − Σ^(0), that is at λ² from `'H'` and λ⁴ from `'HF'`, so cycle 2 changes at λ³ from `'H'` and at
   λ⁵ from `'HF'` and keeps its order of exactness. A chemical potential cannot do this: the extra charge sits in
   satellite weight of the empty orbitals below μ, so inside the gap the line's count does not move, and a
   level shift against the fixed Σ^(1) reaches the electron count only at −0.43 Ha. `'linearized'` needs the
   Matsubara backend and `lag=True` (the tangent of the linearized density is not written), and
-  `CycleHistory.hartree_lines[n]` holds each Hartree term's source.
+  `CycleHistory.hartree_lines[n]` holds each Hartree term's source (and `CycleHistory.hartree` and `.lag` the
+  run's options). At cycle 2 the two runs differ only in the static Hartree term, which nothing else in the
+  cycle sees, so `schemes.other_hartree(alg, hist)` turns a two-cycle run into the run with the other source,
+  both ways, at the cost of one Hartree term and one Dyson line (equal to the second run to 5e-15). It
+  refuses a run of other than two cycles and one with `lag=False`, whose vertex holds the Hartree term of
+  G^(1).
+- `screening`: the line whose density response builds SG-Γ/W's screening W^(n). `'line'` (the default) takes
+  P^(n) = −i G^(n−1) G^(n−1) Γ^(n), the response of the Dyson line. Its electron number responds from second
+  order in ΔΣ = Σ^(n−1) − Σ^(0) on, so a source induces a net charge there (see the properties below).
+  `'linearized'` takes P_lin^(n), the density response of the linearized line G^(0) + G^(0) ΔΣ G^(0), the line
+  `hartree='linearized'` takes its density from (`backend.linearized_polarizability`). Since Γ^(n) is the
+  start's vertex plus the tangent of ΔΣ along the map, P_lin^(n) = G^(0) Γ^(n) G^(0) + (G^(0) ΔΣ G^(0)) Γ^(1)
+  G^(0) + G^(0) Γ^(1) (G^(0) ΔΣ G^(0)), summed over the frequencies (the static part of ΔΣ exactly on the start's
+  levels, its frequency-dependent part on the fermion grid), with the first-order terms taken through the
+  vertex's lag factor. It equals P^(n) through first order in ΔΣ and conserves charge where ΔΣ is Φ-derivable
+  in G^(0) (cycle 2 from `'H'`): the net charge of the screening's response, over the largest density the
+  start's bubble induces, falls from 3.65e-5 to 1.66e-6 on H2/STO-3G at λ = 0.1, β = 40/Ha and a box of 32
+  (the rest is the box's cut), and from `'HF'`, whose leak there is the box's cut alone, it stays at
+  2.35e-6. P_lin − P^(2) scales as λ² from `'H'` and λ⁴ from `'HF'`, so Σ^(2) changes at λ⁴ and λ⁶, beyond
+  cycle 2's exact orders. The self-energy keeps the Dyson line and the vertex, and
+  `CycleHistory.screening` holds the option. SG-Γ/W with `lag=True` only, on the Matsubara backend: SG-I/L
+  builds no screening of its own, the cycle-based schemes build theirs inside the level functional at
+  G^(n−1), where the response of the linearized line is not written, and a run with `lag=False` is the check
+  that SG-Γ/W without its lag equals SG-I/L, which the option would break. The derivation is in the charge
+  repair note of 2026-11-27.
 
 `zero_d.ZeroDBackend(loop_weight=1, coupling=0, order=8, eps_order=1)`:
 - `loop_weight`: ℓ,
@@ -327,10 +351,13 @@ there they return the inverse of a nearly singular matrix, unflagged.
 
 `matsubara.backend.MatsubaraBackend(system, start, numerics=None, w_order='4,1')`:
 - `system`: a `systems.System` (`hubbard_dimer(t, U, eps, nelec, spin_adapted=False)`,
-  `from_pyscf(mf, spin_adapted=False)`, `spin_orbital(h, factors, nelec, reference=None)`,
+  `from_pyscf(mf, spin_adapted=False, ncore=0)`, `spin_orbital(h, factors, nelec, reference=None)`,
   `spatial(h, factors, nelec, reference=None)`). `from_pyscf` keeps the mean field as the system's
   `Reference`, its occupied density and, for a closed-shell RHF, its levels, which the start uses (see the
-  Matsubara backend above).
+  Matsubara backend above). `ncore` > 0 freezes the ncore lowest orbitals at the mean field's density: the
+  system is the active space of every orbital above them, with the core's Hartree–Fock potential in its
+  one-body part (pyscf's CASCI effective Hamiltonian), the same Hamiltonian on which `GW.fci_vertex_split`
+  computes its exact ionization energies, so that the cycles and that panel compare on one active space.
   `System.spin` is 1 for spin orbitals and 2 for a closed shell in spatial orbitals (spin adaptation, an
   even electron count). Every source of the cycles is a charge density, so for a closed shell every object
   of the cycles is the same for both spins, the singlet channel. The spatial form holds one spin block and
@@ -342,7 +369,7 @@ there they return the inverse of a nearly singular matrix, unflagged.
 - `start`: `'H'` or `'HF'`,
 - `numerics`: a `Numerics`, whose `hedin` section gives `beta` (1/Hartree, None for `HEDIN_BETA_GAP`
   = 56 over the start's gap, so that the distance to T = 0, of order exp(−β·gap/2), is 7e-13), the grids
-  as energies, their counts following from β: `nu_cutoff` (Ha, `HEDIN_NU_CUTOFF` = 20, the one-particle
+  as energies, their counts following from β: `nu_cutoff` (Ha, `HEDIN_NU_CUTOFF` = 80, the one-particle
   grid, n_fermion the least with (2 n_fermion + 1)π/β ≥ it), `omega_cutoff` (Ha, `HEDIN_OMEGA_CUTOFF` = 15,
   the boson grid, m_boson the least with 2π m_boson/β ≥ it) and `box_gap` (`HEDIN_BOX_GAP` = 1.8, the
   vertex box, whose transfers reach that many times the start's gap: m_vertex = n_vertex =
@@ -360,7 +387,10 @@ there they return the inverse of a nearly singular matrix, unflagged.
   lowest Matsubara frequency, cycles 1 and 2 of both SG schemes, on H2/STO-3G, H2/6-31G, He/cc-pVDZ and
   H2O/STO-3G (spatial orbitals, the default β, each scan against its limit from a power-law tail):
   - the one-particle grid moves only cycle 2, as its cutoff^(−2.7 to −3): by 10 meV at 10 Ha on He/cc-pVDZ
-    from `'HF'` and by 1.6 meV at 20 Ha, at almost no cost,
+    from `'HF'` and by 1.6 meV at 20 Ha, at almost no cost. The quasiparticle energies of cycle 2 move more:
+    on He/cc-pVDZ with a 2 Ha box by 13 and 33 meV (HOMO and LUMO) from 20 Ha to the limit, by 0.14 meV from
+    40 Ha and by 0.015 meV from 80 Ha, at the same run time (H2/6-31G: 0.28, 0.03 and 0.003 meV, 20 % slower at
+    80 Ha than at 20), so the default is 80 Ha,
   - the boson grid converges as its cutoff⁻³, and 15 Ha leaves under 0.5 meV on the two H2 molecules, 5 to
     6 meV on He/cc-pVDZ and about 3 meV on H2O/STO-3G (its tail slowed by the core),
   - the box decides cycle 2 and misses the target. At 1.8 times the gap it leaves about 20 meV on H2/STO-3G
@@ -372,7 +402,7 @@ there they return the inverse of a nearly singular matrix, unflagged.
     milestone 4 starts with the box.
 
   The counts grow with β, so a small start gap makes every cutoff expensive (H2/6-31G from
-  `'H'`: β = 166, 528 fermionic and 396 bosonic frequencies). A `Grids` is read as a `hedin` section with
+  `'H'`: β = 166, 2111 fermionic and 396 bosonic frequencies). A `Grids` is read as a `hedin` section with
   those counts and every other setting at its default. The tangent engine's working set follows
   `numerics.layout.tile_gb` (0.25 GB when it is None).
 - `w_order`: `'4,1'` (the default) reads Σ_xc with W(4,1), `'1,4'` with the printed W(1,4).
@@ -394,13 +424,18 @@ two number types do not mix.
 n = 0 .. cycles. For SG-Γ/W it also holds `vertices[n]` = Γ^(n) and `screened[n]` = W^(n) from cycle 2
 on, and `legs` = G^(0) Γ^(1) G^(0). For SG-I/L it holds `l1` = L^(1). It refuses, before any work, an
 unknown scheme or start, a cycle count that is not a positive integer, `lag=False` outside SG-Γ/W, and
-a backend that lacks an operation, an unknown `hartree`, `hartree='linearized'` with `lag=False`, and
-`hartree='linearized'` on a backend without `linearized_line` (a TypeError). The helpers refuse the same,
+a backend that lacks an operation, an unknown `hartree`, `hartree='linearized'` with `lag=False`,
+`hartree='linearized'` on a backend without `linearized_line` (a TypeError), an unknown `screening`,
+`screening='linearized'` outside SG-Γ/W or with `lag=False`, and `screening='linearized'` on a backend
+without `linearized_polarizability` (a TypeError). The helpers refuse the same,
 and a non-integer ℓ or an order below 1 for the counts, before any cycle. The 0-D backend refuses a sum
 of objects that carry different powers of G^(0) and a jet too short for the derivatives asked of it. A
 `System` refuses a spin other than the integer 1 or 2, an odd electron count with spin 2, and a reference
 density or levels of the wrong shape, symmetry or trace, and `from_pyscf` refuses occupations that do not
-match the mean field's orbitals and spin adaptation of an open shell. The Matsubara backend refuses an
+match the mean field's orbitals and spin adaptation of an open shell, and an `ncore` that is not a
+non-negative integer, that reaches the highest occupied orbital or a core orbital not doubly occupied, that
+splits a degenerate level (closer than `QP_DEGENERACY_TOL`), or that comes with a mean field without
+occupations. The Matsubara backend refuses an
 unknown `w_order`, a `hedin` section (or `Grids`) with a non-positive or non-finite β, cutoff or count, a
 vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
@@ -440,7 +475,8 @@ worst over its grid:
   vertex inverts (1 at cycle 2 with the lag, where Λ_H vanishes). TEST_PLAN's chain-rule factor, the smallest
   eigenvalue of δG^(n−1)/δG^(0), which vanishes where the map from G^(0) to G^(n−1) folds, is not logged,
 - `bubble_charge`: the largest charge tr(G^(n−1) Γ^Q G^(n−1)) that a source Q induces at Ω_m ≠ 0, zero for a
-  bubble that conserves charge (SG-Γ/W from cycle 2),
+  bubble that conserves charge (SG-Γ/W from cycle 2), and with `screening='linearized'` that of the linearized
+  line's response,
 - `start_bse_min` (n = 0): the smallest |eigenvalue| of 1 − K χ(0) for the start's I/L and Γ/W BSEs, formed
   densely up to `HEDIN_DIAGNOSTICS_MAX_N` = 40 orbitals, over every spin channel in spin orbitals and in the
   singlet channel in spatial orbitals,
@@ -578,11 +614,25 @@ Hartree potential of the other molecule's density change is taken off: SG-I/L to
 SG-Γ/W at cycles 0 and 1. Two terms are reported (see the properties below): the excess charge of the
 Dyson lines, and the 1/R² term of SG-Γ/W's cycle-2 screening.
 
-`tests/test_hedin_cycles_hartree_option.py` (fast, 27 s): `hartree='linearized'` on H2/STO-3G. Its density
+`tests/test_hedin_cycles_hartree_option.py` (fast, 48 s): `hartree='linearized'` on H2/STO-3G. Its density
 holds the electron count (1e-11 against +0.019 for the line), two H2 50 bohr apart give one H2's cycle 2
 without correction (2.7e-7 against 3.8e-4), cycle 2 from `'H'` stays exact through v² against exact
 diagonalization, the option changes cycle 2 at λ³ from `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
-and the refusals.
+the refusals, and `other_hartree` against the second run, both ways, for every scheme from both starts (to
+5e-15), with its refusals.
+
+`tests/test_hedin_cycles_screening_option.py` (fast, 60 s): `screening='linearized'` on H2: the linearized
+line's density response against f(0) + f′(0) of the bubble on the Dyson line with εΔΣ, ε the scale of the
+self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of the screening's response from
+`'H'` falling below a tenth of the Dyson line's at a box of 32, P_lin − P^(2) scaling as λ² and λ⁴ and Σ^(2)
+changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
+the refusals.
+
+`tests/test_hedin_cycles_active_space.py` (fast, 5 s): the frozen-core active space of `from_pyscf(...,
+ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
+0 and 1.3e-15), the HF start reproducing the active levels mo_energy[1:] (7.2e-10 Ha) in both spin forms,
+cycle 1 on LiH/STO-3G with ncore = 1 against the house pole sums on the active space (4e-6 Ha), and the
+refusals.
 
 `tests/test_hedin_cycles_spin_adapted.py` (fast, 17 s): the spatial form against the spin-orbital one,
 every scheme from both starts on H2/STO-3G and the asymmetric dimer (Σ^(n), n = 0, 1, 2, equal to both spin
@@ -591,14 +641,15 @@ same, the diagnostics the same (the spin-orbital start BSE the smaller of the si
 refusals (an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations that
 do not match a mean field's orbitals, spin adaptation of an open shell).
 
-`tests/test_hedin_cycles_quasiparticles.py` (fast, 17 s): cycle 1's quasiparticles against the house pole
+`tests/test_hedin_cycles_quasiparticles.py` (fast, 30 s): cycle 1's quasiparticles against the house pole
 sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most, every root finite),
 the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
 negative weight near the root: flagged, 21 weak poles spread irregularly within 0.4 Ha: unstable, and a pole
-that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), and cycle 2 of the SG
-schemes on H2/STO-3G against exact diagonalization, reported.
+that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), `top_occupied` on
+Ne/6-31G (the 2p and 2s levels, in both spin forms) and H2/STO-3G, and cycle 2 of the SG schemes on
+H2/STO-3G against exact diagonalization, reported.
 
-`tests/test_hedin_cycles_diagnostics.py` (fast, 4 s): the diagnostics on H2/STO-3G against numbers built
+`tests/test_hedin_cycles_diagnostics.py` (fast, 7 s): the diagnostics on H2/STO-3G against numbers built
 another way: both start BSEs from both starts (and the triplet channel in spatial orbitals) against
 min |eig(1 − K χ(0))| from the integrals and the start's levels alone, `dyson_min` against
 1 / max ‖G^(n) [G^(0)]⁻¹‖ from the lines, `screening_min` against the rebuilt P^(2), the Hartree-feedback
@@ -608,7 +659,9 @@ flag `'hedin_line_near_mu'` at β = 20/Ha but not at the default β.
 ## Quasiparticle energies
 
 `matsubara.quasiparticles.quasiparticles(alg, hist, n, orbitals=None)` gives the quasiparticles of cycle n
-of a run (by default the highest occupied and lowest empty start orbital), each a `Quasiparticle` with its
+of a run (by default the highest occupied and lowest empty start orbital, and `top_occupied(alg, count=2)`
+names one orbital for each of the highest occupied levels, degenerate orbitals and the two spins of a level
+counted once, as the FCI vertex split names the HOMO and the next lower level), each a `Quasiparticle` with its
 energy in Ha, its dimensionless weight Z, whether a finite root with Z in (`QP_WINDOW_Z_MIN`, 1] was found,
 and its flags as {'flag', 'message'} entries. In the diagonal approximation the energy of orbital p solves
 w = e_p + ΔΣ_pp(w), with e_p the start's level, ΔΣ = Σ^(n) − Σ^(0), its static part exact and its
@@ -623,9 +676,14 @@ Cycle 1 equals the house pole sums' roots (G0W0 from `'H'`, Σ_TDHF@L_TDHF from 
 own error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ at the defaults). Against exact diagonalization on
 H2/STO-3G, the errors of the HOMO quasiparticle energy (a positive error is an ionization energy that is too
 small) are, from `'HF'`, +128 meV at cycle 1 and +65 meV (SG-I/L, half of it) and +99 meV (SG-Γ/W) at cycle 2.
-From `'H'` cycle 2 is worse than cycle 1 with the default Hartree term (+49 meV to +351 and +272 meV), and
-`hartree='linearized'` takes it to +14 and −66 meV: the excess charge of the cycle-1 line was most of the
-error. Cycle 2's continuations often raise the negative-weight flag.
+From `'H'` cycle 2 is worse than cycle 1 with the default Hartree term (+49 meV to +336 and +282 meV), and
+`hartree='linearized'` takes it to −2 and −56 meV. Each of these four cycle-2 HOMOs from `'H'` is flagged
+`'hedin_qp_unstable'`, so they are not results. The LUMOs (a positive error is an electron affinity that is
+too small) carry no flag and say the same: +210 meV at cycle 1, +268 and +289 meV at cycle 2 with the default
+Hartree term, −68 and −47 meV with `hartree='linearized'`. So the excess charge of the cycle-1 line was most
+of the error. From `'HF'` SG-I/L's cycle-2 continuations raise the negative-weight flag, SG-Γ/W's none.
+`screening='linearized'` moves SG-Γ/W's cycle-2 quasiparticles from `'HF'` by 1.2 meV (HOMO +100.0, LUMO
+−102.0 meV), and from `'H'` its LUMO by +55 meV (+344 meV, and +8 meV together with `hartree='linearized'`).
 
 ## Properties found on molecules
 
@@ -641,7 +699,9 @@ error. Cycle 2's continuations often raise the negative-weight flag.
   Each molecule's charge then fluctuates in W^(2), and two molecules R apart couple as 1/R² (1.7e-6 Ha at
   50 bohr). Cycle-based Γ/W builds its cycle-2 screening on G^(1) as well and couples the same way (6.4e-6
   Ha at 50 bohr, 1.6e-6 at 100, from `'H'`), and so does cycle-based I/L, equal to it at cycle 2. SG-I/L
-  keeps the start's L^(1) and has no such term.
+  keeps the start's L^(1) and has no such term. With `screening='linearized'` SG-Γ/W's leak from `'H'` falls
+  to the box's cut (see the option above). Its coupling of two molecules with the option has not been
+  measured.
 - At finite temperature each molecule's electron number fluctuates by the f(1 − f) of its levels, f the
   Fermi occupation of a level at the run's β, which
   couples molecules as 1/R² as well. The cycles' lines can bring a level closer to the chemical potential
@@ -660,8 +720,10 @@ error. Cycle 2's continuations often raise the negative-weight flag.
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
   molecules beyond He/cc-pVDZ, quasiparticles beyond the diagonal approximation, excitation energies, the
   comparison with explicit second- and third-order self-energies, and the comparison with the BSE(2) routes.
-- A Dyson line that holds the electron count (the option `hartree='linearized'` puts the count right in the
-  Hartree term only), and the tangent of the linearized density (so `lag=False` and cycle 3 refuse it).
+- A Dyson line that holds the electron count (the options `hartree='linearized'` and `screening='linearized'`
+  put the count right in the Hartree term and in SG-Γ/W's screening only), the tangent of the linearized
+  density (so `lag=False` and cycle 3 refuse it), and a screening that conserves charge in the cycle-based
+  schemes.
 - The treatment of instabilities: the cycles run through them, but an unstable channel is not replaced.
 - Counts say how many diagrams a cycle holds, not which ones, and nothing about accuracy, signs,
   cancellations or convergence at finite coupling.

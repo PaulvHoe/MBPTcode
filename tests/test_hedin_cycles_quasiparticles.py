@@ -13,12 +13,17 @@ milestone 3, fast).
    half fit's 32 points resolve) raise 'hedin_qp_unstable', and a pole of
    residue -1 Ha^2 at the level, which leaves w = a + r / (w - P) without a real root, gives a non-finite energy,
    no quasiparticle and the flags 'no_root' (the root solver's) and 'hedin_qp_unstable'.
+   top_occupied names one orbital per distinct occupied level, highest first, as the FCI vertex split does:
+   the 2p and 2s levels of Ne/6-31G in both spin forms, and the one level of H2/STO-3G.
 3. Reported: the quasiparticles of cycle 2 of the SG schemes on H2/STO-3G against exact diagonalization (exact
    HOMO -0.599078, LUMO 0.691668 Ha), from 'H' with both Hartree terms and from 'HF', as errors of the
    quasiparticle energy (a positive HOMO error is an ionization energy that is too small). Measured from 'H' (line):
-   HOMO +351 meV (SG-I/L) and +272 meV (SG-Gamma/W) where cycle 1 is +49 meV, and with hartree='linearized' +14 and
-   -66 meV, so the excess charge of the cycle-1 line was most of the error. From 'HF' cycle 1 is +128 meV and
-   cycle 2 +65 (SG-I/L, half of it) and +99 meV (SG-Gamma/W).
+   HOMO +336 meV (SG-I/L) and +282 meV (SG-Gamma/W) where cycle 1 is +49 meV, and with hartree='linearized' -2 and
+   -56 meV (at the default fermion cutoff of 80 Ha, +351, +272, +14 and -66 at 20 Ha). These four cycle-2 HOMOs
+   from 'H' are flagged 'hedin_qp_unstable', and the LUMOs carry no flag: +210 meV at cycle 1, +268 and +289 meV
+   at cycle 2, and -68 and -47 meV with hartree='linearized', so the excess charge of the cycle-1 line was most of
+   the error. From 'HF' cycle 1 is +128 meV and cycle 2 +65 (SG-I/L, half of it, both quasiparticles flagged
+   'hedin_qp_negative_weight') and +99 meV (SG-Gamma/W, no flag).
 
 Run: python tests/test_hedin_cycles_quasiparticles.py, or under pytest.
 """
@@ -37,7 +42,8 @@ from test_hedin_cycles_matsubara import check
 from src.SingleReference.BSE.second_order_qp import cycle_self_energy
 from src.SingleReference.HedinCycles import run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend, SelfEnergy
-from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle, quasiparticles
+from src.SingleReference.HedinCycles.matsubara.grids import Grids
+from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle, quasiparticles, top_occupied
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 from src.Solvers.qp_equation import solve_qp_equation_poles
 
@@ -122,6 +128,23 @@ def check_flags():
     return ok
 
 
+def check_top_occupied():
+    """The levels the FCI vertex split names (the HOMO and the next lower level): one orbital per distinct level,
+    in both spin forms."""
+    small = Grids(beta=10.0, n_fermion=16, n_vertex=2, m_boson=16, m_vertex=2)
+    mf = scf.RHF(gto.M(atom='Ne 0 0 0', basis='6-31g', verbose=0)).run(conv_tol=1e-12)
+    ok = True
+    for spin_adapted in (True, False):
+        alg = MatsubaraBackend(from_pyscf(mf, 'Ne/6-31G', spin_adapted=spin_adapted), 'HF', small)
+        levels = alg.e[top_occupied(alg, 2)]
+        ok &= check(np.allclose(levels, mf.mo_energy[[4, 1]], atol=1e-8),
+                    f"Ne/6-31G ({'spatial' if spin_adapted else 'spin'} orbitals): top_occupied gives the 2p and 2s "
+                    'levels, one orbital each', f'orbitals {top_occupied(alg, 2)}, levels {np.round(levels, 6)}')
+    alg = MatsubaraBackend(molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G'), 'HF', small)
+    ok &= check(top_occupied(alg, 2) == [0], 'H2/STO-3G has one occupied level', f'{top_occupied(alg, 2)}')
+    return ok
+
+
 def report_cycle_two():
     mol = molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G')
     for start, hartree in (('H', 'line'), ('H', 'linearized'), ('HF', 'line')):
@@ -144,6 +167,8 @@ def run():
     ok = check_cycle_one()
     print('\n-- 2. the flags')
     ok &= check_flags()
+    print('\n-- 2b. the occupied levels of the FCI split')
+    ok &= check_top_occupied()
     print('\n-- 3. cycle 2 against exact diagonalization')
     report_cycle_two()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')

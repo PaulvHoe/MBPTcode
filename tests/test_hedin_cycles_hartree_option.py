@@ -23,8 +23,14 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
 5. With hartree='line' the source of each Hartree term is the previous line itself, and the refusals: an
    unknown hartree, lag=False with 'linearized' (its tangent is not written), and a backend without
    linearized_line (the 0-D one).
+6. Both Hartree terms from one run: at cycle 2 the two runs differ only in the static Hartree term, so
+   other_hartree turns a two-cycle run into the other one. Against the second run, both ways, for every scheme
+   from both starts on H2/STO-3G in spatial orbitals (beta = 20 / Ha): Sigma^(2) and G^(2) at the four lowest
+   frequencies and the
+   cycle-2 Hartree charge to 1e-12. Refused: a one-cycle run, and lag=False, whose vertex holds the Hartree term
+   of G^(1).
 
-Run: python tests/test_hedin_cycles_hartree_option.py (27 s), or under pytest.
+Run: python tests/test_hedin_cycles_hartree_option.py (48 s), or under pytest.
 """
 import os
 import sys
@@ -34,14 +40,16 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 
 import numpy as np
+from pyscf import gto, scf
 
 import test_hedin_cycles_size_consistency as sc
 from test_hedin_cycles_dimer import exact_inverse
 from test_hedin_cycles_matsubara import check, h2
 from test_hedin_cycles_tier2 import LAMBDAS, NAMES
-from src.SingleReference.HedinCycles import run_cycles, zero_d
+from src.SingleReference.HedinCycles import other_hartree, run_cycles, zero_d
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
+from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 
 COLD = Grids(beta=80.0, n_fermion=128, n_vertex=8, m_boson=128, m_vertex=8)
 EXACT = Grids(beta=72.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=16)
@@ -140,6 +148,35 @@ def check_refusals():
     return ok
 
 
+def check_other_hartree():
+    """other_hartree turns a two-cycle run into the run with the other Hartree source, both ways, for every
+    scheme from both starts: Sigma^(2) at the four lowest frequencies and the static parts, and G^(2) there."""
+    worst, n_cases, low = 0.0, 0, slice(SMALL.n_fermion, SMALL.n_fermion + 4)
+    mf = scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12)
+    spatial = from_pyscf(mf, 'H2/STO-3G', spin_adapted=True)
+    for start in ('H', 'HF'):
+        alg = MatsubaraBackend(spatial, start, SMALL)
+        for scheme in ('sg_il', 'sg_gw', 'cb_gw', 'cb_il'):
+            runs = {h: run_cycles(alg, scheme, start, 2, hartree=h) for h in ('line', 'linearized')}
+            for h, other in (('line', 'linearized'), ('linearized', 'line')):
+                made = other_hartree(alg, runs[h])
+                want = runs[other]
+                worst = max(worst, np.abs(made.sigmas[2].at_grid()[low] - want.sigmas[2].at_grid()[low]).max(),
+                            np.abs(made.lines[2].at(NN) - want.lines[2].at(NN)).max())
+                worst = max(worst, abs(made.diagnostics[2]['hartree_charge'] - want.diagnostics[2]['hartree_charge']))
+                n_cases += made.hartree == other
+    ok = check(worst < 1e-12 and n_cases == 16,
+               'other_hartree gives the run with the other Hartree source, both ways, every scheme and start',
+               f'{worst:.1e} at most over {n_cases} cases')
+    alg = MatsubaraBackend(spatial, 'HF', SMALL)
+    one = run_cycles(alg, 'sg_il', 'HF', 1)
+    unlagged = run_cycles(alg, 'sg_gw', 'HF', 2, lag=False)
+    ok &= check(refused(lambda: other_hartree(alg, one), 'needs a run of two cycles')
+                and refused(lambda: other_hartree(alg, unlagged), 'lag=False'),
+                'other_hartree refuses a one-cycle run and a run with lag=False')
+    return ok
+
+
 def run():
     warnings.simplefilter('ignore')
     print('-- 1. the electron count')
@@ -152,6 +189,8 @@ def run():
     ok &= check_change()
     print('\n-- 5. refusals')
     ok &= check_refusals()
+    print('\n-- 6. both Hartree terms from one run')
+    ok &= check_other_hartree()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

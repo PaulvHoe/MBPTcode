@@ -3460,6 +3460,12 @@ HEDIN_BSE_MAX_ITER = 300
 # against each scan's limit from a power-law tail through its three largest cutoffs:
 # - the one-particle grid moves only cycle 2, as its cutoff^-2.7 to ^-3, by 10 meV at 10 Ha on He/cc-pVDZ from (HF)
 #   (0.4 meV on H2/STO-3G from (H)) and by 1.6 meV at 20 Ha, at almost no cost (n_fermion barely enters the time).
+#   The quasiparticle energies of cycle 2 move more (M4, 2026-11-27, m4_scans/nu_cutoff.py, from (HF), SG-I/L): on
+#   He/cc-pVDZ with a 2 Ha box the HOMO and LUMO move by 12.7 and 33 meV from 20 Ha to 160, by 0.14 and 0.12 meV
+#   from 40 Ha and by 0.015 meV from 80 Ha, at the same run time, and on H2/6-31G by 0.28, 0.03 and 0.003 meV, the
+#   run time 25.5, 26.9 and 30.5 s for 20, 40 and 80 Ha. The densities carry the same cut (as nu_cutoff^-3): the
+#   linearized density's count is off by -5.2e-5 and -8.0e-7 electrons at 20 and 80 Ha on He, -1.4e-5 and -2.1e-7
+#   on H2/6-31G. Raised to 80 Ha (2026-11-27).
 # - the boson grid converges as its cutoff^-3 on H2/STO-3G, H2/6-31G and He/cc-pVDZ, and 15 Ha leaves under
 #   0.5 meV on the H2 molecules, 5 to 6 meV on He/cc-pVDZ and about 3 meV on H2O/STO-3G, whose core slows its tail
 #   (the cost grows linearly with m_boson).
@@ -3471,7 +3477,7 @@ HEDIN_BSE_MAX_ITER = 300
 #   user kept 1.8 (2026-11-27), and milestone 4 starts with the box.
 # The counts grow with beta, so a small start gap makes every cutoff expensive (H2/6-31G from (H): beta 166).
 HEDIN_BETA_GAP = 56.0
-HEDIN_NU_CUTOFF = 20.0
+HEDIN_NU_CUTOFF = 80.0
 HEDIN_OMEGA_CUTOFF = 15.0
 HEDIN_BOX_GAP = 1.8
 HEDIN_BOSON_BOX_RATIO = 8

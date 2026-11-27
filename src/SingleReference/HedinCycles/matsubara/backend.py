@@ -183,7 +183,7 @@ class LinearizedLine:
     the source of a Hartree term (run_cycles' hartree='linearized'). The Dyson line of a cycle keeps the
     start's chemical potential and need not hold the electron count, and this density does, up to the cut of
     the fermion grid: its frequency-dependent part is summed on the grid without a tail, so its count moves as
-    nu_max^-3 (from 'HF' at the default 20 Ha by -1.4e-5 on H2/6-31G and -6.0e-5 on He/cc-pVDZ, at 80 Ha by
+    nu_max^-3 (from 'HF' at 20 Ha by -1.4e-5 on H2/6-31G and -6.0e-5 on He/cc-pVDZ, at the default 80 Ha by
     -2.1e-7 and -8.2e-7, at 320 Ha by -3.3e-9 on H2/6-31G), where the cycle-1 line's count, converged, is
     +1.8e-4 and +1.3e-4 (H2/STO-3G from 'H': 1e-11 against +0.019 at beta = 80). The line's own density has a cut of the
     same kind (He/cc-pVDZ: +6.6e-5 at 20 Ha). The tangent engine has no rule for it yet (a later cycle that
@@ -565,6 +565,56 @@ class MatsubaraBackend:
         data = ctx.spin * np.stack([np.einsum('Pba,Qab->PQ', ctx.B, legs.pair_density(m)) for m in ctx.grids.boson_m])
         return Boson(ctx, 'P', data, ('polarizability', G, vertex))
 
+    def linearized_pair_density(self, vertex, d_sigma, legs, m):
+        """For each source Q, (N_aux, N, N): the density response at Omega_m of the linearized line
+        G_lin = G^(0) + G^(0) dSigma G^(0) (the line whose density hartree='linearized' takes), with dSigma =
+        Sigma^(n-1) - Sigma^(0), to the potential an SG-Gamma/W vertex refers to,
+
+            (1/beta) sum_nu [G^(0)(nu+Omega) Gamma^Q(nu; Omega) G^(0)(nu)
+                             + sum_R (A(nu+Omega) X^R G^(0)(nu) + G^(0)(nu+Omega) X^R A(nu)) [(1 + D)^-1]_RQ],
+
+        with A = G^(0) dSigma G^(0), X^R the start's vertex of the legs (G^(0) X G^(0) is the start line's response
+        to the start's potential), and (1 + D)^-1 the lag factor of the vertex (sg_vertex). Since Gamma^(n) is
+        X + the tangent of dSigma along the map, taken through the same factor, this is the derivative of
+        rho_lin = rho^(0) + (1/beta) sum_nu G^(0) dSigma G^(0) with respect to that potential. The static part of
+        dSigma is summed over every frequency exactly (triangle_weights on the start's levels), its
+        frequency-dependent part over the fermion grid."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import triangle_weights
+        ctx, g, G0 = self.ctx, self.grids, self.line0
+        out = Legs(G0, vertex).pair_density(m)
+        V, x = G0.V, G0.x
+        Xe = np.einsum('ia,Rij,jb->Rab', V.conj(), legs.vertex.static_at(m), V)
+        S = V.conj().T @ np.asarray(d_sigma.static) @ V
+        one, zero = np.array([m]), np.array([0])
+        K1 = S[:, :, None] * triangle_weights(G0, (one, one, zero))[0]      # G_a(nu+O) S_ac G_c(nu+O) . G_b(nu)
+        K2 = triangle_weights(G0, (one, zero, zero))[0] * S[None, :, :]     # G_a(nu+O) . G_c(nu) S_cb G_b(nu)
+        if d_sigma.dyn is not None:
+            n = g.fermion_n
+
+            def line(k):
+                return 1.0 / (1j * g.nu(k)[:, None] - x[None, :])
+            Sd = np.einsum('ia,nij,jb->nab', V.conj(), d_sigma.dyn, V)
+            A = line(n)[:, :, None] * Sd * line(n)[:, None, :]
+            K1 = K1 + np.einsum('nac,nb->acb', A, line(n - m)) / g.beta
+            K2 = K2 + np.einsum('na,ncb->acb', line(n + m), A) / g.beta
+        T = np.einsum('acb,Rcb->Rab', K1, Xe) + np.einsum('acb,Rac->Rab', K2, Xe)
+        T = np.einsum('ia,Rab,jb->Rij', V, T, V.conj())
+        if vertex.recipe[0] == 'sg_vertex':
+            D = np.swapaxes(vertex.recipe[2].coeff, 1, 2)[g.boson_index(m)]
+            T = np.einsum('Rpq,RQ->Qpq', T, np.linalg.inv(np.eye(ctx.naux) + D))
+        return out + T
+
+    def linearized_polarizability(self, vertex, d_sigma, legs):
+        """P_lin^(n): the polarizability of the linearized line G^(0) + G^(0) dSigma G^(0), the response of its
+        density to the potential the SG-Gamma/W vertex refers to (linearized_pair_density), in the Coulomb
+        factors as polarizability gives P^(n). It equals P^(n) through first order in dSigma, and it conserves
+        charge where dSigma is Phi-derivable in G^(0) (cycle 2 from 'H'). run_cycles' screening='linearized'."""
+        ctx = self.ctx
+        data = ctx.spin * np.stack([np.einsum('Pba,Qab->PQ', ctx.B,
+                                              self.linearized_pair_density(vertex, d_sigma, legs, m))
+                                    for m in ctx.grids.boson_m])
+        return Boson(ctx, 'P', data, ('linearized_polarizability', vertex, d_sigma, legs))
+
     def screen(self, P):
         naux = self.ctx.naux
         data = np.linalg.inv(np.eye(naux)[None] - P.data)
@@ -718,7 +768,8 @@ class MatsubaraBackend:
                         dG^(n-1)/dG^(0), which vanishes where the map from G^(0) to G^(n-1) folds, is not logged.
         bubble_charge   the largest charge tr(G^(n-1) Gamma^Q G^(n-1)) that a source Q induces at Omega_m,
                         m = 1, 2, 4, 8 (inside the boson grid), where the run keeps Gamma^(n) (SG-Gamma/W from
-                        cycle 2). A bubble that conserves charge has none.
+                        cycle 2), and with screening='linearized' the charge of the linearized line's response
+                        that builds its screening. A bubble that conserves charge has none.
         start_bse_min   (n = 0) the smallest |eigenvalue| of 1 - K chi(0) for the start's two BSEs, as the pair
                         (I/L with the Hartree term and the start's exchange, Gamma/W with the start's exchange
                         alone, 1 from 'H'),
@@ -755,9 +806,15 @@ class MatsubaraBackend:
             if lam_h is not None and hasattr(lam_h, 'coeff'):
                 factor = np.eye(ctx.naux)[None] + np.swapaxes(lam_h.coeff, 1, 2)
                 out['hartree_feedback_min'] = float(min(np.abs(np.linalg.eigvals(F)).min() for F in factor))
-            legs = Legs(hist.lines[n - 1], vertex)
             ms = [m for m in (1, 2, 4, 8) if m <= g.m_boson]
-            out['bubble_charge'] = float(s * max(np.abs(np.trace(legs.pair_density(m), axis1=-2, axis2=-1)).max()
+            if getattr(hist, 'screening', 'line') == 'linearized':
+                d_line = hist.sigmas[n - 1] - hist.sigmas[0]
+
+                def density(m):
+                    return self.linearized_pair_density(vertex, d_line, hist.legs, m)
+            else:
+                density = Legs(hist.lines[n - 1], vertex).pair_density
+            out['bubble_charge'] = float(s * max(np.abs(np.trace(density(m), axis1=-2, axis2=-1)).max()
                                              for m in ms))
         return out
 

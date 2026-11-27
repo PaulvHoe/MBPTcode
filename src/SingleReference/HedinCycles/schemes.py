@@ -39,7 +39,7 @@ Gamma^(1) = 1, and 'HF', the self-consistent Hartree-Fock line f with Sigma^(0) 
 the TDHF response and Gamma^(1) the exchange ladder. Cycle 1 is the same in all four schemes: G0W0 on
 h, or GW with the TDHF vertex and screening on f.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from src.Base.numerical_flags import collecting, gathered
 
@@ -51,6 +51,8 @@ SCHEME_NAMES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W',
 STARTS = ('H', 'HF')
 #: the source of the Hartree term of cycle n >= 2: the line G^(n-1), or its linearized density
 HARTREE = ('line', 'linearized')
+#: the line whose density response builds SG-Gamma/W's screening: G^(n-1), or its linearization in dSigma
+SCREENING = ('line', 'linearized')
 ROUTE = {'sg_il': 'il', 'cb_il': 'il', 'sg_gw': 'gw', 'cb_gw': 'gw'}
 
 
@@ -93,7 +95,7 @@ class CycleHistory:
     of each Dyson equation, screening and Hartree-feedback factor from singular, the charge a bubble induces), a dict
     of named numbers, empty for a backend without cycle_diagnostics (the 0-D backend). hartree_lines[n] holds
     the source of cycle n's Hartree term (G^(n-1), or with hartree='linearized' its linearized density from
-    cycle 2 on, and G^(0) for n = 0).
+    cycle 2 on, and G^(0) for n = 0). lag, hartree and screening are the run's own options.
     """
     scheme: str
     start: str
@@ -106,9 +108,12 @@ class CycleHistory:
     numerical_flags: list = field(default_factory=list)
     diagnostics: list = field(default_factory=list)
     hartree_lines: list = field(default_factory=list)
+    lag: bool = True
+    hartree: str = 'line'
+    screening: str = 'line'
 
 
-def validate(scheme, start, cycles, lag=True, hartree='line'):
+def validate(scheme, start, cycles, lag=True, hartree='line', screening='line'):
     """Refuse a request run_cycles cannot answer, before any work is done."""
     if scheme not in SCHEMES:
         raise ValueError(f'unknown scheme {scheme!r}: choose one of {SCHEMES}')
@@ -123,9 +128,18 @@ def validate(scheme, start, cycles, lag=True, hartree='line'):
     if hartree == 'linearized' and not lag:
         raise ValueError("lag=False differentiates the Hartree term of G^(n-1) along the map, and the tangent of "
                          "the linearized density (hartree='linearized') is not written yet")
+    if screening not in SCREENING:
+        raise ValueError(f'unknown screening {screening!r}: choose one of {SCREENING}')
+    if screening == 'linearized' and scheme != 'sg_gw':
+        raise ValueError("screening='linearized' is SG-Gamma/W's: SG-I/L builds no screening of its own, and the "
+                         "cycle-based schemes build theirs inside the level functional at G^(n-1), where the "
+                         "response of the linearized line is not written")
+    if screening == 'linearized' and not lag:
+        raise ValueError("screening='linearized' needs lag=True: a run with lag=False is the check that "
+                         "SG-Gamma/W without its lag equals SG-I/L, which the linearized screening would break")
 
 
-def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line'):
+def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line'):
     """Cycles 1 .. cycles of one scheme (one of SCHEMES) from one start (one of STARTS) on the
     backend alg, returned as a CycleHistory.
 
@@ -141,18 +155,29 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line'):
     chemical potential and need not hold the electron count (H2/STO-3G from 'H': +0.019 electrons at cycle 1),
     so the Hartree term of the next cycle carries the excess, and two molecules R apart feel each other's as
     dN / R. The linearized density holds the count up to the fermion grid's cut, which falls as nu_max^-3 (1e-11
-    there at beta = 80, 1e-5 to 6e-5 electrons from 'HF' on H2/6-31G and He/cc-pVDZ at the default 20 Ha, see
+    there at beta = 80, 2e-7 to 8e-7 electrons from 'HF' on H2/6-31G and He/cc-pVDZ at the default 80 Ha, see
     LinearizedLine). It differs from the line's density at second order in Sigma^(n-1) - Sigma^(0), which is
     second order in the interaction from 'H' and fourth from 'HF', so cycle 2 keeps its order of exactness.
     Cycle 1 is the same either way.
     It needs a backend with linearized_line (not the 0-D one) and lag=True.
+
+    screening='line' (the default) builds SG-Gamma/W's screening W^(n) from P^(n) = -i G^(n-1) G^(n-1) Gamma^(n),
+    the density response of the Dyson line, whose electron number is not conserved (it responds from second
+    order in Sigma^(n-1) - Sigma^(0) on), so that a source induces a net charge. screening='linearized' builds it
+    from the density response of the linearized line G^(0) + G^(0) (Sigma^(n-1) - Sigma^(0)) G^(0) (the backend's
+    linearized_polarizability), which equals P^(n) through first order and conserves charge where Sigma^(n-1) -
+    Sigma^(0) is Phi-derivable in G^(0), as cycle 2 from 'H' is. The self-energy keeps the Dyson line and the
+    vertex. SG-Gamma/W with lag=True only, and it needs a backend with linearized_polarizability.
     """
-    validate(scheme, start, cycles, lag, hartree)
+    validate(scheme, start, cycles, lag, hartree, screening)
     missing = missing_operations(alg)
     if missing:
         raise TypeError(f'the backend lacks the operations {missing}')
     if hartree == 'linearized' and not hasattr(alg, 'linearized_line'):
         raise TypeError("hartree='linearized' needs a backend with linearized_line (the Matsubara backend)")
+    if screening == 'linearized' and not hasattr(alg, 'linearized_polarizability'):
+        raise TypeError("screening='linearized' needs a backend with linearized_polarizability (the Matsubara "
+                        "backend)")
     built_on = getattr(alg, 'start_name', None)
     if built_on is not None and built_on != start:
         raise ValueError(f'the backend was built on the {built_on!r} start line, so its cycles need '
@@ -164,14 +189,43 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line'):
         check_memory(cycles)
     flags = []
     with collecting(flags):
-        hist = _run(alg, scheme, start, cycles, lag, hartree)
+        hist = _run(alg, scheme, start, cycles, lag, hartree, screening)
+    hist.lag, hist.hartree, hist.screening = lag, hartree, screening
     hist.numerical_flags = gathered(flags + list(getattr(alg, 'numerical_flags', [])))
     report = getattr(alg, 'cycle_diagnostics', None)
     hist.diagnostics = [report(hist, n) if report else {} for n in range(len(hist.lines))]
     return hist
 
 
-def _run(alg, scheme, start, cycles, lag, hartree):
+def other_hartree(alg, hist):
+    """The history of the same two-cycle run with cycle 2's Hartree term built on the other source: the
+    linearized density of G^(1) for a hartree='line' run, G^(1) itself for a hartree='linearized' one. At cycle 2
+    nothing else sees that source (cycle 1, the vertex and its lag, the kernel, the screening and the exchange are
+    the same in both runs), so this is the other run's history, at the cost of one Hartree term and one Dyson line
+    instead of a second run. Its cycle-2 diagnostics are recomputed, and the rest is shared with hist.
+
+    Refused: a run of other than two cycles (from cycle 3 on the two runs build on different lines), lag=False
+    (its vertex holds the Hartree term of G^(1)), and a backend without linearized_line (a TypeError)."""
+    if len(hist.sigmas) != 3:
+        raise ValueError(f'other_hartree needs a run of two cycles, got {len(hist.sigmas) - 1}: from cycle 3 on the '
+                         f'two Hartree terms change the lines the later cycles build on')
+    if not hist.lag:
+        raise ValueError('a run with lag=False takes its vertex with respect to the Hartree term of G^(1), so the '
+                         'two runs differ beyond that term')
+    if not hasattr(alg, 'linearized_line'):
+        raise TypeError('other_hartree needs a backend with linearized_line (the Matsubara backend)')
+    line = hist.hartree == 'line'
+    source = alg.linearized_line(hist.sigmas[1] - hist.sigmas[0]) if line else hist.lines[1]
+    sigma = hist.sigmas[2] - alg.sigma_h(hist.hartree_lines[2]) + alg.sigma_h(source)
+    other = replace(hist, lines=hist.lines[:2] + [alg.dyson(sigma - hist.sigmas[0])], sigmas=hist.sigmas[:2] + [sigma],
+                    hartree_lines=hist.hartree_lines[:2] + [source], hartree='linearized' if line else 'line')
+    report = getattr(alg, 'cycle_diagnostics', None)
+    if report is not None:
+        other.diagnostics = list(hist.diagnostics[:2]) + [report(other, 2)]
+    return other
+
+
+def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
     S0 = start_level(alg, start)
     G0 = alg.line0
     hartrees = [alg.sigma_h(G0)]          # hartrees[n]: the Hartree term inside Sigma^(n)
@@ -206,7 +260,11 @@ def _run(alg, scheme, start, cycles, lag, hartree):
             lam = alg.along_map(hist.sigmas[n - 1] - hartree_v, hist.legs)
             lam_h = alg.along_map(hartree_v - hartrees[0], hist.legs)
             vertex = alg.sg_vertex(lam, lam_h)
-            W = alg.screen(alg.polarizability(G, vertex))
+            if screening == 'linearized':      # the response of G^(0) + G^(0) dSigma^(n-1) G^(0), not of G^(n-1)
+                P = alg.linearized_polarizability(vertex, hist.sigmas[n - 1] - hist.sigmas[0], hist.legs)
+            else:
+                P = alg.polarizability(G, vertex)
+            W = alg.screen(P)
             sigma = hartrees[n] + alg.sigma_gw(G, W, vertex)
         hist.sigmas.append(sigma)
         hist.lines.append(alg.dyson(sigma - hist.sigmas[0]))
