@@ -459,9 +459,10 @@ class MatsubaraBackend:
     and the values of the Hartree and exchange self-energies keep all of them (Context.B_hf), so that the cut
     leaves the mean field exact.
 
-    n_workers: threads over the transfers of the vertex box, which the tangent engine computes independently
-    (transfer_workers): None takes OMP_NUM_THREADS, and 1 where it is unset, so a run that sets neither is serial.
-    Every number is the same at any count."""
+    n_workers: workers over the transfers of the vertex box, which the tangent engine computes independently
+    (transfer_workers), forked processes where the platform forks and threads elsewhere: None takes
+    OMP_NUM_THREADS, and 1 where it is unset, so a run that sets neither is serial. Every number is the same at any
+    count."""
 
     def __init__(self, system, start, numerics=None, w_order='4,1', n_workers=None):
         if w_order not in W_ORDERS:
@@ -480,7 +481,8 @@ class MatsubaraBackend:
             self.start = start_line(system, start, self.numerics.hedin)
         self.numerical_flags = gathered(flags)
         self.start_name = start
-        self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap)
+        self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap,
+                                                float(np.max(self.start.e) - np.min(self.start.e)))
         C = self.start.C
         B = np.einsum('ip,Pij,jq->Ppq', C, system.B, C)
         self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut), system.spin, B)
@@ -488,23 +490,30 @@ class MatsubaraBackend:
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
 
     def _memory_mb(self):
-        """(per transfer, fixed, allowed), in MB: from cycle 2 on the tangent engine holds per transfer up to
-        HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2 complex numbers, and the lines' pair maps hold
-        N^4 for every boson frequency, three of them (the start line's, and the map and the part beyond its model of
-        a line with a frequency-dependent self-energy). The allowance is this job's share of a SLURM allocation,
-        else HEDIN_MAX_MEMORY_MB."""
+        """(per transfer, fixed, allowed), in MB: from cycle 2 on the tangent engine builds a transfer's tangents
+        one block of boson frequencies at a time (tangents.transfer_block_size: the most positions whose array of
+        N_aux^2 N^2 complex numbers per position fits Numerics.layout.tile_gb), and holds per transfer up to
+        HEDIN_MEMORY_ARRAYS such arrays of one block, the lines' pair maps hold N^4 for every boson frequency,
+        three of them (the start line's, and the map and the part beyond its model of a line with a
+        frequency-dependent self-energy), and a tangent's part on the vertex box, (2 m_vertex + 1) N_aux 2 n_vertex
+        N^2 complex numbers, is held twice (its sums and the result, 10 GB each on MgO/6-31G at a box of twice its
+        level span). The allowance is this job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
+        from src.SingleReference.HedinCycles.matsubara.tangents import transfer_block_size
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
-        per_transfer = HEDIN_MEMORY_ARRAYS * bosons * naux ** 2 * N ** 2 * 16 / 1e6
-        fixed = 3 * bosons * N ** 4 * 16 / 1e6
+        position = naux ** 2 * N ** 2 * 16                     # bytes of one tangent array per boson position
+        block = min(bosons, transfer_block_size(self.numerics, position))
+        per_transfer = HEDIN_MEMORY_ARRAYS * block * position / 1e6
+        box = (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16       # a tangent's part on the vertex box
+        fixed = (3 * bosons * N ** 4 * 16 + 2 * box) / 1e6
         return per_transfer, fixed, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
 
     @property
     def transfer_workers(self):
-        """Threads over the transfers of the vertex box (Tangents._each_transfer): n_workers, else
-        OMP_NUM_THREADS, else 1, never more than this thread's CPUs or the transfers (threads.resolve_workers), nor
-        than the memory holds at one transfer per thread (_memory_mb)."""
+        """Workers over the transfers of the vertex box (Tangents._each_transfer, forked processes where the
+        platform forks): n_workers, else OMP_NUM_THREADS, else 1, never more than this thread's CPUs or the
+        transfers (threads.resolve_workers), nor than the memory holds at one transfer per worker (_memory_mb)."""
         if self._transfer_workers is None:
             requested = self.n_workers
             if requested is None:
@@ -527,10 +536,11 @@ class MatsubaraBackend:
         tangents, pair_maps, allowed = self._memory_mb()
         if tangents + pair_maps > allowed:
             raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {(tangents + pair_maps) / 1e3:.3g} '
-                             f'GB ({HEDIN_MEMORY_ARRAYS} tangent arrays of {bosons} boson frequencies x {naux}^2 '
-                             f'Coulomb factors x {N}^2 orbitals, and the pair maps), above the {allowed / 1e3:.3g} GB '
-                             f'this job may use: use smaller grids (a lower beta or smaller cutoffs), fewer Coulomb '
-                             f'factors, or more memory')
+                             f'GB ({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
+                             f'Coulomb factors x {N}^2 orbitals, and the pair maps of {bosons} boson frequencies), '
+                             f'above the {allowed / 1e3:.3g} GB this job may use: use smaller grids (a lower beta or '
+                             f'smaller cutoffs), fewer Coulomb factors, a smaller Numerics.layout.tile_gb, or more '
+                             f'memory')
 
     # ------------------------------------------------------------------ one-particle
     def zero_self_energy(self):

@@ -16,8 +16,9 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
 3. Refusals: the Hartree start of a one-electron system (the H atom), whose level is degenerate and half
    filled, has no gap for the chemical potential. An unknown w_order, a start other than the backend's and
    a hedin section or Grids with a bad temperature, count or box are refused, so is a hedin section with a
-   non-positive, non-finite or missing cutoff, temperature or count, a box from box_gap that does not fit an
-   explicit grid, and two cycles whose tangent engine does not fit the job's memory (MatsubaraBackend.
+   non-positive, non-finite or missing cutoff, temperature or count (beta_gap included), a box_span that is not
+   None or finite and positive, a box from box_gap that does not fit an explicit grid, and two cycles whose
+   tangent engine does not fit the job's memory (MatsubaraBackend.
    check_memory, before any work, with cycle 1 still allowed).
 4. The derivative along the map (tangents.py) of Sigma^(1), both routes and both starts, on an
    asymmetric dimer: against central finite differences at Omega = 0 (the start line's h shifted by a
@@ -44,8 +45,11 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
    cycle-based I/L. From (H) the two readings differ only by the vertex box's truncation (not asserted).
 8. Numerics: without a hedin section the backend takes beta = HEDIN_BETA_GAP over the start's gap and the
    grids from the energy cutoffs (HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_BOX_GAP), explicit counts
-   overriding them, and a BSE of a kernel at fixed form that stops short (bse_max_iter = 1) keeps its result
-   and raises the flag 'hedin_bse_not_converged', which run_cycles collects into the history.
+   overriding them. beta_gap sets beta in units of one over the start's gap (an explicit beta winning), and
+   box_span sets the box to box_span times the span of the start's levels (the milestone-4 benchmark's rule,
+   beta_gap = 30 and box_span = 2), refused where no span is given. A BSE of a kernel at fixed form that stops
+   short (bse_max_iter = 1) keeps its result and raises the flag 'hedin_bse_not_converged', which run_cycles
+   collects into the history.
 9. The triangles at Omega != 0 on the cycle-1 line, for a complex non-Hermitian static direction and a
    direction on the vertex box, against a brute-force sum over 6000 fermionic frequencies.
 10. The start line from the reference mean field: on N2/STO-3G the HF start of a system from from_pyscf
@@ -203,7 +207,9 @@ def check_refusals():
                 caught.append(True)
         ok &= check(all(caught), f'a hedin section and a Grids with {name} = {value!r} are refused')
     bad = [('nu_cutoff', 0.0), ('omega_cutoff', -1.0), ('box_gap', True), ('nu_cutoff', None),
-           ('omega_cutoff', float('inf')), ('beta', float('inf')), ('qp_pade_points', 3), ('bse_max_iter', None)]
+           ('omega_cutoff', float('inf')), ('beta', float('inf')), ('qp_pade_points', 3), ('bse_max_iter', None),
+           ('beta_gap', 0.0), ('beta_gap', float('nan')), ('beta_gap', None), ('box_span', 0.0), ('box_span', True),
+           ('box_span', -2.0), ('box_span', float('inf'))]
     caught = []
     for name, value in bad:
         try:
@@ -515,6 +521,22 @@ def check_numerics():
     explicit = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(n_fermion=40, m_boson=50))).grids
     ok &= check(explicit.n_fermion == 40 and explicit.m_boson == 50 and explicit.m_vertex == M,
                 'explicit counts override the cutoffs, the others still follow them', f'{explicit}')
+    rule = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(beta_gap=30.0, box_span=2.0)))
+    g2, span = rule.grids, float(np.max(rule.start.e) - np.min(rule.start.e))
+    M2 = max(1, int(round(g2.beta * 2.0 * span / (2 * np.pi))))
+    ok &= check(abs(g2.beta * gap - 30.0) < 1e-12 and g2.m_vertex == g2.n_vertex == M2
+                and g2.m_boson == max(int(np.ceil(g2.beta * HEDIN_OMEGA_CUTOFF / (2 * np.pi) - 1e-12)),
+                                      HEDIN_BOSON_BOX_RATIO * M2),
+                "beta_gap = 30 and box_span = 2: beta = 30 / gap and a box of twice the span of the start's levels",
+                f'beta {g2.beta:.3f}, span {span:.3f} Ha, {g2}')
+    first = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(beta=5.0, beta_gap=30.0))).grids
+    ok &= check(first.beta == 5.0, 'an explicit beta wins over beta_gap', f'beta {first.beta}')
+    try:
+        Grids.from_section(Numerics(hedin=dict(box_span=2.0)).hedin, gap)
+        nospan = False
+    except ValueError as err:
+        nospan = 'span' in str(err)
+    ok &= check(nospan, "box_span without the span of the start's levels is refused")
     short = Numerics(hedin=dict(beta=5.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4, bse_max_iter=1))
     alg = MatsubaraBackend(hubbard_dimer(1.0, 1.0, eps=(0.0, 0.4)), 'HF', short)
     hist = run_cycles(alg, 'cb_gw', 'HF', 2)

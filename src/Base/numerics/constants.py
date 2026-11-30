@@ -3457,9 +3457,9 @@ HEDIN_START_REFERENCE_TOL = 1e-4
 # 'hedin_bse_not_converged'.
 HEDIN_BSE_TOL = 1e-10
 HEDIN_BSE_MAX_ITER = 300
-# HEDIN_BETA_GAP: the inverse temperature of the Hedin cycles' Matsubara backend when Numerics.hedin.beta is
-# None, as beta * gap with the start line's gap: the distance to T = 0 is of order exp(-beta gap / 2) =
-# 7e-13. The grids are set by energy, their counts following from beta (Grids.from_section):
+# HEDIN_BETA_GAP: the default of Numerics.hedin.beta_gap, the inverse temperature of the Hedin cycles' Matsubara
+# backend when Numerics.hedin.beta is None, as beta * gap with the start line's gap: the distance to T = 0 is of
+# order exp(-beta gap / 2) = 7e-13. The grids are set by energy, their counts following from beta (Grids.from_section):
 # HEDIN_NU_CUTOFF (Ha) the one-particle grid, n_fermion the least with (2 n_fermion + 1) pi / beta >= it,
 # HEDIN_OMEGA_CUTOFF (Ha) the boson grid, m_boson the least with 2 pi m_boson / beta >= it, and HEDIN_BOX_GAP
 # the vertex box, whose transfers reach HEDIN_BOX_GAP times the start's gap (m_vertex = n_vertex =
@@ -3490,7 +3490,16 @@ HEDIN_BSE_MAX_ITER = 300
 #   transfer tail is not the cause (without it, cycle 2 of H2/6-31G moves by 2.5 and 0.8 meV at 4 and 8 transfers,
 #   where doubling the box moves it by 38 and 22 meV). Most likely the vertex reaches its 1/Omega decay only beyond
 #   about twice the span of the levels (H2/STO-3G, span 1.25 Ha, converges as the box^-2.5 from about 3 Ha). The
-#   user kept 1.8 (2026-11-27), and milestone 4 starts with the box.
+#   user kept 1.8 (2026-11-27), and milestone 4 started with the box.
+#   Measured in milestone 4 on the quasiparticles of the FCI split's frozen-core active spaces (ADA 1261144,
+#   2026-11-30, cycle 2 of SG-I/L and SG-Gamma/W from (HF) at beta = 30 over the gap, against each label's largest
+#   box): at 1.8 times the gap cycle 2 moves by 90 to 165 meV on He/cc-pVDZ, 167 to 537 meV on Ne/6-31G and 17 to
+#   172 meV on Ar/6-31G, and twice the span of the start's levels brings it within about 10 meV (He 2.5 to 4.4 meV
+#   at 8.2 Ha with a span of 3.4 Ha, Ne 4 to 10 meV at 8.1 Ha with 3.9, Ar's HOMO 4 meV at 4.1 Ha with 2.0). Small
+#   boxes also leave most quasiparticles flagged 'hedin_qp_unstable'. Numerics.hedin.box_span sets the box in units
+#   of that span, and the benchmark runs box_span = 2 with beta_gap = 30 and factor_cut = 1e-4. The default stays
+#   1.8 times the gap for the tests (the user's choice of 2026-11-27): twice the span costs the panel's 16-orbital
+#   ionic active spaces 30 to 1200 node-hours each.
 # The counts grow with beta, so a small start gap makes every cutoff expensive (H2/6-31G from (H): beta 166).
 HEDIN_BETA_GAP = 56.0
 HEDIN_NU_CUTOFF = 80.0
@@ -3538,17 +3547,29 @@ HEDIN_CONFLUENT = 1e-9
 # HEDIN_TILE_GB: the working set, in GB, of one block of the tangent engine's sums over internal bosonic
 # frequencies when Numerics.layout.tile_gb is None (the sums run in blocks of frequencies that fit it).
 HEDIN_TILE_GB = 0.25
+# HEDIN_TRANSFER_SYMMETRY_TOL: the tangent engine fills the transfers -m of the vertex box from +m by time reversal,
+# X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m), where the factors and the line's one-body part are real and the
+# line's self-energy, the coupling, the static vertex and the perturbed line's direction each equal the complex
+# conjugate of their mirror to this fraction of their largest element (Tangents._mirrored). Measured (2026-11-30,
+# the cost-reduction plan): the cycle-2 vertex box of SG-Gamma/W obeys the relation to 1.2e-15 to 4.0e-15 relative on
+# H2/6-31G and H2O/STO-3G from both starts, and the static vertex on the boson grid exactly, so 1e-12 admits every
+# real Hamiltonian's direction with room for rounding and refuses a complex one, which fails by order one.
+HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
 # (MatsubaraBackend.check_memory, called by run_cycles before any work) and the threads it allows
-# (transfer_workers, one transfer per thread). Per transfer the tangent engine holds up to HEDIN_MEMORY_ARRAYS arrays
-# of (2 m_boson + 1) N_aux^2 N^2 complex numbers at once (tangents.py: the vertex tangent kept for the transfer, and
-# while the screened coupling's tangent is built the triangle, the shifted pair sum, their sum, the solve's output and
-# the coupling itself), and the lines keep pair maps of N^4 for every boson frequency. Measured (2026-11-30, peak
-# resident memory of SG-Gamma/W's cycles 1 and 2 on Ne/6-31G, N = 8, 33 factors, 145 boson frequencies, 0.165 GB an
-# array): 2.31 GB on one thread and 3.63 GB on two, 1.32 GB a transfer, eight arrays. With three, as before, the
-# scan on ADA (job 1261144) let two 12-orbital lanes take more threads than their memory held, and both were killed.
+# (transfer_workers, one transfer per thread). The tangent engine builds a transfer's tangents one block of boson
+# frequencies at a time (tangents.transfer_block_size: the most positions whose array of N_aux^2 N^2 complex numbers
+# per position fits Numerics.layout.tile_gb, HEDIN_TILE_GB when it is None), and per transfer it holds up to
+# HEDIN_MEMORY_ARRAYS arrays of one block (the vertex tangent, the triangle, the shifted pair sum, their sum, the
+# solve's output, the screened coupling's tangent, and the products that meet the lines), and the lines keep pair
+# maps of N^4 for every boson frequency. Measured (2026-11-30, peak resident memory of SG-Gamma/W's cycles 1 and 2 on
+# Ne/6-31G, N = 8, 29 factors, 225 boson frequencies, 0.86 MB an array per position): 0.69 GB with blocks of 24
+# positions and 0.54 GB with blocks of 6, 8.3 MB a position, about ten arrays. Before the blocks (one array per
+# boson frequency of the whole grid) SG-Gamma/W on Ne/6-31G at the default grids (33 factors, 145 boson frequencies)
+# held 1.32 GB a transfer, eight arrays, and with three in the model the scan on ADA (job 1261144) let two
+# 12-orbital lanes take more threads than their memory held, and both were killed. At the default tile a transfer now holds at most about 2.5 GB, whatever the system (MgO/6-31G at a box of
+# twice its level span: 231 GB a transfer with the whole grid).
 # Above this job's share of a SLURM allocation (allocation_max_memory_mb), and off SLURM above HEDIN_MAX_MEMORY_MB
-# (MB of 1e6 bytes, the workstation's budget), the run is refused. The counts grow as one over the start's gap:
-# LiH/STO-3G from (H), gap 0.0033 Ha, would need about 160 GB at the default grids.
-HEDIN_MEMORY_ARRAYS = 8
+# (MB of 1e6 bytes, the workstation's budget), the run is refused.
+HEDIN_MEMORY_ARRAYS = 10
 HEDIN_MAX_MEMORY_MB = 4000

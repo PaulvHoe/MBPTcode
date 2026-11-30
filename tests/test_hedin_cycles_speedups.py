@@ -1,6 +1,7 @@
 """The speed-ups of the Hedin cycles' Matsubara backend (milestone 4, fast): the tangent engine's contractions as
-matrix products, the Coulomb factors cut on the responses (Numerics.hedin.factor_cut), and the transfers of the
-vertex box over threads (MatsubaraBackend(..., n_workers)).
+matrix products, the Coulomb factors cut on the responses (Numerics.hedin.factor_cut), the transfers of the
+vertex box over threads (MatsubaraBackend(..., n_workers)), the transfers -m filled from +m by time reversal, and a
+transfer's tangents built one block of boson frequencies at a time.
 
 1. The contractions: sandwich and apply_sandwich (sum_Q L^Q T R^Q) and the tangent engine's _pair_operator and
    _apply_pair_operator (sum over w and Q of left Y right) against np.einsum on random complex arrays (to 1e-12
@@ -17,9 +18,9 @@ vertex box over threads (MatsubaraBackend(..., n_workers)).
    grid-edge amount with and without the cut (3.6e-7 relative both ways, as on the code before the speed-ups):
    the gap moves by less than 1 % of what the cut moves Sigma^(2) itself (measured 1.8e-9 against 2.9e-6), where
    factors mixed inconsistently would move it by about as much.
-4. The transfers over threads: on H2/6-31G, cycle 2 of SG-Gamma/W and SG-I/L with n_workers = 2, and one
-   application of the cycle-based Gamma/W kernel at fixed form on G^(1), equal the serial ones bitwise (two
-   threads for a few seconds). Both runs hold BLAS at one thread (threads.blas_single_threaded), as the threaded
+4. The transfers over workers: on H2/6-31G, cycle 2 of SG-Gamma/W and SG-I/L with n_workers = 2, and one
+   application of the cycle-based Gamma/W kernel at fixed form on G^(1), equal the serial ones bitwise (two forked
+   processes where the platform forks, else threads, for a few seconds). Both runs hold BLAS at one thread (threads.blas_single_threaded), as the threaded
    one does inside its transfers: under the tier runner's two BLAS threads a serial run's products may split
    differently and move the last bit (the house's threads.py has seen 1e-16), which is no difference of the
    transfers.
@@ -27,8 +28,20 @@ vertex box over threads (MatsubaraBackend(..., n_workers)).
    memory holds one transfer only (_memory_mb giving room for one and a half).
 6. Refusals: a factor_cut outside (0, 1) (0, 1, -1e-4, nan, True) and an n_workers that is not a positive integer
    (0, -1, 1.5, True).
+7. The mirrored transfers (tangents.USE_TRANSFER_SYMMETRY, Tangents._mirrored): Sigma^(2), and SG-Gamma/W's cycle-2
+   vertex box, with the transfers -m filled from +m by X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m) equal those
+   computed in full, to MIRROR_TOL relative (measured up to 5.6e-15): SG-Gamma/W and SG-I/L on H2/6-31G from both
+   starts, SG-Gamma/W with w_order '1,4' and in spin orbitals (H2/STO-3G), and both cycle-based schemes on the
+   asymmetric dimer from both starts. The derivative along the map is filled, and a direction that breaks time
+   reversal (complex and random) is computed in full.
+8. The blocks of boson frequencies (tangents.transfer_block_size): with a tile that holds a few frequencies of a
+   transfer's tangents, Sigma^(2) of SG-Gamma/W (H2/6-31G from 'HF') and of the cycle-based Gamma/W kernel (the
+   dimer from 'H') equal those of one block to MIRROR_TOL, the memory model counts one block of
+   HEDIN_MEMORY_ARRAYS arrays per transfer (and one frequency where a single frequency exceeds the tile), and the
+   transforms to a line's eigenbasis are skipped where its eigenvectors are the identity (the start line, and G^(1)
+   from 'HF', whose static part is the start's) and kept for G^(1) from 'H' (its exchange term moves the levels).
 
-Run: python tests/test_hedin_cycles_speedups.py (16 s, two threads for a few seconds of it), or under pytest.
+Run: python tests/test_hedin_cycles_speedups.py (20 s, two threads for a few seconds of it), or under pytest.
 """
 import os
 import sys
@@ -47,8 +60,11 @@ from src.SingleReference.HedinCycles import run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import (MatsubaraBackend, ThreePoint, apply_sandwich,
                                                                leading_factors, sandwich)
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
-from src.SingleReference.HedinCycles.matsubara.tangents import _apply_pair_operator, _pair_operator
+from src.Base.numerics.constants import HEDIN_MEMORY_ARRAYS
+from src.SingleReference.HedinCycles.matsubara import tangents
+from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
+from src.SingleReference.HedinCycles.matsubara.tangents import (Seed, Tangents, _apply_pair_operator, _identity_basis,
+                                                                _pair_operator, transfer_block_size)
 from src.SingleReference.HedinCycles.schemes import gw_level, start_level
 
 SMALL = Grids(beta=20.0, n_fermion=64, n_vertex=8, m_boson=64, m_vertex=4)
@@ -59,6 +75,10 @@ IDENTITY_TOL = 1e-12
 #: matsubara test bars at 3e-6 on the dimer): the cut moves it by at most this fraction of what it moves Sigma^(2)
 #: (measured 1.8e-9 against 2.9e-6, 6e-4 of it)
 LAG_SHIFT_FRACTION = 0.01
+#: the mirrored transfers and the blocks of boson frequencies against the full box and one block, relative (rounding:
+#: measured up to 5.6e-15 and 5.9e-15)
+MIRROR_TOL = 1e-13
+MIRROR_GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=6, m_boson=48, m_vertex=6)
 
 
 def molecule(atom, basis, name, ncore=0):
@@ -151,7 +171,7 @@ def _check_threads():
     same.append(np.array_equal(applied[0].dyn, applied[1].dyn)
                 and np.array_equal(applied[0].static, applied[1].static))
     return check(all(same) and two.transfer_workers == 2,
-                 'H2/6-31G: two threads give the serial cycle 2 of SG-Gamma/W and SG-I/L and the cycle-based kernel '
+                 'H2/6-31G: two workers (forked processes) give the serial cycle 2 of SG-Gamma/W and SG-I/L and the cycle-based kernel '
                  'at fixed form bitwise', f'{same}')
 
 
@@ -177,6 +197,90 @@ def check_workers():
     return check(unset == 1 and from_env == min(2, os.cpu_count()) and capped <= transfers and tight == 1,
                  'transfer_workers: 1 without OMP_NUM_THREADS, the variable where set, at most the transfers, 1 '
                  'where the memory holds one transfer', f'{unset}, {from_env}, {capped} <= {transfers}, {tight}')
+
+
+def _cycle2(system, start, scheme, w_order='4,1', tile=None):
+    """Sigma^(2) on the fermion grid and, for SG-Gamma/W, the cycle-2 vertex box, and the run's Tangents decisions."""
+    numerics = Numerics(hedin=MIRROR_GRIDS.section(), layout=dict(tile_gb=tile) if tile else {})
+    alg = MatsubaraBackend(system, start, numerics, w_order=w_order, n_workers=1)
+    hist = run_cycles(alg, scheme, start, 2)
+    vertex = hist.vertices[2].dyn if scheme == 'sg_gw' else None
+    return hist.sigmas[2].at_grid(), vertex, alg, hist
+
+
+def check_mirrored_transfers():
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    mf = scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12)
+    h2so = from_pyscf(mf, 'H2/STO-3G spin orbitals')
+    dimer = hubbard_dimer(1.0, 1.0, eps=(0.0, 0.4), spin_adapted=True)
+    cases = [(h2, s, sch, '4,1') for s in ('H', 'HF') for sch in ('sg_gw', 'sg_il')]
+    cases += [(h2, 'HF', 'sg_gw', '1,4'), (h2so, 'HF', 'sg_gw', '4,1')]
+    cases += [(dimer, s, sch, '4,1') for s in ('H', 'HF') for sch in ('cb_gw', 'cb_il')]
+    worst, decisions = 0.0, []
+    spy = tangents.Tangents._mirrored
+    try:
+        def recording(self, *args):
+            decisions.append(spy(self, *args))
+            return decisions[-1]
+        tangents.Tangents._mirrored = recording
+        for system, start, scheme, w_order in cases:
+            filled = _cycle2(system, start, scheme, w_order)
+            tangents.USE_TRANSFER_SYMMETRY = False
+            try:
+                computed = _cycle2(system, start, scheme, w_order)
+            finally:
+                tangents.USE_TRANSFER_SYMMETRY = True
+            worst = max(worst, relative(filled[0], computed[0]))
+            if filled[1] is not None:
+                worst = max(worst, relative(filled[1], computed[1]))
+    finally:
+        tangents.Tangents._mirrored = spy
+    ok = check(worst < MIRROR_TOL and any(decisions),
+               'the transfers -m filled from +m equal those computed in full (SG and cycle-based, both starts, '
+               "w_order '1,4', spin orbitals)", f'{worst:.1e} relative over {len(cases)} runs, '
+               f'{sum(decisions)} of {len(decisions)} tangents filled')
+    # the derivative along the map is filled, a direction that breaks time reversal is computed in full
+    _, _, alg, hist = _cycle2(h2, 'HF', 'sg_gw')
+    legs = hist.legs
+    g = alg.grids
+    sym = ThreePoint(alg.ctx, False, np.stack([legs.vertex.static_at(m) for m in g.boson_m]), legs.vertex.dyn)
+    rng = np.random.default_rng(7)
+    rough = ThreePoint(alg.ctx, False, rng.standard_normal(sym.static.shape) + 1j * rng.standard_normal(sym.static.shape))
+    decided = []
+    for Y in (sym, rough):
+        t = Tangents(alg, Seed(alg.line0, Y))
+        t(hist.sigmas[1])
+        decided.append(t.mirrored)
+    return ok & check(decided == [True, False],
+                      "the derivative along the map is filled, a complex random direction is computed in full",
+                      f'{decided}')
+
+
+def check_blocks():
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    dimer = hubbard_dimer(1.0, 1.0, eps=(0.0, 0.4), spin_adapted=True)
+    worst = 0.0
+    for system, start, scheme in ((h2, 'HF', 'sg_gw'), (dimer, 'H', 'cb_gw')):
+        one = _cycle2(system, start, scheme)
+        few = _cycle2(system, start, scheme, tile=2e-5)        # a few boson frequencies per block
+        worst = max(worst, relative(few[0], one[0]))
+    ok = check(worst < MIRROR_TOL, 'a transfer built in blocks of a few boson frequencies equals one block',
+               f'{worst:.1e} relative')
+    _, _, alg, hist = _cycle2(h2, 'HF', 'sg_gw')
+    N, naux, bosons = alg.ctx.N, alg.ctx.naux, 2 * alg.grids.m_boson + 1
+    position = naux ** 2 * N ** 2 * 16
+    block = min(bosons, transfer_block_size(alg.numerics, position))
+    per, _, _ = alg._memory_mb()
+    tiny = MatsubaraBackend(h2, 'HF', Numerics(hedin=MIRROR_GRIDS.section(), layout=dict(tile_gb=1e-9)))
+    ok &= check(abs(per - HEDIN_MEMORY_ARRAYS * block * position / 1e6) < 1e-9 and tiny._memory_mb()[0]
+                == HEDIN_MEMORY_ARRAYS * position / 1e6,
+                'the memory model counts one block of boson frequencies per transfer, one frequency at least',
+                f'{per:.1f} MB for blocks of {block} of {bosons}')
+    _, _, _, from_h = _cycle2(h2, 'H', 'sg_gw')
+    return ok & check(_identity_basis(alg.line0) and _identity_basis(hist.lines[1]) and not _identity_basis(from_h.lines[1]),
+                      "the transforms to a line's eigenbasis are skipped where it is the identity (the start line, and "
+                      "G^(1) from 'HF', whose static part is the start's) and kept for G^(1) from 'H' (its exchange term "
+                      "moves the levels)")
 
 
 def refused(fn):
@@ -209,6 +313,10 @@ def run():
     ok &= check_workers()
     print('\n-- 6. refusals')
     ok &= check_refusals()
+    print('\n-- 7. the mirrored transfers')
+    ok &= check_mirrored_transfers()
+    print('\n-- 8. blocks of boson frequencies')
+    ok &= check_blocks()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

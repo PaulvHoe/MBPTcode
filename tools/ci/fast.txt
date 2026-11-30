@@ -23,6 +23,8 @@ pytest test_auxiliary_bosons.py
 pytest test_auxiliary_bosons_move.py
 script test_base.py
 pytest test_blas_single_threaded.py
+# processes over ranges of tasks by fork (Base.utils.parallel.processes): the ranges, children's rows in shared memory bitwise the serial ones, a failing child raising in the parent
+pytest test_processes.py  # 1 s
 pytest test_block_action_trims.py
 script test_block_cyclic_transfer.py
 script test_bn_unrestricted_excitations.py
@@ -574,7 +576,7 @@ pytest test_hedin_cycles_active_space.py  # 2 s on one thread
 # the Hedin cycles' screening on the linearized line (screening='linearized'): against the Dyson bubble, the charge it conserves, exactness, the refusals
 pytest test_hedin_cycles_screening_option.py  # 23 s on one thread
 # the Hedin cycles' speed-ups: the tangent engine's contractions as products, the Coulomb factors cut on the responses only, the transfers over threads bitwise, the refusals
-pytest test_hedin_cycles_speedups.py  # 16 s on one thread (two threads for a few seconds)
+pytest test_hedin_cycles_speedups.py  # 20 s on one thread (two forked workers for a few seconds)
 # the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
 pytest test_hedin_cycles_tier2.py  # 19 s on one thread
 # the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)

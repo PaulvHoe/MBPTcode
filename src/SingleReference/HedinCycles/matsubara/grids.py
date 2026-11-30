@@ -31,17 +31,26 @@ class Grids:
             raise ValueError('the vertex box must lie inside the one-particle and boson grids')
 
     @classmethod
-    def from_section(cls, hedin, gap):
-        """The grids of a Numerics hedin section: beta from HEDIN_BETA_GAP / gap when the section leaves it
-        unset (gap the start line's, in Hartree), and every count the section leaves unset from its cutoffs:
-        m_vertex = round(beta box_gap gap / (2 pi)) (at least 1), n_vertex = m_vertex, m_boson the least with
-        2 pi m_boson / beta >= omega_cutoff and at least HEDIN_BOSON_BOX_RATIO m_vertex, and n_fermion the least
-        with (2 n_fermion + 1) pi / beta >= nu_cutoff and at least n_vertex. Counts the section gives are taken
-        as given, so those rules then hold only between the counts that follow the cutoffs. A box from box_gap
-        that does not fit inside a given grid is refused, naming the counts to set."""
-        from src.Base.numerics.constants import HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO
-        beta = float(hedin.beta if hedin.beta is not None else HEDIN_BETA_GAP / gap)
-        m_vertex = hedin.m_vertex or max(1, int(round(beta * hedin.box_gap * gap / (2 * np.pi))))
+    def from_section(cls, hedin, gap, span=None):
+        """The grids of a Numerics hedin section: beta = hedin.beta_gap / gap when the section leaves beta unset
+        (gap the start line's, in Hartree), and every count the section leaves unset from its cutoffs:
+        m_vertex = round(beta box / (2 pi)) (at least 1), the box being box_gap gap, or box_span span when the
+        section gives box_span (span the start's highest level minus its lowest, in Hartree), n_vertex = m_vertex,
+        m_boson the least with 2 pi m_boson / beta >= omega_cutoff and at least HEDIN_BOSON_BOX_RATIO m_vertex,
+        and n_fermion the least with (2 n_fermion + 1) pi / beta >= nu_cutoff and at least n_vertex. Counts the
+        section gives are taken as given, so those rules then hold only between the counts that follow the
+        cutoffs. A box that does not fit inside a given grid is refused, naming the counts to set, and box_span
+        without a span is refused."""
+        from src.Base.numerics.constants import HEDIN_BOSON_BOX_RATIO
+        beta = float(hedin.beta if hedin.beta is not None else hedin.beta_gap / gap)
+        if hedin.box_span is not None:
+            if span is None or not span > 0:
+                raise ValueError(f'hedin.box_span sets the vertex box from the span of the start\'s levels, and none '
+                                 f'was given (span={span!r})')
+            box = hedin.box_span * span
+        else:
+            box = hedin.box_gap * gap
+        m_vertex = hedin.m_vertex or max(1, int(round(beta * box / (2 * np.pi))))
         n_vertex = hedin.n_vertex or m_vertex
         m_boson = hedin.m_boson or max(int(np.ceil(beta * hedin.omega_cutoff / (2 * np.pi) - 1e-12)),
                                        HEDIN_BOSON_BOX_RATIO * m_vertex)
@@ -50,7 +59,7 @@ class Grids:
         if m_vertex > m_boson or n_vertex > n_fermion:
             raise ValueError(f'hedin: the vertex box (n_vertex {n_vertex}, m_vertex {m_vertex}) does not fit inside '
                              f'the given grids (n_fermion {n_fermion}, m_boson {m_boson}): set n_vertex and m_vertex '
-                             f'as well, or a smaller box_gap')
+                             f'as well, or a smaller box (box_gap or box_span)')
         return cls(beta=beta, n_fermion=int(n_fermion), n_vertex=int(n_vertex), m_boson=int(m_boson),
                    m_vertex=int(m_vertex))
 

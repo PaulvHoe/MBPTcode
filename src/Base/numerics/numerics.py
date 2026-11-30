@@ -73,7 +73,7 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          XC_GRID_LEVEL, XC_GRID_LEVEL_UNRECORDED)
 from src.Base.numerics.constants import (WALK_GROUND_MAX_CYCLE, WALK_GROUND_TRUST_BOHR)
 from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTION
-from src.Base.numerics.constants import (HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL,
+from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL,
                                          HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_PADE_POINTS,
                                          HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL)
 from src.Base.numerics.constants import (ORBITAL_MULTIPLIER_MAX_ITER,
@@ -490,12 +490,15 @@ class ADCNumerics:
 class HedinNumerics:
     """The Matsubara backend of the Hedin cycles (`SingleReference.HedinCycles.matsubara`).
 
-    beta: the inverse temperature, 1/Hartree, None for HEDIN_BETA_GAP over the start line's gap. The grids are
-    set by energy, their counts following from beta (Grids.from_section): nu_cutoff (Ha) the reach of the
-    one-particle grid (fermionic n in [-n_fermion, n_fermion)), omega_cutoff (Ha) that of the boson grid
-    (bosonic m in [-m_boson, m_boson]), beyond which a line is its model and a boson sum its tail, and box_gap
-    the reach of the vertex box (the box of a vertex's frequency-dependent part, n in [-n_vertex, n_vertex) and
-    transfers |m| <= m_vertex) in units of the start's gap. n_fermion, n_vertex, m_boson, m_vertex: counts that
+    beta: the inverse temperature, 1/Hartree, None for beta_gap over the start line's gap (beta_gap, default
+    HEDIN_BETA_GAP, is used only then). The grids are set by energy, their counts following from beta
+    (Grids.from_section): nu_cutoff (Ha) the reach of the one-particle grid (fermionic n in [-n_fermion,
+    n_fermion)), omega_cutoff (Ha) that of the boson grid (bosonic m in [-m_boson, m_boson]), beyond which a line
+    is its model and a boson sum its tail, and box_gap the reach of the vertex box (the box of a vertex's
+    frequency-dependent part, n in [-n_vertex, n_vertex) and transfers |m| <= m_vertex) in units of the start's
+    gap, or, when box_span is given (None by default), box_span times the span of the start's levels (its
+    highest level minus its lowest): cycle 2's quasiparticles need about 2, measured in milestone 4 (the reasons
+    of HEDIN_BOX_GAP). n_fermion, n_vertex, m_boson, m_vertex: counts that
     override the cutoffs when given (None follows the cutoffs), taken as given: the rules that tie the counts
     to each other (Grids.from_section) hold only for counts that follow the cutoffs. bse_tol, bse_max_iter: the
     GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
@@ -508,9 +511,11 @@ class HedinNumerics:
     (MatsubaraBackend, leading_factors).
     """
     beta: Optional[float] = None
+    beta_gap: float = HEDIN_BETA_GAP
     nu_cutoff: float = HEDIN_NU_CUTOFF
     omega_cutoff: float = HEDIN_OMEGA_CUTOFF
     box_gap: float = HEDIN_BOX_GAP
+    box_span: Optional[float] = None
     n_fermion: Optional[int] = None
     n_vertex: Optional[int] = None
     m_boson: Optional[int] = None
@@ -528,10 +533,13 @@ class HedinNumerics:
                     and value > 0)
         if self.beta is not None and not finite_positive(self.beta):
             raise ValueError(f'hedin.beta={self.beta!r}: a finite positive inverse temperature or None')
-        for name in ('nu_cutoff', 'omega_cutoff', 'box_gap'):
+        for name in ('beta_gap', 'nu_cutoff', 'omega_cutoff', 'box_gap'):
             value = getattr(self, name)
             if not finite_positive(value):
                 raise ValueError(f'hedin.{name}={value!r}: a finite positive cutoff')
+        if self.box_span is not None and not finite_positive(self.box_span):
+            raise ValueError(f'hedin.box_span={self.box_span!r}: None (the box from box_gap) or a finite positive '
+                             f'multiple of the span of the start\'s levels')
         for name in ('n_fermion', 'n_vertex', 'm_boson', 'm_vertex', 'bse_max_iter', 'scf_max_iter',
                      'qp_pade_points'):
             value = getattr(self, name)

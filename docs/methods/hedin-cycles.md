@@ -227,8 +227,21 @@ A sum over the factors of L^Q T R^Q is one four-index map (`backend.sandwich`, `
 part beyond the model line one N² × N² map per transfer, kept with the line, and the term of the perturbed line
 in a self-energy's tangent sums its two ends over w and the factors into one N² × N² map per ν before it meets
 the static part of the direction (`tangents._pair_operator`), which needs about N/(2 N_aux) of the products of
-the earlier form. The transfers of the vertex box are independent and run over threads (`n_workers`, each
-thread on a contiguous range, BLAS at one thread under them, the same numbers bitwise at every count).
+the earlier form. The transfers of the vertex box are independent and run over workers (`n_workers`, each
+on a contiguous range, BLAS at one thread under them, the same numbers bitwise at every count): forked processes
+where the platform forks (`Base.utils.parallel.processes`), which share what the backend built before the fork and
+write their rows of one result in shared memory, else threads, which stop gaining at about two (Ne/6-31G: 181, 112,
+89, 114 s on 1, 2, 4, 8 threads, ADA job 1261145). Where time reversal holds (a real Hamiltonian, and a direction
+from it, checked to `HEDIN_TRANSFER_SYMMETRY_TOL` = 1e-12 of the largest element), the transfers −m follow from +m,
+X(ν_n; Ω_−m) = conj X(ν_{−n−1}; Ω_m), and only m ≥ 0 is computed: every SG derivative along the map, and the
+cycle-based kernels' directions where they keep the symmetry. On a line whose model has the identity for
+eigenvectors (the start line, in the start's orbitals) the transforms to its eigenbasis are skipped. Within a
+transfer the tangents are built one block of boson frequencies at a time (`tangents.transfer_block_size`, the most
+frequencies whose array fits `numerics.layout.tile_gb`), each block summed into the result before the next. These
+three changes (2026-11-30) leave the numbers as they were to 6e-15 relative, and SG-Γ/W's cycles 1 and 2 on
+Ne/6-31G at the IP benchmark's grids (β = 30 over the gap, a box of twice the span of the levels, the cut 1e-4) take
+39 s where they took 85 s on one thread, with a peak of 0.54 to 0.69 GB in blocks of 6 to 24 boson frequencies
+where one block of all 225 took 1.87 GB.
 Measured on one thread (SG-Γ/W, cycles 1 and 2 from `'HF'` at the default grids): He/cc-pVDZ (5 orbitals,
 15 factors) 78 s before the rewrite and 13 s after, Ne/6-31G (8 orbitals, 33 factors) about 150 s after,
 4.5 s per transfer. A kernel at fixed form (the cycle-based schemes) spent 90 % of its time in triangles on
@@ -388,17 +401,20 @@ there they return the inverse of a nearly singular matrix, unflagged.
   against 13 s and 48 s, cycle-based Γ/W 26 s and 47 s, at β = 20/Ha and n_fermion = m_boson = 32,
   n_vertex = 8, m_vertex = 4),
 - `start`: `'H'` or `'HF'`,
-- `numerics`: a `Numerics`, whose `hedin` section gives `beta` (1/Hartree, None for `HEDIN_BETA_GAP`
-  = 56 over the start's gap, so that the distance to T = 0, of order exp(−β·gap/2), is 7e-13), the grids
-  as energies, their counts following from β: `nu_cutoff` (Ha, `HEDIN_NU_CUTOFF` = 80, the one-particle
-  grid, n_fermion the least with (2 n_fermion + 1)π/β ≥ it), `omega_cutoff` (Ha, `HEDIN_OMEGA_CUTOFF` = 15,
-  the boson grid, m_boson the least with 2π m_boson/β ≥ it) and `box_gap` (`HEDIN_BOX_GAP` = 1.8, the
-  vertex box, whose transfers reach that many times the start's gap: m_vertex = n_vertex =
-  round(β·box_gap·gap/2π), 16 at the default β). m_boson is kept at `HEDIN_BOSON_BOX_RATIO` = 8 times
+- `numerics`: a `Numerics`, whose `hedin` section gives `beta` (1/Hartree, None for `beta_gap` over the
+  start's gap, `beta_gap` being `HEDIN_BETA_GAP` = 56 by default, so that the distance to T = 0, of order
+  exp(−β·gap/2), is 7e-13), the grids as energies, their counts following from β: `nu_cutoff` (Ha,
+  `HEDIN_NU_CUTOFF` = 80, the one-particle grid, n_fermion the least with (2 n_fermion + 1)π/β ≥ it),
+  `omega_cutoff` (Ha, `HEDIN_OMEGA_CUTOFF` = 15, the boson grid, m_boson the least with 2π m_boson/β ≥ it)
+  and `box_gap` (`HEDIN_BOX_GAP` = 1.8, the vertex box, whose transfers reach that many times the start's
+  gap: m_vertex = n_vertex = round(β·box_gap·gap/2π), 16 at the default β), or `box_span` (None by default),
+  which sets the box to that many times the span of the start's levels (its highest level minus its lowest)
+  in place of `box_gap`. m_boson is kept at `HEDIN_BOSON_BOX_RATIO` = 8 times
   m_vertex at least (on H2 the routes' identities lose a factor 10 when the box is a quarter of the boson
   grid), and n_fermion at n_vertex at least. `n_fermion`, `n_vertex`, `m_boson` and `m_vertex` given as
   counts override the cutoffs and are taken as given, so the two rules then hold only between the counts
-  that follow the cutoffs, and a box from `box_gap` that does not fit an explicit grid is refused. Keep
+  that follow the cutoffs, and a box from `box_gap` or `box_span` that does not fit an explicit grid is
+  refused (`Grids.from_section` also refuses `box_span` without the span, which the backend always gives). Keep
   n_vertex ≥ m_vertex when setting the box (mirroring a vertex shears its box by up to m_vertex, and a box
   narrower in ν than in Ω breaks the symmetry of P^(2)). Then `bse_tol` and `bse_max_iter` (the GMRES of a
   kernel at fixed form, 1e-10 relative in at most 300 inner iterations, in restart cycles of
@@ -431,19 +447,29 @@ there they return the inverse of a nearly singular matrix, unflagged.
     3 Ha box). The transfer tail is not the cause: without it cycle 2 of H2/6-31G moves by 2.5 and 0.8 meV
     at 4 and 8 transfers, while doubling the box moves it by 38 and 22 meV. Most likely the vertex reaches
     its 1/Ω decay, which the tail assumes, only beyond about twice the span of the levels (H2/STO-3G, span
-    1.25 Ha, converges as the box^(−2.5) from about 3 Ha). The default stays at 1.8 for the tests, and
-    milestone 4 starts with the box.
+    1.25 Ha, converges as the box^(−2.5) from about 3 Ha). Milestone 4 measured it on the quasiparticles of
+    the FCI split's frozen-core active spaces (ADA, 2026-11-30, cycle 2 of both SG schemes from `'HF'` at
+    β = 30 over the gap, against each molecule's largest box): at 1.8 times the gap cycle 2 moves by 90 to
+    165 meV on He/cc-pVDZ, 167 to 537 meV on Ne/6-31G and 17 to 172 meV on Ar/6-31G, and twice the span of
+    the start's levels brings it within about 10 meV (He within 2.5 to 4.4 meV at 8.2 Ha, span 3.4 Ha, Ne
+    within 4 to 10 meV at 8.1 Ha, span 3.9 Ha, Ar's HOMO within 4 meV at 4.1 Ha, span 2.0 Ha). Small boxes
+    also leave most quasiparticles flagged `'hedin_qp_unstable'`, converged ones rarely. The convergence is
+    not a clean power law (Ar's HOMO−1 moved more from 4 to 8 Ha than from 2 to 4), so the box is not
+    extrapolated. The benchmark runs `beta_gap=30`, `box_span=2` and `factor_cut=1e-4`: the cut moved stable
+    quasiparticles by under 2 meV against 1e-6, and β = 30 over the gap halves every count against 56 (on
+    He, Ne and Ar the benchmark also runs 56 at the same box). The default stays at 1.8 times the gap for the
+    tests: twice the span costs the panel's 16-orbital ionic active spaces 30 to 1200 node-hours each.
 
   The counts grow with β, so a small start gap makes every cutoff expensive (H2/6-31G from
   `'H'`: β = 166, 2111 fermionic and 396 bosonic frequencies). A `Grids` is read as a `hedin` section with
   those counts and every other setting at its default. The tangent engine's working set follows
   `numerics.layout.tile_gb` (0.25 GB when it is None).
 - `w_order`: `'4,1'` (the default) reads Σ_xc with W(4,1), `'1,4'` with the printed W(1,4).
-- `n_workers`: threads over the transfers of the vertex box (`MatsubaraBackend.transfer_workers`). None takes
-  `OMP_NUM_THREADS`, and 1 where it is unset, so a run that sets neither is serial. Never more than the
-  CPUs this thread may run on or the transfers (`threads.resolve_workers`), nor than the job's memory holds at
-  one transfer per thread. Every number is the same bitwise at any count. Each thread holds its own
-  transfer's tangent arrays.
+- `n_workers`: workers over the transfers of the vertex box (`MatsubaraBackend.transfer_workers`), forked
+  processes where the platform forks and threads elsewhere. None takes `OMP_NUM_THREADS`, and 1 where it is unset,
+  so a run that sets neither is serial. Never more than the CPUs this thread may run on or the transfers
+  (`threads.resolve_workers`), nor than the job's memory holds at one transfer per worker. Every number is the
+  same bitwise at any count. Each worker holds its own transfer's tangent arrays, one block of boson frequencies.
 
 The helpers:
 - `zero_d.counts(scheme, start, cycles, order=8, loop_weight=1)`: the counts at v^1 .. v^order,
@@ -480,13 +506,15 @@ vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` s
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
 degenerate and half filled), before any cycle. Before a run of two or more cycles, `run_cycles` calls
 `MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
-at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 8 arrays (measured on Ne/6-31G, 1.32 GB a
-transfer against 0.165 GB an array) of (2 m_boson + 1) N_aux² N²
-complex numbers, with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, plus three
+at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 10 arrays of one block of boson
+frequencies, N_aux² N² complex numbers per frequency (measured on Ne/6-31G, 8.3 MB a frequency of the block against
+0.86 MB an array), with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, plus three
 pair maps of N⁴ per boson frequency (the start line's, and a line with a frequency-dependent self-energy's map
-and its part beyond the model), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. More threads
-are taken only as far as that memory holds them. The counts grow as one over the start's gap, and LiH/STO-3G from
-`'H'` would need about 160 GB. A start whose SCF does not converge raises.
+and its part beyond the model) and a tangent's part on the vertex box twice ((2 m_vertex + 1) N_aux 2 n_vertex N²
+complex numbers), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. More workers are taken only
+as far as that memory holds them. At the default tile a transfer holds at most about 2.5 GB, where the whole boson
+grid at once (before 2026-11-30) took 231 GB a transfer on MgO/6-31G at a box of twice its level span. A start
+whose SCF does not converge raises.
 
 `CycleHistory.numerical_flags` holds the named flags raised during the run and those the backend raised as
 it was built (its `numerical_flags`): the start's `'hedin_start_off_reference'` (`HedinStartWarning`), when
@@ -670,13 +698,19 @@ self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of 
 changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
 the refusals.
 
-`tests/test_hedin_cycles_speedups.py` (fast, 16 s): the contractions as matrix products against einsum, the
+`tests/test_hedin_cycles_speedups.py` (fast, 20 s): the contractions as matrix products against einsum, the
 cut keeping the leading eigen-directions of the integrals (H2O/6-31G, 77 to 53 factors at 1e-4, to 1e-15), the cut
 on the responses only (He/cc-pVDZ: the start's levels and Σ^(0) bitwise those without the cut and no flag,
 cycle 1 the same through both routes to 1e-16, and the grid-edge gap of 3.6e-7 between SG-Γ/W without its lag
-and SG-I/L moved by 1.8e-9 where the cut moves Σ^(2) by 2.9e-6), the transfers over two threads bitwise the
-serial runs (SG-Γ/W, SG-I/L and a cycle-based kernel at fixed form on H2/6-31G), `transfer_workers` (1 without
-`OMP_NUM_THREADS`, at most the transfers, and 1 where the memory holds one transfer), and the refusals.
+and SG-I/L moved by 1.8e-9 where the cut moves Σ^(2) by 2.9e-6), the transfers over two workers (forked
+processes) bitwise the serial runs (SG-Γ/W, SG-I/L and a cycle-based kernel at fixed form on H2/6-31G),
+`transfer_workers` (1 without `OMP_NUM_THREADS`, at most the transfers, and 1 where the memory holds one
+transfer), the refusals, the transfers −m filled from +m against the full box to 1e-13 (measured 5.6e-15: SG-Γ/W
+and SG-I/L from both starts, w_order '1,4', spin orbitals, both cycle-based schemes on the dimer), a complex random
+direction computed in full, blocks of a few boson frequencies against one block (2e-16), the memory model's block,
+and the eigenbasis transforms skipped only where a line's eigenvectors are the identity. `tests/test_processes.py`
+(fast, 1 s) holds the forked workers: the ranges, the children's rows bitwise the serial ones at 1 to 3 workers,
+and a failing child raising in the parent with its traceback.
 
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
