@@ -16,7 +16,7 @@ Hamiltonian:
    that splits a degenerate level (Ne/6-31G with ncore = 3 cuts its 2p level), and a frozen core for a mean field
    without occupations.
 
-Run: python tests/test_hedin_cycles_active_space.py (6 s), or under pytest.
+Run: python tests/test_hedin_cycles_active_space.py (2 s), or under pytest.
 """
 import os
 import sys

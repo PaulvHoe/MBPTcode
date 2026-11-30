@@ -3418,7 +3418,12 @@ FCI_SPLIT_SPIN_SQUARE_BAR = 1e-6
 # The Matsubara backend of the Hedin cycles (`SingleReference.HedinCycles.matsubara`).
 # HEDIN_FACTOR_TOL: Coulomb factors of a system are the eigenvectors of the (ij),(kl) matrix of its
 # two-electron integrals whose eigenvalue is above this fraction of the largest (the matrix is
-# positive semidefinite, and the rest is rounding of exact zeros).
+# positive semidefinite, and the rest is rounding of exact zeros). Numerics.hedin.factor_cut (None by default)
+# cuts the factors of every response further (backend.leading_factors) and leaves the start line and the values
+# of the Hartree and exchange self-energies on all of them: on the FCI panel's frozen-core active spaces a cut of
+# the start too would move its HF levels by up to 4.8 meV at 1e-4 (Ne/6-31G's 2s, He/cc-pVDZ's 1s) and by at most
+# 0.08 meV at 1e-6, while the cut on the responses alone moves He/cc-pVDZ's cycle-2 HOMO by +0.34 meV at 1e-4
+# (M4, 2026-11-27, m4_scans/factor_cut.py and factor_cut_qp.py in the notes).
 HEDIN_FACTOR_TOL = 1e-12
 # HEDIN_SCF_TOL, HEDIN_SCF_MAX_ITER: the start line's aufbau SCF (Hartree or Hartree-Fock, with DIIS)
 # stops when the density matrix changes by less than HEDIN_SCF_TOL and the commutator FD - DF is below

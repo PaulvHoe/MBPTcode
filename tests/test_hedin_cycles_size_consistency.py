@@ -1,4 +1,4 @@
-"""Size consistency of the Hedin cycles: two H2/STO-3G molecules 50 bohr apart against one (milestone 3, slow).
+"""Size consistency of the Hedin cycles: two H2/STO-3G molecules 50 bohr apart against one (milestone 3, fast since the speed-ups of milestone 4).
 
 TEST_PLAN's Tier 5. The pair is built in the basis of each molecule's own RHF orbitals (orthogonal to 3e-16 at
 this distance, so that A's and B's spin orbitals are the system's), and [G^(n)]^-1 of the pair, taken back to

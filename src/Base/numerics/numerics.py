@@ -501,7 +501,11 @@ class HedinNumerics:
     GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
     the start line's aufbau SCF (the density change, the commutator below its square root). qp_pade_points: the
     lowest Matsubara points with nu > 0 through which the quasiparticle module continues a cycle's self-energy
-    (all of them when the grid has fewer), at least 4.
+    (all of them when the grid has fewer), at least 4. factor_cut: None keeps every Coulomb factor, a fraction in
+    (0, 1) cuts the factors of every response (the kernels, the polarizabilities and the screening, the vertex's
+    sources and every tangent) to those whose eigenvalue of the integrals' (pq),(rs) matrix is above it times the
+    largest, while the start line and the values of the Hartree and exchange self-energies keep all of them
+    (MatsubaraBackend, leading_factors).
     """
     beta: Optional[float] = None
     nu_cutoff: float = HEDIN_NU_CUTOFF
@@ -516,6 +520,7 @@ class HedinNumerics:
     scf_tol: float = HEDIN_SCF_TOL
     scf_max_iter: int = HEDIN_SCF_MAX_ITER
     qp_pade_points: int = HEDIN_QP_PADE_POINTS
+    factor_cut: Optional[float] = None
 
     def __post_init__(self):
         def finite_positive(value):
@@ -534,6 +539,8 @@ class HedinNumerics:
                 continue
             if not finite_positive(value) or int(value) != value:
                 raise ValueError(f'hedin.{name}={value!r}: a positive count')
+        if self.factor_cut is not None and not (finite_positive(self.factor_cut) and self.factor_cut < 1):
+            raise ValueError(f'hedin.factor_cut={self.factor_cut!r}: None (every factor) or a fraction in (0, 1)')
         if self.qp_pade_points < 4:
             raise ValueError(f'hedin.qp_pade_points={self.qp_pade_points!r}: at least 4 (the stability check fits '
                              f'half of them)')

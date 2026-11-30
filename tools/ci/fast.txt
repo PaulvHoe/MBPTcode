@@ -552,22 +552,30 @@ pytest test_fci_vertex_split.py  # 25 s on two threads on a workstation
 # the Hedin cycles in zero dimensions (exact and 50-digit arithmetic against the theory repository's reference values)
 pytest test_hedin_cycles_zero_d.py  # 2 s under pytest on one thread (0.6 s as a script)
 # the Hedin cycles on the Matsubara axis (cycle 1 against the house GW poles, the routes, the tangents, SG cycle 2, the kernels at fixed form, cycle-based cycle 2, the refusals and memory pre-flight, the start from the reference mean field)
-pytest test_hedin_cycles_matsubara.py  # 58 s on one thread
+pytest test_hedin_cycles_matsubara.py  # 22 s on one thread
 # the Hedin cycles on H2/STO-3G (TEST_PLAN Tier 1 on a molecule: tangents, SG and cycle-based identities, kernels at fixed form)
-pytest test_hedin_cycles_h2.py  # 42 s on one thread
+pytest test_hedin_cycles_h2.py  # 21 s on one thread
 # the Hedin cycles: the SG shortcuts against the BSEs with the kernel along the map, solved on the dimer (I/L and Gamma/W) and reduced to the start's BSE on H2
-pytest test_hedin_cycles_explicit_bse.py  # 21 s on one thread
+pytest test_hedin_cycles_explicit_bse.py  # 14 s on one thread
 # the Hedin cycles on the Hubbard dimer (exactness of cycles 1 and 2 against exact diagonalization, at and off half filling, cycle 2 past the RHF instability and at large U)
-pytest test_hedin_cycles_dimer.py  # 53 s on one thread
+pytest test_hedin_cycles_dimer.py  # 28 s on one thread
 # the Hedin cycles' per-cycle diagnostics (TEST_PLAN section 8) against numbers built another way on H2/STO-3G, and the thermal flag
-pytest test_hedin_cycles_diagnostics.py  # 7 s on one thread
+pytest test_hedin_cycles_diagnostics.py  # 2 s on one thread
 # the Hedin cycles' Hartree term on the linearized density (hartree='linearized'): the electron count, size consistency, exactness, the refusals, other_hartree
-pytest test_hedin_cycles_hartree_option.py  # 48 s on one thread
+pytest test_hedin_cycles_hartree_option.py  # 27 s on one thread
 # the Hedin cycles in spatial orbitals (spin adaptation) against the spin-orbital runs, every scheme from both starts
-pytest test_hedin_cycles_spin_adapted.py  # 17 s on one thread
+pytest test_hedin_cycles_spin_adapted.py  # 8 s on one thread
 # the Hedin cycles' quasiparticles by Pade continuation: cycle 1 against the house pole sums, the flags on known self-energies
-pytest test_hedin_cycles_quasiparticles.py  # 30 s on one thread
+pytest test_hedin_cycles_quasiparticles.py  # 12 s on one thread
 # the Hedin cycles on a frozen-core active space (from_pyscf ncore) against the FCI vertex split's, cycle 1 there, the refusals
-pytest test_hedin_cycles_active_space.py  # 5 s on one thread
+pytest test_hedin_cycles_active_space.py  # 2 s on one thread
 # the Hedin cycles' screening on the linearized line (screening='linearized'): against the Dyson bubble, the charge it conserves, exactness, the refusals
-pytest test_hedin_cycles_screening_option.py  # 60 s on one thread
+pytest test_hedin_cycles_screening_option.py  # 23 s on one thread
+# the Hedin cycles' speed-ups: the tangent engine's contractions as products, the Coulomb factors cut on the responses only, the transfers over threads bitwise, the refusals
+pytest test_hedin_cycles_speedups.py  # 16 s on one thread (two threads for a few seconds)
+# the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
+pytest test_hedin_cycles_tier2.py  # 19 s on one thread
+# the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)
+pytest test_hedin_cycles_one_electron.py  # 44 s on one thread
+# the Hedin cycles' size consistency (two H2/STO-3G 50 and 100 bohr apart), moved from the slow tier (about a minute before the speed-ups)
+pytest test_hedin_cycles_size_consistency.py  # 11 s on one thread

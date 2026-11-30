@@ -27,19 +27,28 @@ Memory: the vertex and boson tangents are built one transfer at a time (PerTrans
 internal bosonic frequencies run in blocks that fit Numerics.layout.tile_gb (HEDIN_TILE_GB when None),
 each block one batched matrix product where the contraction allows.
 
+Time: every sum is a matrix product with a long inner dimension. A sum over the factors Q of L^Q T R^Q is a
+four-index map (backend.sandwich), and the self-energy tangent's term of the perturbed line first sums its two
+ends over w and Q into one N^2 x N^2 map per nu (_pair_operator). The transfers are independent of each other,
+and run in parallel over the backend's transfer_workers threads (Tangents._each_transfer), each thread over a
+contiguous range of them in order, so a tangent built one transfer at a time keeps one transfer per thread.
+
 On a line with a frequency-dependent self-energy, or along a direction with a part on the vertex box, a
 triangle is the model line's exact sum with the static part of the direction plus the rest, summed where
 it lives: where a line differs from its model (the fermion grid) or the direction depends on nu (the vertex
 box). The vertices inside a differentiated functional are static (those of cycle 1, the level that the
 kernels at fixed form of cycle 2 differentiate).
 """
+import threading
+
 import numpy as np
 from scipy.special import expit
 
-from src.SingleReference.HedinCycles.matsubara.backend import ThreePoint, depends_on
+from src.SingleReference.HedinCycles.matsubara.backend import ThreePoint, apply_sandwich, depends_on, sandwich
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_TILE_GB
+from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 
 
 class LineTangent:
@@ -51,16 +60,20 @@ class LineTangent:
 
 class PerTransfer:
     """A tangent built one transfer of the vertex box at a time: at(k) computes transfer k on demand and
-    keeps only the last one, so that no tangent is held for every transfer at once. Its consumers run
-    over the transfers in order."""
+    keeps only the last one, one per thread, so that no tangent is held for every transfer at once. Its
+    consumers run over the transfers in order, each thread over its own range (Tangents._each_transfer)."""
 
     def __init__(self, fn):
-        self.fn, self._k, self._value = fn, None, None
+        self.fn = fn
+        self._last = threading.local()
 
     def at(self, k):
-        if self._k != k:
-            self._value, self._k = self.fn(k), k
-        return self._value
+        last = self._last
+        if getattr(last, 'k', None) != k:
+            last.k, last.value = None, None          # the previous transfer goes before the next one is made
+            last.value = self.fn(k)
+            last.k = k
+        return last.value
 
 
 class BosonTangent(PerTransfer):
@@ -217,17 +230,19 @@ class Tangents:
     def _hartree(self, t):
         if t is None or t.Y is None:
             return None
-        B = self.ctx.B
-        coeff = self.ctx.spin * np.einsum('Psr,wRrs->wRP', B, self._density(t))     # a loop over both spins
-        out = ThreePoint(self.ctx, False, np.einsum('wRP,Ppq->wRpq', coeff, B))
+        ctx = self.ctx
+        B, N = ctx.B, ctx.N
+        rho = self._density(t)                                                       # (w, R, N, N)
+        coeff = ctx.spin * (rho.reshape(-1, N * N) @ B.transpose(0, 2, 1).reshape(-1, N * N).T)  # both spins
+        coeff = coeff.reshape(rho.shape[:2] + (-1,))                                 # (w, R, P)
+        out = ThreePoint(ctx, False, (coeff @ B.reshape(-1, N * N)).reshape(rho.shape))
         out.coeff = coeff
         return out
 
     def _exchange(self, t):
         if t is None or t.Y is None:
             return None
-        B = self.ctx.B
-        return ThreePoint(self.ctx, False, -np.einsum('Ppr,wRrs,Psq->wRpq', B, self._density(t), B))
+        return ThreePoint(self.ctx, False, -apply_sandwich(self.ctx.exchange_map, self._density(t)))
 
     # ------------------------------------------------------------------- triangles
     def _direction(self, t, m):
@@ -312,14 +327,24 @@ class Tangents:
         return [slice(s, min(s + size, nw)) for s in range(0, nw, size)]
 
     def _triangle_model(self, line, Ys, vertex_static, m):
-        """The triangle on the model line with the static direction Y_s, summed exactly (triangle_weights)."""
+        """The triangle on the model line with the static direction Y_s, summed exactly (triangle_weights), in
+        blocks of w: sum_b DA[w, a, b, c] Y[R, a, b] Gam[w, Q, b, c] as one product over b for each a, and
+        sum_b DB[w, a, b, c] Gam[w, Q, a, b] Y[R, b, c] as one product over b for each c."""
         Y = _to_eig(line, Ys)                                                       # (R, N, N)
         Gam = _to_eig(line, vertex_static)                                          # (w, Q, N, N)
         w = self.bosons
-        DA = triangle_weights(line, (w + m, w, np.zeros_like(w)))
+        N, R, Q = self.ctx.N, Y.shape[0], Gam.shape[1]
+        DA = triangle_weights(line, (w + m, w, np.zeros_like(w)))                    # (w, a, b, c)
         DB = triangle_weights(line, (w + m, np.full_like(w, m), np.zeros_like(w)))
-        out = (np.einsum('wabc,Rab,wQbc->wRQac', DA, Y, Gam)
-               + np.einsum('wabc,wQab,Rbc->wRQac', DB, Gam, Y))
+        out = np.empty((len(w), R, Q, N, N), dtype=complex)
+        for sl in self._wblocks(16 * Q * N ** 3 * 4):
+            nb = len(w[sl])
+            H = DA[sl, None] * Gam[sl, :, None]                                       # (b, Q, a, b', c)
+            part = Y.transpose(1, 0, 2) @ H.transpose(2, 3, 0, 1, 4).reshape(N, N, -1)  # (a, R, b Q c)
+            out[sl] = part.reshape(N, R, nb, Q, N).transpose(2, 1, 3, 0, 4)
+            H = DB[sl, None] * Gam[sl, ..., None]                                     # (b, Q, a, b', c)
+            part = H.transpose(4, 0, 1, 2, 3).reshape(N, -1, N) @ Y.transpose(2, 1, 0)  # (c, b Q a, R)
+            out[sl] += part.reshape(N, nb, Q, N, R).transpose(1, 4, 2, 3, 0)
         return _from_eig(line, out)
 
     def _vertex_static_all(self, vertex):
@@ -330,10 +355,11 @@ class Tangents:
         tG, tV = self(G), self(vertex)
         if (tG is None or tG.Y is None) and tV is None:
             return None
-        B = self.ctx.B
+        B, N = self.ctx.B, self.ctx.N
         if vertex.dyn is not None:
             raise NotImplementedError('the polarizability tangent of a dynamic vertex is milestone 2c')
         gam = self._vertex_static_all(vertex)
+        Bt = B.transpose(0, 2, 1).reshape(B.shape[0], -1)                            # B^P_ba over (a, b)
 
         def at(k):
             m = self.transfers[k]
@@ -342,13 +368,15 @@ class Tangents:
                 S += self.triangle(tG, gam, m)
             if tV is not None:
                 S += self._chi_shifted(G, tV.at(k), m)
-            return self.ctx.spin * np.einsum('Pba,wRQab->wRPQ', B, S)               # a loop over both spins
+            out = (S.reshape(-1, N * N) @ Bt.T).reshape(S.shape[:3] + (-1,))          # (w, R, Q, P)
+            return self.ctx.spin * np.swapaxes(out, 2, 3)                             # a loop over both spins
         return BosonTangent(at)
 
     def _chi_shifted(self, line, X, m):
         """(1/beta) sum_nu G(nu + w + O) X(w) G(nu) for X (w, R, Q, N, N) on the boson grid, O = m."""
         if line.dyn is not None:
-            return np.stack([np.einsum('abcd,...cd->...ab', line.pair_map(w + m), X[i])
+            N = self.ctx.N
+            return np.stack([(X[i].reshape(-1, N * N) @ line.pair_map(w + m).reshape(N * N, N * N).T).reshape(X[i].shape)
                              for i, w in enumerate(self.bosons)])
         F = pair_weights(line, self.bosons + m)                                     # (w, N, N)
         Xt = _to_eig(line, X)
@@ -419,76 +447,117 @@ class Tangents:
         + C(w) G(nu+w+O) dGam(w; O) ], where C^Q(w) = coupling(w) (with the bare interaction added to its
         vertex correction when bare_with_correction) and dC = dcoupling(k, O) (_coupling_tangent).
 
+        The first term, dG = G(nu+w+O) Y G(nu+w), splits by the parts of the direction Y: its static part meets
+        sum_{w, Q} [C^Q(w) G(nu+w+O)] (x) [G(nu+w) Gam^Q(w)], summed into one N^2 x N^2 map per nu before it meets
+        Y (_pair_operator), and its part on the vertex box meets the same pairs only where nu + w lies in the box.
+
         dC and dGam decay as 1/(i w) (a triangle whose third line carries w), so the last two terms
         are completed beyond the summed range as in backend._three_point_sigma: the two factors side by
         side decay as Z_1 / (i w), Z_1 is taken from the two ends of the range, and the line between them
         is summed exactly (backend.tail_weights). At Omega = 0 this is the derivative of the self-energy's
         own tail. Without it the tangent of H2's Sigma^(1) from (HF) misses its finite differences by
-        1.2e-3 at m_boson = 128, falling as 1/m_boson (on the dimer the coefficient vanishes)."""
+        1.2e-3 at m_boson = 128, falling as 1/m_boson (on the dimer the coefficient vanishes).
+
+        The transfers are independent and run over _each_transfer, each writing its own row of the result."""
         ctx, g = self.ctx, self.g
         B, N, R = ctx.B, ctx.N, self.seed.nsrc
         n = g.vertex_n
+        nn = len(n)
         tG = self(G)
         gam = self._vertex_static_all(vertex)                                          # (w, Q, N, N)
         corr = gam - (B[None] if vertex.bare else 0)
         bare_part = bare_with_correction and (vertex.static is not None or not vertex.bare)
         C = np.stack([coupling(w) for w in self.bosons])                               # (w, Q, N, N)
         Q = C.shape[1]
-        out = np.zeros((len(self.transfers), R, len(n), N, N), dtype=complex)
+        out = np.zeros((len(self.transfers), R, nn, N, N), dtype=complex)
         tail = np.zeros_like(out)
         mb = g.m_boson
         Gw = _at2(G, n[None, :] + self.bosons[:, None])                                 # (w, n, N, N)
-        blocks = self._wblocks(16 * N * N * len(n) * (Q * R * 2 + 2 * Q + R))
-        for k, m in enumerate(self.transfers):
+        blocks = self._wblocks(16 * N * N * nn * Q * 8)
+        seeded = tG is not None and tG.Y is not None
+        full = None if t_vertex is None else C + (B[None] if bare_with_correction else 0)
+        if seeded:
+            # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
+            edges = {e: sandwich(C[g.boson_index(e)], gam[g.boson_index(e)])
+                     + (sandwich(B, corr[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
+            # for each nu of the box, the box's frequencies j = nu + w whose w lies on the boson grid
+            in_box = [(n[np.abs(n - x) <= mb], g.boson_index(n[np.abs(n - x) <= mb] - x)) for x in n]
+
+        def transfer(k):
+            m = self.transfers[k]
             Gwm = _at2(G, n[None, :] + self.bosons[:, None] + m)                        # (w, n, N, N)
-            if tG is not None and tG.Y is not None:
+            if seeded:
                 Ys, Yd = self._direction(tG, m)
+                # the static part of the direction: one map per nu, summed over w and Q
+                S = np.zeros((nn, N * N, N * N), dtype=complex)
                 for sl in blocks:
-                    Y = self._shifted_direction(Ys, Yd, n[None, :] + self.bosons[sl, None])     # (b, n, R, N, N)
-                    left = C[sl, None] @ Gwm[sl, :, None]                               # (b, n, Q, N, N)
-                    right = Gw[sl, :, None] @ gam[sl, None]
-                    out[k] -= ((left[:, :, :, None] @ Y[:, :, None]) @ right[:, :, :, None]).sum(axis=(0, 2)).swapaxes(0, 1)
+                    S += _pair_operator(C[sl, None] @ Gwm[sl, :, None], Gw[sl, :, None] @ gam[sl, None])
                     if bare_part:
-                        left = B[None, None] @ Gwm[sl, :, None]
-                        right = Gw[sl, :, None] @ corr[sl, None]
-                        out[k] -= ((left[:, :, :, None] @ Y[:, :, None]) @ right[:, :, :, None]).sum(axis=(0, 2)).swapaxes(0, 1)
+                        S += _pair_operator(B[None, None] @ Gwm[sl, :, None], Gw[sl, :, None] @ corr[sl, None])
+                out[k] -= _apply_pair_operator(S, Ys)
+                # the part on the vertex box, where nu + w = j lies in the box: one map per j
+                if Yd is not None:
+                    for i, (j, iw) in enumerate(in_box):
+                        Gj, Gjm = G.at(j)[:, None], G.at(j + m)[:, None]                 # (nj, 1, N, N)
+                        U = _pair_operator((C[iw] @ Gjm)[None], (Gj @ gam[iw])[None])    # (nj, N*N, N*N)
+                        if bare_part:
+                            U += _pair_operator((B[None] @ Gjm)[None], (Gj @ corr[iw])[None])
+                        lhs = U.reshape(-1, N, N, N, N).transpose(1, 4, 0, 2, 3).reshape(N * N, -1)  # (a d, j b c)
+                        rhs = Yd[:, j + g.n_vertex].reshape(R, -1).T                                # (j b c, R)
+                        out[k][:, i] -= (lhs @ rhs).reshape(N, N, R).transpose(2, 0, 1)
                 # beyond the grid the perturbed line carries the static direction alone
                 Yt = _to_eig(G, Ys)                                                     # (R, N, N)
                 D = self.backend.tail_pair_weights(G, n, m, mb)                         # (n, N, N)
                 T2 = _from_eig(G, Yt[:, None] * D[None])                                # (R, n, N, N)
                 for e in (mb, -mb):
-                    i = g.boson_index(e)
-                    edge = np.einsum('Qpr,Rnrs,Qsq->Rnpq', C[i], T2, gam[i])
-                    if bare_part:
-                        edge = edge + np.einsum('Qpr,Rnrs,Qsq->Rnpq', B, T2, corr[i])
-                    tail[k] -= 0.5j * g.omega(e) * edge
+                    tail[k] -= 0.5j * g.omega(e) * apply_sandwich(edges[e], T2)
             if dcoupling is not None:
                 dC = dcoupling(k, m)                                                    # (w, R, Q, N, N)
                 # the sums over w, Q and the inner index as one matrix product per block of w
                 for sl in blocks:
                     GG = Gw[sl, :, None] @ gam[sl, None]                                # (b, n, Q, N, N)
                     lhs = dC[sl].transpose(1, 3, 0, 2, 4).reshape(R * N, -1)           # (R a, w Q b)
-                    rhs = GG.transpose(0, 2, 3, 1, 4).reshape(-1, len(n) * N)          # (w Q b, n d)
-                    out[k] -= (lhs @ rhs).reshape(R, N, len(n), N).transpose(0, 2, 1, 3)
+                    rhs = GG.transpose(0, 2, 3, 1, 4).reshape(-1, nn * N)              # (w Q b, n d)
+                    out[k] -= (lhs @ rhs).reshape(R, N, nn, N).transpose(0, 2, 1, 3)
                 hi, lo = min(mb, mb + m), max(-mb, -mb + m)          # the range where dC is known
                 T = self.backend.tail_weights(G, n, hi, -lo)
                 for e in (hi, lo):
                     i = g.boson_index(e)
-                    tail[k] -= 0.5j * g.omega(e) * np.einsum('RQpr,nrs,Qsq->Rnpq', dC[i], T, gam[i])
+                    Z = T[None] @ gam[i][:, None]                                       # (Q, n, N, N): T Gam^Q
+                    lhs = dC[i].transpose(0, 2, 1, 3).reshape(R * N, -1)                # (R p, Q r)
+                    rhs = Z.transpose(0, 2, 1, 3).reshape(-1, nn * N)                   # (Q r, n q)
+                    tail[k] -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(R, N, nn, N).transpose(0, 2, 1, 3)
             if t_vertex is not None:
-                full = C + (B[None] if bare_with_correction else 0)
                 dV = t_vertex.at(k)                                                     # (w, R, Q, N, N)
                 # the sums over w, Q and the inner index as one matrix product per block of w
                 for sl in blocks:
                     FG = full[sl, None] @ Gwm[sl, :, None]                              # (b, n, Q, N, N)
-                    lhs = FG.transpose(1, 3, 0, 2, 4).reshape(len(n) * N, -1)          # (n a, w Q s)
+                    lhs = FG.transpose(1, 3, 0, 2, 4).reshape(nn * N, -1)              # (n a, w Q s)
                     rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * N)           # (w Q s, R q)
-                    out[k] -= (lhs @ rhs).reshape(len(n), N, R, N).transpose(2, 0, 1, 3)
+                    out[k] -= (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
                 T = self.backend.tail_weights(G, n + m, mb)
                 for e in (mb, -mb):
                     i = g.boson_index(e)
-                    tail[k] -= 0.5j * g.omega(e) * np.einsum('Qpr,nrs,RQsq->Rnpq', full[i], T, dV[i])
+                    Z = full[i][:, None] @ T[None]                                      # (Q, n, N, N): full^Q T
+                    lhs = Z.transpose(1, 2, 0, 3).reshape(nn * N, -1)                   # (n p, Q s)
+                    rhs = dV[i].transpose(1, 2, 0, 3).reshape(-1, R * N)                # (Q s, R q)
+                    tail[k] -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
+
+        self._each_transfer(transfer)
         return ThreePoint(ctx, False, None, out / g.beta + tail)
+
+    def _each_transfer(self, fn):
+        """fn(k) for every transfer of the vertex box: in order on this thread, or, with transfer_workers > 1 on
+        the main thread, over that many threads, each on a contiguous range in order, with BLAS at one thread under
+        them (threads.row_map, blas_single_threaded). Each fn(k) is the same arithmetic either way."""
+        count = len(self.transfers)
+        workers = min(self.backend.transfer_workers, count)
+        if workers > 1 and threading.current_thread() is threading.main_thread():
+            with blas_single_threaded(min_threads=1):
+                row_map(lambda k0, k1: [fn(k) for k in range(k0, k1)], count, workers)
+            return
+        for k in range(count):
+            fn(k)
 
     def _sigma_gw(self, G, W, vertex):
         if vertex.dyn is not None:
@@ -506,15 +575,16 @@ class Tangents:
         perturbed boson of W(4,1) leaves the external point P at w - O and reaches the vertex end Q at w,
         dC^Q = sum_P dM_QP(w - O; O) B^P, dropped where w - O leaves the boson grid. That of W(1,4) is
         sum_P dM_PQ(-w; O) B^P. The two agree wherever the perturbed W is symmetric (every cycle-1 level)."""
-        g, B = self.g, self.ctx.B
+        g, B, N = self.g, self.ctx.B, self.ctx.N
         if self.backend.w_order == '4,1':
             j = g.boson_index(self.bosons - m)
             ok = (j >= 0) & (j < len(self.bosons))
             dW = tW.at(k)
             dM = np.zeros_like(dW)                                                                # (w, R, Q, P)
             dM[ok] = dW[j[ok]]
-            return np.einsum('wRQP,Ppq->wRQpq', dM, B)
-        return np.einsum('wRPQ,Ppq->wRQpq', tW.at(k)[g.boson_index(-self.bosons)], B)
+        else:
+            dM = np.swapaxes(tW.at(k)[g.boson_index(-self.bosons)], 2, 3)                         # (w, R, Q, P)
+        return (dM.reshape(-1, dM.shape[-1]) @ B.reshape(B.shape[0], N * N)).reshape(dM.shape[:3] + (N, N))
 
     def _sigma_il(self, G, X):
         """-v G X: the coupling is the bare interaction, and X carries no bare vertex."""
@@ -542,10 +612,29 @@ def _at2(line, n):
 
 
 def _pair_matrix(line, F):
-    """The pair sum with weights F (N, N) in the line's orbitals as an (N*N, N*N) matrix."""
+    """The pair sum with weights F (N, N) in the line's orbitals as an (N*N, N*N) matrix: with
+    A[(a, c), i] = V_ai V*_ci, chi[a, b, c, d] = (A F A^T)[(a, c), (d, b)]."""
     N = F.shape[0]
     V = line.V
-    return np.einsum('ai,ci,ij,dj,bj->abcd', V, V.conj(), F, V, V.conj()).reshape(N * N, N * N)
+    A = (V[:, None, :] * V.conj()[None, :, :]).reshape(N * N, N)
+    return (A @ F @ A.T).reshape(N, N, N, N).transpose(0, 3, 1, 2).reshape(N * N, N * N)
+
+
+def _pair_operator(left, right):
+    """S[n] = sum over w and Q of left[w, n, Q] (x) right[w, n, Q] for left, right (w, n, Q, N, N), as
+    (n, N*N, N*N) matrices S[n][(a, b), (c, d)] = sum left_ab right_cd: the map Y -> sum_{w, Q} left Y right at
+    each n, one matrix product over (w, Q) per n."""
+    w, nn, Q, N = left.shape[:4]
+    lhs = left.transpose(1, 3, 4, 0, 2).reshape(nn, N * N, w * Q)
+    rhs = right.transpose(1, 0, 2, 3, 4).reshape(nn, w * Q, N * N)
+    return lhs @ rhs
+
+
+def _apply_pair_operator(S, Y):
+    """sum_bc S[n][(a, b), (c, d)] Y[R, b, c] for S (n, N*N, N*N) and Y (R, N, N): (R, n, N, N)."""
+    nn, N = S.shape[0], Y.shape[-1]
+    S5 = S.reshape(nn, N, N, N, N).transpose(0, 1, 4, 2, 3).reshape(nn * N * N, N * N)      # [(n, a, d), (b, c)]
+    return (S5 @ Y.reshape(-1, N * N).T).reshape(nn, N, N, -1).transpose(3, 0, 1, 2)
 
 
 def _neg(t):

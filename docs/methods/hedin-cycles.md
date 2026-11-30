@@ -220,7 +220,21 @@ inverse temperature β, with the chemical potential μ in the middle of the star
 is a fermionic and Ω_m = 2mπ/β a bosonic Matsubara frequency. The Coulomb interaction is factorized,
 v = Σ_P B^P B^P over N_aux factors (an exact eigendecomposition of the (ij|kl) matrix), so a polarizability
 or a screened interaction is an N_aux × N_aux matrix at each Ω_m, and W = Σ_PQ B^P M_PQ B^Q with
-M = (1 − P)^(−1).
+M = (1 − P)^(−1). `Numerics.hedin.factor_cut` cuts the factors of every response (see the options).
+
+**Speed.** Every sum of the backend and the tangent engine is a matrix product with a long inner dimension.
+A sum over the factors of L^Q T R^Q is one four-index map (`backend.sandwich`, `apply_sandwich`), a pair sum's
+part beyond the model line one N² × N² map per transfer, kept with the line, and the term of the perturbed line
+in a self-energy's tangent sums its two ends over w and the factors into one N² × N² map per ν before it meets
+the static part of the direction (`tangents._pair_operator`), which needs about N/(2 N_aux) of the products of
+the earlier form. The transfers of the vertex box are independent and run over threads (`n_workers`, each
+thread on a contiguous range, BLAS at one thread under them, the same numbers bitwise at every count).
+Measured on one thread (SG-Γ/W, cycles 1 and 2 from `'HF'` at the default grids): He/cc-pVDZ (5 orbitals,
+15 factors) 78 s before the rewrite and 13 s after, Ne/6-31G (8 orbitals, 33 factors) about 150 s after,
+4.5 s per transfer. A kernel at fixed form (the cycle-based schemes) spends 90 % of its time in triangles on
+G^(1), whose part beyond the model line runs over the whole fermion grid, so the cycle-based schemes cost in
+proportion to n_fermion (four times as much at the default 80 Ha as at 20 Ha), and the SG schemes, whose
+triangles sit on the start's model line, do not.
 
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
@@ -349,7 +363,7 @@ there they return the inverse of a nearly singular matrix, unflagged.
 - `eps_order`: the order of the fixed-form variable ε, at least the number of cycles of a
   cycle-based scheme and at least 1.
 
-`matsubara.backend.MatsubaraBackend(system, start, numerics=None, w_order='4,1')`:
+`matsubara.backend.MatsubaraBackend(system, start, numerics=None, w_order='4,1', n_workers=None)`:
 - `system`: a `systems.System` (`hubbard_dimer(t, U, eps, nelec, spin_adapted=False)`,
   `from_pyscf(mf, spin_adapted=False, ncore=0)`, `spin_orbital(h, factors, nelec, reference=None)`,
   `spatial(h, factors, nelec, reference=None)`). `from_pyscf` keeps the mean field as the system's
@@ -381,8 +395,20 @@ there they return the inverse of a nearly singular matrix, unflagged.
   n_vertex ≥ m_vertex when setting the box (mirroring a vertex shears its box by up to m_vertex, and a box
   narrower in ν than in Ω breaks the symmetry of P^(2)). Then `bse_tol` and `bse_max_iter` (the GMRES of a
   kernel at fixed form, 1e-10 relative in at most 300 inner iterations, in restart cycles of
-  `HEDIN_BSE_RESTART` = 60), `scf_tol` and `scf_max_iter` (the start's SCF), and `qp_pade_points` (the
-  Matsubara points of the quasiparticle continuation, `HEDIN_QP_PADE_POINTS` = 64). The cutoffs aim at about 10 meV in the self-energy at full
+  `HEDIN_BSE_RESTART` = 60), `scf_tol` and `scf_max_iter` (the start's SCF), `qp_pade_points` (the
+  Matsubara points of the quasiparticle continuation, `HEDIN_QP_PADE_POINTS` = 64), and `factor_cut` (None,
+  every factor, by default). A fraction in (0, 1) keeps, for every response (the kernels, the polarizabilities
+  and the screening, the vertex's sources and every tangent), the factors whose eigenvalue of the integrals'
+  (pq),(rs) matrix is above it times the largest (`backend.leading_factors`, the best approximation of that
+  rank), while the start line and the values of the Hartree and exchange self-energies keep every factor
+  (`Context.B_hf`). The responses carry the cost, as N_aux² per transfer. On the panel's active spaces
+  (6-31G, frozen core) 1e-4 keeps 53 of 77 factors on H2O, 66 of 104 on NH3 and 65 of 126 on LiF, and 1e-6
+  keeps 70, 89 and 92. Cut everywhere, start included, the factors at 1e-4 would move the HF start's levels by
+  up to 4.8 meV (Ne/6-31G's 2s, He/cc-pVDZ's 1s), at 1e-6 by at most 0.08 meV, so the cut leaves the mean field
+  alone. On He/cc-pVDZ (14 of 15 factors at 1e-4) it moves the cycle-2 HOMO of SG-Γ/W by +0.34 meV and the
+  LUMO by +0.05 meV, and 1e-6 moves nothing. The cut leaves the identities of the two routes as they are, and
+  the tangent of a Hartree or exchange term is that of its value on the cut factors, so finite differences of
+  the values test the tangents only without a cut. The cutoffs aim at about 10 meV in the self-energy at full
   coupling. Measured in milestone 3 on dΣ_pp(iν_0), the change of the HOMO's and LUMO's self-energy at the
   lowest Matsubara frequency, cycles 1 and 2 of both SG schemes, on H2/STO-3G, H2/6-31G, He/cc-pVDZ and
   H2O/STO-3G (spatial orbitals, the default β, each scan against its limit from a power-law tail):
@@ -406,6 +432,11 @@ there they return the inverse of a nearly singular matrix, unflagged.
   those counts and every other setting at its default. The tangent engine's working set follows
   `numerics.layout.tile_gb` (0.25 GB when it is None).
 - `w_order`: `'4,1'` (the default) reads Σ_xc with W(4,1), `'1,4'` with the printed W(1,4).
+- `n_workers`: threads over the transfers of the vertex box (`MatsubaraBackend.transfer_workers`). None takes
+  `OMP_NUM_THREADS`, and 1 where it is unset, so a run that sets neither is serial. Never more than the
+  CPUs this thread may run on or the transfers (`threads.resolve_workers`), nor than the job's memory holds at
+  one transfer per thread. Every number is the same bitwise at any count. Each thread holds its own
+  transfer's tangent arrays.
 
 The helpers:
 - `zero_d.counts(scheme, start, cycles, order=8, loop_weight=1)`: the counts at v^1 .. v^order,
@@ -436,14 +467,17 @@ match the mean field's orbitals and spin adaptation of an open shell, and an `nc
 non-negative integer, that reaches the highest occupied orbital or a core orbital not doubly occupied, that
 splits a degenerate level (closer than `QP_DEGENERACY_TOL`), or that comes with a mean field without
 occupations. The Matsubara backend refuses an
-unknown `w_order`, a `hedin` section (or `Grids`) with a non-positive or non-finite β, cutoff or count, a
+unknown `w_order`, an `n_workers` that is not None or a positive integer, a `hedin` section (or `Grids`)
+with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a
 vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
 degenerate and half filled), before any cycle. Before a run of two or more cycles, `run_cycles` calls
-`MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory:
-per transfer up to `HEDIN_MEMORY_ARRAYS` = 3 arrays of (2 m_boson + 1) N_aux² N² complex numbers, with N_aux
-the number of Coulomb factors and N of orbitals, plus the start line's pair maps, against the job's SLURM
-share, else `HEDIN_MAX_MEMORY_MB` = 4000. The counts grow as one over the start's gap, and LiH/STO-3G from
+`MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
+at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 3 arrays of (2 m_boson + 1) N_aux² N²
+complex numbers, with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, plus three
+pair maps of N⁴ per boson frequency (the start line's, and a line with a frequency-dependent self-energy's map
+and its part beyond the model), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. More threads
+are taken only as far as that memory holds them. The counts grow as one over the start's gap, and LiH/STO-3G from
 `'H'` would need about 60 GB. A start whose SCF does not converge raises.
 
 `CycleHistory.numerical_flags` holds the named flags raised during the run and those the backend raised as
@@ -507,7 +541,7 @@ The whole file runs in 0.6 s as a script and in about 2 s under pytest.
 
 ## Checked in the Matsubara tests
 
-`tests/test_hedin_cycles_matsubara.py` (fast, 58 s): cycle 1 against the house pole sums of
+`tests/test_hedin_cycles_matsubara.py` (fast, 22 s): cycle 1 against the house pole sums of
 `BSE.second_order_qp.cycle_self_energy` (G0W0 on the Hartree levels, GW with the TDHF vertex and screening
 on the HF levels) for the dimer and H2/STO-3G, on the diagonal of Σ (on these systems the off-diagonal
 elements vanish by symmetry), converging as the cube of the grids, cycle 1 the same in all four schemes
@@ -524,11 +558,11 @@ backend and the history). The refusals include a non-positive, non-finite or mis
 `box_gap` that does not fit an explicit grid, and the memory pre-flight (two cycles refused in a 2 MB
 allocation, cycle 1 run).
 
-`tests/test_hedin_cycles_h2.py` (fast, 42 s): the same Tier-1 checks on H2/STO-3G, the lag identity from
+`tests/test_hedin_cycles_h2.py` (fast, 21 s): the same Tier-1 checks on H2/STO-3G, the lag identity from
 both starts included, whose Coulomb factors are not diagonal in one basis, so that the tails of the boson
 sums do not cancel as on the dimer.
 
-`tests/test_hedin_cycles_explicit_bse.py` (fast, 21 s): the SG shortcuts against the BSEs with the kernel
+`tests/test_hedin_cycles_explicit_bse.py` (fast, 14 s): the SG shortcuts against the BSEs with the kernel
 along the map, K^(2) = (δΣ^(1)/δG^(0)) J^(−1), with J the map of a start-line direction to the cycle-1
 line, solved on the dimer by GMRES with a GMRES for J^(−1) inside every kernel application. On the I/L
 route (7e-14) this reduces exactly at cycle 2 to the start's BSE in the form the tangents apply it, so it
@@ -536,7 +570,7 @@ checks the start's L^(1) and the solver. The Γ/W vertex of SG-Γ/W without its 
 reduce: J, the Hartree response Λ_H and the factor (1 + Λ_H)^(−1) all enter. On H2/STO-3G the reduced I/L
 form holds at the L^(1) of the pair-space solve (5e-16).
 
-`tests/test_hedin_cycles_dimer.py` (fast, 53 s) and `tests/test_hedin_cycles_dimer_full.py` (slow, about 4
+`tests/test_hedin_cycles_dimer.py` (fast, 28 s) and `tests/test_hedin_cycles_dimer_full.py` (slow, about 4
 minutes, on ADA): exactness against exact diagonalization on the half-filled dimer (the dimer report is
 AutomaticEquationGenerator's notes/rw_branch_test_data/dimer/convergence/REPORT.md), whose exact
 self-energy on its Hartree line is purely second order, (U²/4)/(iν − 3t) in the bonding orbital. The
@@ -561,7 +595,7 @@ every scheme just past the RHF crossing (U = 2.0002t, with the largest eigenvalu
 1 at 2.0t and above it there) and at 3t from `'HF'`, every scheme at 8t and both SG schemes at 16t from
 `'H'`. The slow file also asserts that no GMRES stopped short.
 
-`tests/test_hedin_cycles_tier2.py` (slow, about a minute, in spatial orbitals): TEST_PLAN's Tier 2 on small
+`tests/test_hedin_cycles_tier2.py` (fast, 19 s, in spatial orbitals): TEST_PLAN's Tier 2 on small
 molecules, which needs no reference. The two-electron integrals are scaled, v → λv, the start is rerun at
 λ = 0.1, 0.05 and 0.025, and ‖X‖ is the Frobenius norm of X over the four lowest frequencies and all
 orbitals of the run (the spatial orbitals of one spin block, 1/√2 of the spin-orbital norm) (the largest element is not smooth in λ once the element that holds it changes). Then
@@ -596,7 +630,7 @@ at β = 30/Ha on He/cc-pVDZ, and cycle 2 from `'HF'` on H2/STO-3G on the extrapo
 He needs a larger boson grid than H2 (m_boson = 128 at β = 30/Ha): with 64, cycle 1 from `'HF'` carries a λ²
 cut of 1.2 % of its second-order self-energy (extrapolated slope 2.41 where 3 is due).
 
-`tests/test_hedin_cycles_one_electron.py` (slow, about 2 minutes): H/6-31G and H2+/STO-3G from `'HF'` at
+`tests/test_hedin_cycles_one_electron.py` (fast, 44 s): H/6-31G and H2+/STO-3G from `'HF'` at
 β = 90/Ha, at full coupling (the start's gap closes with the interaction, so these systems are not scaled).
 With one electron in the occupied spin orbital o, o can take no second electron, so the exact G has no
 element between o and the other spin orbitals and its oo element is the start's single pole. The occupied
@@ -607,41 +641,49 @@ at 128 (asserted, measured 8e-4 and 1.5e-4). Cycle 2 has
 some, reported: SG-I/L 5.9e-5 (H) and 1.5e-5 (H2+) extrapolated in the box. SG-Γ/W's moves with the box
 through its lag, while SG-I/L − SG-Γ/W = −G^(1)(W^(1) − W^(2))Γ^(2) holds on every box (asserted).
 
-`tests/test_hedin_cycles_size_consistency.py` (slow, about a minute): two H2/STO-3G molecules 50 bohr
+`tests/test_hedin_cycles_size_consistency.py` (fast, 11 s): two H2/STO-3G molecules 50 bohr
 apart against one, at β = 40/Ha, in the basis of each molecule's own orbitals. Nothing couples the
 molecules in [G^(n)]^(−1) (2e-16), and on each molecule the pair gives the single molecule's once the
 Hartree potential of the other molecule's density change is taken off: SG-I/L to 3e-9 at every cycle, and
 SG-Γ/W at cycles 0 and 1. Two terms are reported (see the properties below): the excess charge of the
 Dyson lines, and the 1/R² term of SG-Γ/W's cycle-2 screening.
 
-`tests/test_hedin_cycles_hartree_option.py` (fast, 48 s): `hartree='linearized'` on H2/STO-3G. Its density
+`tests/test_hedin_cycles_hartree_option.py` (fast, 27 s): `hartree='linearized'` on H2/STO-3G. Its density
 holds the electron count (1e-11 against +0.019 for the line), two H2 50 bohr apart give one H2's cycle 2
 without correction (2.7e-7 against 3.8e-4), cycle 2 from `'H'` stays exact through v² against exact
 diagonalization, the option changes cycle 2 at λ³ from `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
 the refusals, and `other_hartree` against the second run, both ways, for every scheme from both starts (to
 5e-15), with its refusals.
 
-`tests/test_hedin_cycles_screening_option.py` (fast, 60 s): `screening='linearized'` on H2: the linearized
+`tests/test_hedin_cycles_screening_option.py` (fast, 23 s): `screening='linearized'` on H2: the linearized
 line's density response against f(0) + f′(0) of the bubble on the Dyson line with εΔΣ, ε the scale of the
 self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of the screening's response from
 `'H'` falling below a tenth of the Dyson line's at a box of 32, P_lin − P^(2) scaling as λ² and λ⁴ and Σ^(2)
 changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
 the refusals.
 
-`tests/test_hedin_cycles_active_space.py` (fast, 5 s): the frozen-core active space of `from_pyscf(...,
+`tests/test_hedin_cycles_speedups.py` (fast, 16 s): the contractions as matrix products against einsum, the
+cut keeping the leading eigen-directions of the integrals (H2O/6-31G, 77 to 53 factors at 1e-4, to 1e-15), the cut
+on the responses only (He/cc-pVDZ: the start's levels and Σ^(0) bitwise those without the cut and no flag,
+cycle 1 the same through both routes to 1e-16, and the grid-edge gap of 3.6e-7 between SG-Γ/W without its lag
+and SG-I/L moved by 1.8e-9 where the cut moves Σ^(2) by 2.9e-6), the transfers over two threads bitwise the
+serial runs (SG-Γ/W, SG-I/L and a cycle-based kernel at fixed form on H2/6-31G), `transfer_workers` (1 without
+`OMP_NUM_THREADS`, at most the transfers, and 1 where the memory holds one transfer), and the refusals.
+
+`tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
 0 and 1.3e-15), the HF start reproducing the active levels mo_energy[1:] (7.2e-10 Ha) in both spin forms,
 cycle 1 on LiH/STO-3G with ncore = 1 against the house pole sums on the active space (4e-6 Ha), and the
 refusals.
 
-`tests/test_hedin_cycles_spin_adapted.py` (fast, 17 s): the spatial form against the spin-orbital one,
+`tests/test_hedin_cycles_spin_adapted.py` (fast, 8 s): the spatial form against the spin-orbital one,
 every scheme from both starts on H2/STO-3G and the asymmetric dimer (Σ^(n), n = 0, 1, 2, equal to both spin
 blocks to 1.3e-12 at most, asserted below 1e-11, nothing between the spins), `hartree='linearized'` the
 same, the diagnostics the same (the spin-orbital start BSE the smaller of the singlet and triplet), and the
 refusals (an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations that
 do not match a mean field's orbitals, spin adaptation of an open shell).
 
-`tests/test_hedin_cycles_quasiparticles.py` (fast, 30 s): cycle 1's quasiparticles against the house pole
+`tests/test_hedin_cycles_quasiparticles.py` (fast, 12 s): cycle 1's quasiparticles against the house pole
 sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most, every root finite),
 the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
 negative weight near the root: flagged, 21 weak poles spread irregularly within 0.4 Ha: unstable, and a pole
@@ -649,7 +691,7 @@ that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstabl
 Ne/6-31G (the 2p and 2s levels, in both spin forms) and H2/STO-3G, and cycle 2 of the SG schemes on
 H2/STO-3G against exact diagonalization, reported.
 
-`tests/test_hedin_cycles_diagnostics.py` (fast, 7 s): the diagnostics on H2/STO-3G against numbers built
+`tests/test_hedin_cycles_diagnostics.py` (fast, 2 s): the diagnostics on H2/STO-3G against numbers built
 another way: both start BSEs from both starts (and the triplet channel in spatial orbitals) against
 min |eig(1 − K χ(0))| from the integrals and the start's levels alone, `dyson_min` against
 1 / max ‖G^(n) [G^(0)]⁻¹‖ from the lines, `screening_min` against the rebuilt P^(2), the Hartree-feedback

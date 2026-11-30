@@ -1,4 +1,4 @@
-"""The Hedin cycles on one-electron systems from (HF) (milestone 3, slow): TEST_PLAN's Tier 5, one electron.
+"""The Hedin cycles on one-electron systems from (HF) (milestone 3, fast since the speed-ups of milestone 4): TEST_PLAN's Tier 5, one electron.
 
 With a single electron in the occupied spin orbital o of the HF start, the exact ground state is that orbital.
 So o can take no second electron, the exact G has no element between o and any other spin orbital, and its oo
@@ -33,7 +33,7 @@ these systems are taken at full coupling and not scaled. Measured on one thread 
 | SG-Gamma/W cycle 2, M = 16, 24, 36 | 4.72e-4, 1.27e-4, 5.39e-5 | 8.92e-5, 2.12e-4, 1.39e-4 |
 | the identity, relative | 3.6e-3, 3.0e-3, 2.6e-3 | 1.2e-3, 1.1e-3, 7.2e-4 |
 
-Run: python tests/test_hedin_cycles_one_electron.py (about 2 minutes), or under pytest.
+Run: python tests/test_hedin_cycles_one_electron.py (44 s), or under pytest.
 """
 import os
 import sys

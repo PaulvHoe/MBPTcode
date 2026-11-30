@@ -31,6 +31,7 @@ frequency. A kernel at fixed form depends on frequency: it acts on a direction a
 functional at a leaf copy of the line (Kernel.apply), and its BSE is solved by GMRES.
 """
 import itertools
+import os
 
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, gmres
@@ -41,6 +42,7 @@ from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HED
                                          HEDIN_MAX_MEMORY_MB, HEDIN_MEMORY_ARRAYS, HEDIN_THERMAL_FACTOR,
                                          HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
+from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
 
@@ -61,6 +63,37 @@ def _trigamma(z):
     return out + series
 
 
+def sandwich(L, R):
+    """X[p, r, s, q] = sum_Q L[Q, p, r] R[Q, s, q] for L, R (Q, N, N): sum_Q L^Q (.) R^Q as a four-index map
+    (apply_sandwich), one matrix product over Q."""
+    Q, N = L.shape[0], L.shape[-1]
+    return (L.reshape(Q, N * N).T @ R.reshape(Q, N * N)).reshape(N, N, N, N)
+
+
+def apply_sandwich(X, T):
+    """sum_Q L^Q T R^Q = sum_rs X[p, r, s, q] T[..., r, s] for X = sandwich(L, R) and T (..., N, N), one matrix
+    product over the pair (r, s): N^4 per T in place of N^3 per T and Q."""
+    N = X.shape[0]
+    lead = T.shape[:-2]
+    return (T.reshape(-1, N * N) @ X.transpose(1, 2, 0, 3).reshape(N * N, N * N)).reshape(lead + (N, N))
+
+
+def leading_factors(B, cut):
+    """The Coulomb factors B (N_aux, N, N) cut at `cut` (None keeps them as they are): rotated to the eigenvectors
+    of their Gram matrix tr(B^P B^Q), whose eigenvalues are the nonzero eigenvalues of the (pq),(rs) matrix of the
+    integrals they make, and kept where the eigenvalue is above cut times the largest. The kept factors make the
+    best approximation of that rank to the integrals. Factors that all pass are returned unchanged."""
+    if cut is None:
+        return B
+    naux = B.shape[0]
+    flat = B.reshape(naux, -1)
+    w, U = np.linalg.eigh(flat @ flat.conj().T)
+    keep = w > cut * w.max()
+    if keep.all():
+        return B
+    return (U[:, keep][:, ::-1].T @ flat).reshape((-1,) + B.shape[1:])
+
+
 class HedinBSEWarning(UserWarning):
     """The BSE of a kernel at fixed form stopped above its tolerance."""
 
@@ -78,11 +111,23 @@ _ids = itertools.count()
 
 class Context:
     """What every object of one run shares: the grids, mu, the factors in the start's orbitals, and spin, the
-    factor of a closed fermion loop (1 in spin orbitals, 2 for a closed shell in spatial orbitals)."""
+    factor of a closed fermion loop (1 in spin orbitals, 2 for a closed shell in spatial orbitals). B holds the
+    factors of every response (the kernels, the polarizabilities and the screening, the vertex's sources and every
+    tangent), B_hf those of the values of the Hartree and exchange self-energies, the same factors unless
+    Numerics.hedin.factor_cut cuts B (leading_factors)."""
 
-    def __init__(self, grids, mu, B, spin=1):
+    def __init__(self, grids, mu, B, spin=1, B_hf=None):
         self.grids, self.mu, self.B, self.spin = grids, mu, B, spin
+        self.B_hf = B if B_hf is None else B_hf
         self.N, self.naux = B.shape[1], B.shape[0]
+        self._exchange_map = None
+
+    @property
+    def exchange_map(self):
+        """sum_P B^P (.) B^P as a four-index map (sandwich), made once: the exchange kernel of a response."""
+        if self._exchange_map is None:
+            self._exchange_map = sandwich(self.B, self.B)
+        return self._exchange_map
 
 
 # ---------------------------------------------------------------------------------- one-particle
@@ -96,6 +141,7 @@ class Line:
         self.w, self.V = np.linalg.eigh(hh)
         self.G = None
         self._pair_maps = {}
+        self._dyn_pairs = {}
         if dyn is not None:
             g = ctx.grids
             iv = 1j * g.nu(g.fermion_n) + ctx.mu
@@ -110,7 +156,7 @@ class Line:
     def model(self, n):
         iv = 1j * self.ctx.grids.nu(np.asarray(n))
         d = 1.0 / (iv[:, None] - self.x[None, :])
-        return np.einsum('ai,ni,bi->nab', self.V, d, self.V.conj())
+        return (self.V[None] * d[:, None, :]) @ self.V.conj().T
 
     def at(self, n):
         n = np.asarray(n)
@@ -146,18 +192,31 @@ class Line:
         return F
 
     def pair_sum(self, X, m):
-        """(1/beta) sum over all nu of G(nu + Omega_m) X G(nu) for static X (..., N, N)."""
+        """(1/beta) sum over all nu of G(nu + Omega_m) X G(nu) for static X (..., N, N): the model line's sum
+        exactly in its eigenbasis, and the rest through the map of _dynamic_pairs."""
         F = self.model_pair_weights(m)
-        Xt = np.einsum('ia,...ij,jb->...ab', self.V.conj(), X, self.V)
-        out = np.einsum('ai,...ij,bj->...ab', self.V, Xt * F, self.V.conj())
+        V = self.V
+        out = V @ ((V.conj().T @ X @ V) * F) @ V.conj().T
         if self.G is not None:
-            g = self.ctx.grids
-            n = np.arange(-g.n_fermion - abs(m), g.n_fermion + abs(m))
-            Gp, Gn = self.at(n + m), self.at(n)
-            Mp, Mn = self.model(n + m), self.model(n)
-            out = out + (np.einsum('nac,...cd,ndb->...ab', Gp, X, Gn)
-                         - np.einsum('nac,...cd,ndb->...ab', Mp, X, Mn)) / g.beta
+            N = self.ctx.N
+            lead = np.shape(X)[:-2]
+            out = out + (np.reshape(X, (-1, N * N)) @ self._dynamic_pairs(m)).reshape(lead + (N, N))
         return out
+
+    def _dynamic_pairs(self, m):
+        """K[(c, d), (a, b)] = (1/beta) sum_nu [G(nu + Omega_m)_ac G(nu)_db minus the same of the model line], over
+        the frequencies where either differs from its model: the part of the pair sum the model's exact sum leaves,
+        as one matrix product, kept per transfer."""
+        m = int(m)
+        K = self._dyn_pairs.get(m)
+        if K is None:
+            g, N = self.ctx.grids, self.ctx.N
+            n = np.arange(-g.n_fermion - abs(m), g.n_fermion + abs(m))
+            lhs = np.concatenate([self.at(n + m), -self.model(n + m)]).reshape(-1, N * N).T      # [(a, c), nu]
+            rhs = np.concatenate([self.at(n), self.model(n)]).reshape(-1, N * N)                 # [nu, (d, b)]
+            K = (lhs @ rhs / g.beta).reshape(N, N, N, N).transpose(1, 2, 0, 3).reshape(N * N, N * N)
+            self._dyn_pairs[m] = K
+        return K
 
     def pair_map(self, m):
         """The pair sum as a matrix: S_ab = sum_cd chi[a, b, c, d] X_cd (kept per transfer)."""
@@ -173,7 +232,7 @@ class Line:
         """(1/beta) sum over the vertex box of G(nu + Omega_m) Y(nu) G(nu), Y (..., 2 n_vertex, N, N)."""
         g = self.ctx.grids
         n = g.vertex_n
-        return np.einsum('nac,...ncd,ndb->...ab', self.at(n + m), Y, self.at(n)) / g.beta
+        return ((self.at(n + m) @ Y) @ self.at(n)).sum(axis=-3) / g.beta
 
 
 class LinearizedLine:
@@ -357,13 +416,16 @@ class Kernel:
         a_h, a_x = self.coefficients
         if triplet:
             a_h = 0.0
-        B = self.line.ctx.B
-        out = np.zeros_like(rho, dtype=complex)
+        ctx = self.line.ctx
+        B, N = ctx.B, ctx.N
+        rho = np.asarray(rho)
+        out = np.zeros(rho.shape, dtype=complex)
         if a_h:
-            s = self.line.ctx.spin                       # the Hartree term closes a loop over both spins
-            out = out + a_h * s * np.einsum('Ppq,...P->...pq', B, np.einsum('Psr,...rs->...P', B, rho))
+            s = ctx.spin                                 # the Hartree term closes a loop over both spins
+            coeff = rho.reshape(-1, N * N) @ B.transpose(0, 2, 1).reshape(-1, N * N).T      # sum_rs B^P_sr rho_rs
+            out = out + a_h * s * (coeff @ B.reshape(-1, N * N)).reshape(rho.shape)
         if a_x:
-            out = out - a_x * np.einsum('Ppr,...rs,Psq->...pq', B, rho, B)
+            out = out - a_x * apply_sandwich(ctx.exchange_map, rho)
         return out
 
     def static_matrix(self, triplet=False):
@@ -391,11 +453,23 @@ class MatsubaraBackend:
     and every other setting at its default, the shorthand of the tests.
 
     numerical_flags holds the named flags raised while the backend was built (the start line's), which
-    run_cycles adds to every history it runs on this backend."""
+    run_cycles adds to every history it runs on this backend.
 
-    def __init__(self, system, start, numerics=None, w_order='4,1'):
+    Numerics.hedin.factor_cut cuts the Coulomb factors of every response (leading_factors), while the start line
+    and the values of the Hartree and exchange self-energies keep all of them (Context.B_hf), so that the cut
+    leaves the mean field exact.
+
+    n_workers: threads over the transfers of the vertex box, which the tangent engine computes independently
+    (transfer_workers): None takes OMP_NUM_THREADS, and 1 where it is unset, so a run that sets neither is serial.
+    Every number is the same at any count."""
+
+    def __init__(self, system, start, numerics=None, w_order='4,1', n_workers=None):
         if w_order not in W_ORDERS:
             raise ValueError(f"w_order must be one of {W_ORDERS}, got {w_order!r}")
+        if n_workers is not None and (isinstance(n_workers, bool) or not isinstance(n_workers, (int, np.integer))
+                                      or n_workers < 1):
+            raise ValueError(f'n_workers must be None or a positive integer, got {n_workers!r}')
+        self.n_workers, self._transfer_workers = n_workers, None
         if isinstance(numerics, Grids):
             numerics = Numerics(hedin=numerics.section())
         self.numerics = Numerics() if numerics is None else numerics
@@ -409,23 +483,48 @@ class MatsubaraBackend:
         self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap)
         C = self.start.C
         B = np.einsum('ip,Pij,jq->Ppq', C, system.B, C)
-        self.ctx = Context(grids, self.start.mu, B, system.spin)
+        self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut), system.spin, B)
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
 
-    def check_memory(self, cycles):
-        """Refuse, before any work, a run of `cycles` cycles whose tangent engine would not fit this job's memory:
-        from cycle 2 on it holds per transfer up to HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2
-        complex numbers, and the start line a pair map of N^4 for every boson frequency. The allowance is this
-        job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
+    def _memory_mb(self):
+        """(per transfer, fixed, allowed), in MB: from cycle 2 on the tangent engine holds per transfer up to
+        HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2 complex numbers, and the lines' pair maps hold
+        N^4 for every boson frequency, three of them (the start line's, and the map and the part beyond its model of
+        a line with a frequency-dependent self-energy). The allowance is this job's share of a SLURM allocation,
+        else HEDIN_MAX_MEMORY_MB."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
+        g, N, naux = self.grids, self.ctx.N, self.ctx.naux
+        bosons = 2 * g.m_boson + 1
+        per_transfer = HEDIN_MEMORY_ARRAYS * bosons * naux ** 2 * N ** 2 * 16 / 1e6
+        fixed = 3 * bosons * N ** 4 * 16 / 1e6
+        return per_transfer, fixed, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+
+    @property
+    def transfer_workers(self):
+        """Threads over the transfers of the vertex box (Tangents._each_transfer): n_workers, else
+        OMP_NUM_THREADS, else 1, never more than this thread's CPUs or the transfers (threads.resolve_workers), nor
+        than the memory holds at one transfer per thread (_memory_mb)."""
+        if self._transfer_workers is None:
+            requested = self.n_workers
+            if requested is None:
+                env = os.environ.get('OMP_NUM_THREADS', '').strip()
+                requested = int(env) if env.isdigit() and int(env) > 0 else 1
+            workers = resolve_workers(requested, len(self.grids.vertex_m))
+            per_transfer, fixed, allowed = self._memory_mb()
+            fit = int((allowed - fixed) // per_transfer) if per_transfer > 0 else workers
+            self._transfer_workers = max(1, min(workers, fit))
+        return self._transfer_workers
+
+    def check_memory(self, cycles):
+        """Refuse, before any work, a run of `cycles` cycles whose tangent engine would not fit this job's memory
+        at one transfer at a time (_memory_mb). More threads (transfer_workers) are taken only as far as the memory
+        holds them."""
         if cycles < 2:
             return
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
-        tangents = HEDIN_MEMORY_ARRAYS * bosons * naux ** 2 * N ** 2 * 16 / 1e6
-        pair_maps = bosons * N ** 4 * 16 / 1e6
-        allowed = float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+        tangents, pair_maps, allowed = self._memory_mb()
         if tangents + pair_maps > allowed:
             raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {(tangents + pair_maps) / 1e3:.3g} '
                              f'GB ({HEDIN_MEMORY_ARRAYS} tangent arrays of {bosons} boson frequencies x {naux}^2 '
@@ -439,15 +538,17 @@ class MatsubaraBackend:
         return SelfEnergy(self.ctx, np.zeros((N, N)), None, ('zero',))
 
     def sigma_h(self, G):
+        """The Hartree self-energy of G's density, on the factors of the values (ctx.B_hf, all of them)."""
         rho = G.density()
-        B = self.ctx.B
-        static = self.ctx.spin * np.einsum('Ppq,Psr,rs->pq', B, B, rho)
+        B = self.ctx.B_hf
+        static = self.ctx.spin * np.einsum('Ppq,P->pq', B, np.einsum('Psr,rs->P', B, rho))
         return SelfEnergy(self.ctx, static, None, ('sigma_h', G))
 
     def sigma_x(self, G):
+        """The exchange self-energy of G's density, on the factors of the values (ctx.B_hf, all of them)."""
         rho = G.density()
-        B = self.ctx.B
-        static = -np.einsum('Ppr,rs,Psq->pq', B, rho, B)
+        B = self.ctx.B_hf
+        static = -(B @ rho @ B).sum(axis=0)
         return SelfEnergy(self.ctx, static, None, ('sigma_x', G))
 
     def dyson(self, d_sigma):
@@ -562,7 +663,8 @@ class MatsubaraBackend:
     def polarizability(self, G, vertex):
         ctx = self.ctx
         legs = Legs(G, vertex)
-        data = ctx.spin * np.stack([np.einsum('Pba,Qab->PQ', ctx.B, legs.pair_density(m)) for m in ctx.grids.boson_m])
+        Bt = ctx.B.transpose(0, 2, 1).reshape(ctx.naux, -1)                       # B^P_ba over the pair (a, b)
+        data = ctx.spin * np.stack([Bt @ legs.pair_density(m).reshape(ctx.naux, -1).T for m in ctx.grids.boson_m])
         return Boson(ctx, 'P', data, ('polarizability', G, vertex))
 
     def linearized_pair_density(self, vertex, d_sigma, legs, m):
@@ -610,8 +712,8 @@ class MatsubaraBackend:
         factors as polarizability gives P^(n). It equals P^(n) through first order in dSigma, and it conserves
         charge where dSigma is Phi-derivable in G^(0) (cycle 2 from 'H'). run_cycles' screening='linearized'."""
         ctx = self.ctx
-        data = ctx.spin * np.stack([np.einsum('Pba,Qab->PQ', ctx.B,
-                                              self.linearized_pair_density(vertex, d_sigma, legs, m))
+        Bt = ctx.B.transpose(0, 2, 1).reshape(ctx.naux, -1)                       # B^P_ba over the pair (a, b)
+        data = ctx.spin * np.stack([Bt @ self.linearized_pair_density(vertex, d_sigma, legs, m).reshape(ctx.naux, -1).T
                                     for m in ctx.grids.boson_m])
         return Boson(ctx, 'P', data, ('linearized_polarizability', vertex, d_sigma, legs))
 
@@ -633,7 +735,7 @@ class MatsubaraBackend:
         z = 1j * g.nu(np.asarray(n))[:, None] - G.x[None, :]
         c = g.beta * z / (2j * np.pi)
         t = (psi(M + 1 + c) - psi(M + 1) + psi(M_lo + 1) - psi(M_lo + 1 - c)) / (2j * np.pi * z)
-        return np.einsum('ra,na,sa->nrs', G.V, t, G.V.conj())
+        return (G.V[None] * t[:, None, :]) @ G.V.conj().T
 
     def tail_pair_weights(self, G, n, m, M):
         """D[n, a, b] = (1/beta) sum over |w| > M of 1 / ((i nu_n + i Omega_m + i w - x_a)(i nu_n + i w - x_b) i w)
@@ -683,22 +785,22 @@ class MatsubaraBackend:
             return vertex.static_at(m) if vertex.bare else vertex.correction_at(m)
 
         for m in g.boson_m:
-            CG = np.einsum('Qpr,nrs->nQps', coupling(m), G.at(n + m))
-            out -= np.einsum('nQps,Qsq->npq', CG, static(m))
+            C, Gm = coupling(m), G.at(n + m)
+            out -= apply_sandwich(sandwich(C, static(m)), Gm)            # sum_Q C^Q G(nu + Omega) X^Q
             d = vertex.dyn_at(m)
             if d is not None:
-                out[box] -= np.einsum('nQps,Qnsq->npq', CG[box], d)
+                out[box] -= ((C[:, None] @ Gm[box][None]) @ d).sum(axis=0)
         out = out / g.beta
         if vertex.bare or vertex.static is not None:
             M = g.m_boson
             T = self.tail_weights(G, n, M)
             for s in (M, -M):
-                out -= 0.5j * g.omega(s) * np.einsum('Qpr,nrs,Qsq->npq', coupling(s), T, static(s))
+                out -= 0.5j * g.omega(s) * apply_sandwich(sandwich(coupling(s), static(s)), T)
         if vertex.dyn is not None:
             M = g.m_vertex
             T = self.tail_weights(G, g.vertex_n, M)
             for s in (M, -M):
-                out[box] -= 0.5j * g.omega(s) * np.einsum('Qpr,nrs,Qnsq->npq', coupling(s), T, vertex.dyn_at(s))
+                out[box] -= 0.5j * g.omega(s) * ((coupling(s)[:, None] @ T[None]) @ vertex.dyn_at(s)).sum(axis=0)
         return out
 
     def screened_coupling(self, W, m):
@@ -844,9 +946,11 @@ class MatsubaraBackend:
         inv = np.linalg.inv(np.eye(ctx.naux)[None] + D)                         # (w, R, Q)
         static = None
         if lam.static is not None:
-            static = np.einsum('wRpq,wRQ->wQpq', lam.static, inv)
+            shape = lam.static.shape
+            static = (np.swapaxes(inv, 1, 2) @ lam.static.reshape(shape[0], shape[1], -1)).reshape(shape)
         dyn = None
         if lam.dyn is not None:
             iw = g.boson_index(g.vertex_m)
-            dyn = np.einsum('kRnpq,kRQ->kQnpq', lam.dyn, inv[iw])
+            shape = lam.dyn.shape
+            dyn = (np.swapaxes(inv[iw], 1, 2) @ lam.dyn.reshape(shape[0], shape[1], -1)).reshape(shape)
         return ThreePoint(ctx, True, static, dyn, ('sg_vertex', lam, lam_h))

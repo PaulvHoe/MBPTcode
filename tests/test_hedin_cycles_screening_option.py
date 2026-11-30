@@ -21,7 +21,7 @@ linearized line G^(0) + G^(0) dSigma G^(0), which conserves charge where dSigma 
 5. Refusals: an unknown screening, 'linearized' for SG-I/L and the cycle-based schemes and with lag=False, and a
    backend without linearized_polarizability (the 0-D one).
 
-Run: python tests/test_hedin_cycles_screening_option.py (60 s), or under pytest.
+Run: python tests/test_hedin_cycles_screening_option.py (23 s), or under pytest.
 """
 import os
 import sys

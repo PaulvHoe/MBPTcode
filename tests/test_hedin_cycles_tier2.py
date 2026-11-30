@@ -1,4 +1,4 @@
-"""TEST_PLAN's Tier 2 on small molecules: the order of exactness by coupling scaling (milestone 3, slow).
+"""TEST_PLAN's Tier 2 on small molecules: the order of exactness by coupling scaling (milestone 3, fast since the speed-ups of milestone 4).
 
 The two-electron integrals are scaled, v -> lambda v (System.scaled), and the start is rerun at each lambda =
 0.1, 0.05 and 0.025. ||X|| is the Frobenius norm of X over the four lowest Matsubara frequencies and all
@@ -37,7 +37,7 @@ tests/test_hedin_cycles_two_electrons.py), and He's box of 4 transfers reaches 1
 excitation at 1.96 Ha. On the cluster (largest element) boxes of 4, 8 and 12 (m_boson eight times the box) took
 the extrapolated slope from 3.72 to 3.91 and 3.96.
 
-Run: python tests/test_hedin_cycles_tier2.py (about a minute), or under pytest.
+Run: python tests/test_hedin_cycles_tier2.py (19 s), or under pytest.
 """
 import itertools
 import os
