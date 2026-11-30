@@ -94,7 +94,10 @@ The relaxed path (path='relaxed', `LinearResponse.soft_mode.relaxed_path`):
     of the code before the continuation (FROZEN_LEVELS_EV, to 1e-6 eV); that continuation fails at
     its first step, and the records are those of a run without it (`_continued_samples` returning
     None) in every field, energy_calls, curvature and held modes included: a failed continuation
-    is not probed and leaves the frozen path and its record as they were. The hold of the other soft
+    is not probed and leaves the frozen path and its record as they were. The two runs are two
+    computations of one record, equal as `tests.pins.assert_same_tree` reads it: bitwise on one
+    thread, to the 'continued' class bar where a multithreaded pyscf sums its integrals in another
+    order each run (ADA, two threads). The hold of the other soft
     mode carries no force along the fixed-plane samples kept (its multiplier below 1e-6: 1.2e-8 and
     3.1e-8 measured), and along the continued path Q = e^T kappa rises to a maximum before the
     antipode and falls back (0.8180 and 0.7493 L, against 0.8173 and 0.5466 L at it): a turning
@@ -139,8 +142,10 @@ The generator-coordinate model (model='gcm', `LinearResponse.soft_mode.gcm_level
     refused with NotImplementedError before any work in both drivers (a UHF reference is refused
     for its path), and model='gcm' in `collective_levels` with ValueError, whose refusal of an
     unknown model names only the models it solves ('1d', '3d').
-27. Flags: N2 raises 'soft_mode_gcm_degenerate_pairs', and an overlap cut of 0.5, which keeps one
-    state per block, 'soft_mode_gcm_few_states', both SoftModeGCMShort.
+27. Flags: N2 raises 'soft_mode_gcm_degenerate_pairs', and an overlap cut of 0.75, which keeps one
+    state per block, 'soft_mode_gcm_few_states', both SoftModeGCMShort. (Not 0.5: H2's second even
+    overlap eigenvalue is half its largest, to the last bit, so that a cut of 0.5 keeps it or not by
+    rounding; one state per block holds for every cut above 0.5 up to 0.9 at least.)
 
 The reference numbers come from pyscf FCI run here, from EOM-CCSD recorded on a workstation and
 from the spin-flip EOM-CCSD of twisted ethylene that the heavy file computed on the ADA cluster
@@ -172,7 +177,7 @@ from src.SingleReference.LinearResponse import soft_mode as SM
 from src.SingleReference.LinearResponse.casida import CasidaInstability, CasidaSolver
 from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
 from src.Solvers.active_space_solver import PyscfFCISolver
-from tests.pins import CROSS_PATH_RTOL
+from tests.pins import CROSS_PATH_RTOL, assert_same_tree
 from tests.soft_mode_references import EOM_CCSD, GEOMETRIES, SPIN_FLIP_EV, geometry, rhf
 
 #: Bar of the split's exact identities: mu / M = Omega_s^2 relative to the largest |Omega_n^2|,
@@ -909,17 +914,18 @@ def check_relaxed_turning():
                 'butadiene/STO-3G without the continuation: both relaxed paths frozen and open, at '
                 'the levels of the code before it',
                 f'frozen at Q/L {where}, overlap {overlap}; {miss:.1e} eV')
-    same = len(off['soft']) == len(bare['soft']) and all(
-        a.keys() == b.keys() and all(np.array_equal(a[k], b[k]) if isinstance(a[k], np.ndarray)
-                                     else a[k] == b[k] for k in a)
-        for a, b in zip(off['soft'], bare['soft']))
+    try:
+        assert_same_tree(off['soft'], bare['soft'], quantity='continued', label='soft')
+        same, differ = True, ''
+    except AssertionError as exc:
+        same, differ = False, f'; they differ: {exc}'
     ok &= check(same and names == [f['flag'] for f in bare['numerical_flags']],
                 'butadiene/STO-3G: a continuation that fails at its first step leaves the frozen '
                 'records as they were without it, every field',
                 f"energy calls {[s['energy_calls'] for s in off['soft']]} and "
                 f"{[s['energy_calls'] for s in bare['soft']]}, curvature "
                 f"{[round(s['curvature'], 6) for s in off['soft']]}, held "
-                f"{[s['held_modes'] for s in off['soft']]}")
+                f"{[s['held_modes'] for s in off['soft']]}{differ}")
     rec, paths, caught = relaxed_all(mf, {})
     split = SM.soft_split(*SM.triplet_tdhf_matrices(mf))
     energy = SM._TripletEnergy(mf, mf.mol.nelectron // 2)
@@ -1195,7 +1201,7 @@ def check_gcm_qp_refusals_flags():
                     f'refused: {label}', type(raised).__name__)
     saved = SM.SOFT_MODE_GCM_OVERLAP_CUT
     for label, mf, cut, want in (('N2', gcm_run('N2')[0], saved, 'soft_mode_gcm_degenerate_pairs'),
-                                 ('H2 1.0 A, an overlap cut of 0.5', h2(1.0), 0.5,
+                                 ('H2 1.0 A, an overlap cut of 0.75', h2(1.0), 0.75,
                                   'soft_mode_gcm_few_states')):
         SM.SOFT_MODE_GCM_OVERLAP_CUT = cut
         try:

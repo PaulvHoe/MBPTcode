@@ -14,7 +14,9 @@ src/SingleReference/GW/screened_tadpole.py): what is held.
 3. The density: dD_lin is the house's unrelaxed GW density (GWDensityMatrixSolver, RPA, dense
    integrals) on H2O/6-31G to CROSS_PATH_RTOL (7.1e-14 relative, the ov block, whose house form
    adds <i|Sigma_x - v_x|a>, zero on HF to rounding), its trace 0 to WEIGHT_SUM_BAR, and the same
-   for blocks of 1, 7 and every state (6.1e-16 relative).
+   for blocks of 1, 7 and every state (6.1e-16 relative). It is symmetric as two computations of
+   one number are equal (`tests.pins.assert_same`): its oo and vv blocks are products A^T A,
+   bitwise symmetric on one BLAS and only to rounding on another (ADA's, two threads).
 4. The G0W0@HF root is `calc_qp_energy`'s (df=False, eta=0) to HOUSE_SCAN_BAR, as the FCI split's
    RPA rung (2.4e-8 eV measured, H2O/6-31G HOMO and HOMO-1), and the corrected IP is
    IP[G0W0] - T_c to SPLIT_SUM_BAR.
@@ -53,7 +55,7 @@ from src.SingleReference.GW.qp_energy import calc_qp_energy
 from src.SingleReference.GW.screened_tadpole import screened_tadpole
 from src.SingleReference.LinearResponse.linear_response import static_screened_coulomb_chemist
 from src.environments.environment import PointCharges
-from tests.pins import CROSS_PATH_RTOL, bitwise_arrays
+from tests.pins import CROSS_PATH_RTOL, assert_same, bitwise_arrays
 from tests.reference_scf import rhf_conv_1e12
 
 #: eV. The ADA panel's numbers against this module on the panel's SCF: two codes, two machines,
@@ -168,7 +170,8 @@ def test_the_density_is_the_house_gw_density_in_any_blocks():
         m, mf, mf.mol, 'RPA')
     for got, want in ((dD[:m, :m], oo), (dD[:m, m:], ov), (dD[m:, m:], vv)):
         assert relative(got, want) < CROSS_PATH_RTOL
-    assert np.array_equal(dD, dD.T) and abs(np.trace(dD)) < WEIGHT_SUM_BAR
+    assert_same(dD, dD.T, unit='1', quantity='vector', label='dD_lin against its transpose')
+    assert abs(np.trace(dD)) < WEIGHT_SUM_BAR
     for block in (1, 7, len(omega)):
         assert relative(ST.linearized_gw_density(e, B, m, omega, rho, block), dD) \
             < CROSS_PATH_RTOL

@@ -148,11 +148,18 @@ def he2(R, basis='cc-pvdz', symmetry=True):
 
 
 def he2_localized(R, sign):
-    """He2+'s UHF from a guess with the beta electron on one atom, (sigma_g +- sigma_u) / sqrt2."""
-    sym = he2(R, symmetry=False)
+    """He2+'s UHF from a guess with the beta electron on one atom, (sigma_g +- sigma_u) / sqrt2,
+    converged without symmetry. sigma_g and sigma_u are the symmetry-adapted UHF's (`he2`), and the
+    UHF is converged in its frame. Converged without symmetry, the symmetric UHF is a saddle from
+    1.75 A on, which rounding can tip toward a localized solution (it did on ADA at 2.5 A); the two
+    lowest beta orbitals of that solution then make two guesses that both fall back to the
+    symmetric one."""
+    sym = he2(R)
+    mol = gto.M(atom=[(sym.mol.atom_symbol(k), sym.mol.atom_coord(k)) for k in range(sym.mol.natm)],
+                unit='Bohr', basis=sym.mol.basis, charge=1, spin=1, verbose=0)
     Ca, Cb = sym.mo_coeff
     cb = (Cb[:, 0] + sign * Cb[:, 1]) / np.sqrt(2.0)
-    mf = scf.UHF(sym.mol)
+    mf = scf.UHF(mol)
     mf.conv_tol = 1e-12
     mf.max_cycle = 200
     mf.kernel(dm0=(Ca[:, :2] @ Ca[:, :2].T, np.outer(cb, cb)))
@@ -521,11 +528,13 @@ def check_he2():
     ok &= check(all('soft_mode_edge_weight' in r['flags'] for r in stiff),
                 "the stiff mode's 1D levels (1.08 to 1.5 A) flagged 'soft_mode_edge_weight'",
                 ', '.join(f"{r['d1']:+.2f}" for r in stiff))
-    worst = max(abs(r['noci']) for r in past)
-    closer = all(abs(r['noci']) < abs(r['gcm']) for r in past)
-    ok &= check(all(r['noci'] is not None for r in past) and worst < NOCI_TOL and closer,
+    missing = [r['R'] for r in past if r['noci'] is None]
+    worst = max(abs(r['noci']) for r in past) if not missing else float('nan')
+    closer = not missing and all(abs(r['noci']) < abs(r['gcm']) for r in past)
+    ok &= check(not missing and worst < NOCI_TOL and closer,
                 'NOCI of the localized solutions within NOCI_TOL of FCI and closer than the GCM '
-                '(1.75 A on)', f'{worst:.3f} eV')
+                '(1.75 A on)', f'{worst:.3f} eV' if not missing
+                else f'no two localized solutions at {missing} A')
     collapsed = [r for r in rows if r['R'] == 1.5][0]
     ok &= check(collapsed['noci'] is None and 'soft_mode_noci_rank' in collapsed['noci_flags']
                 and collapsed['warned'],

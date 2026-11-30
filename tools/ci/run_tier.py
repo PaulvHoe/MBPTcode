@@ -11,7 +11,11 @@ Files written as scripts print their own verdict and exit non-zero
 (tests/README.md); pytest collects nothing from them, so they run as
 `python tests/<file>`; a script that prints `FAILURES DETECTED` fails even if
 it exits 0 (test_constants_registry does). Every file runs in its own process.
-The run goes on past a failure and exits non-zero at the end if any file
+A pytest file that skips itself at import, an optional dependency missing
+(`pytest.importorskip` at module level; cppe where it is not installed), ends
+with pytest's exit status 5 and a summary that names the skip: it is reported
+as skipped, not failed. A file that collects no test without a skip still
+fails. The run goes on past a failure and exits non-zero at the end if any file
 failed or timed out.
 
 Several tiers run one after the other. --generated keeps only the files that
@@ -21,12 +25,24 @@ runtime with GenerateRuntime (src.CodeGeneration.generate_adc).
 """
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+
+# pytest's exit status when it collects no test, and its last line where that is because the
+# file skipped itself at import ('1 skipped in 1.41s'; a file without tests ends 'no tests ran').
+NO_TESTS_COLLECTED = 5
+SKIPPED_SUMMARY = re.compile(r'\d+ skipped\b')
+
+
+def skipped_itself(rc, output):
+    """Whether a pytest run collected nothing because its file skipped itself at import."""
+    last = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), '')
+    return rc == NO_TESTS_COLLECTED and SKIPPED_SUMMARY.match(last) is not None
 
 
 # A test file that names one of these reads the generated ADC runtime or runs
@@ -75,7 +91,7 @@ def main():
                 'VECLIB_MAXIMUM_THREADS', 'NUMEXPR_NUM_THREADS'):
         env.setdefault(var, '2')
 
-    failed = []
+    failed, skipped = [], []
     for mode, test in entries:
         path = os.path.join('tests', test)
         cmd = ([sys.executable, '-m', 'pytest', path, '-q', '-p', 'no:cacheprovider']
@@ -83,27 +99,32 @@ def main():
         t0 = time.time()
         print(f'::group::{test} ({mode})', flush=True)
         try:
-            if mode == 'pytest':
-                rc = subprocess.run(cmd, cwd=REPO, env=env,
-                                    timeout=args.timeout).returncode
-                marked = False
+            run = subprocess.run(cmd, cwd=REPO, env=env, timeout=args.timeout,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, errors='replace')
+            print(run.stdout, end='', flush=True)
+            rc = run.returncode
+            marked = mode == 'script' and 'FAILURES DETECTED' in run.stdout
+            if mode == 'pytest' and skipped_itself(rc, run.stdout):
+                status = 'skipped (the file skips itself at import)'
             else:
-                run = subprocess.run(cmd, cwd=REPO, env=env, timeout=args.timeout,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     text=True, errors='replace')
-                print(run.stdout, end='', flush=True)
-                rc, marked = run.returncode, 'FAILURES DETECTED' in run.stdout
-            status = ('ok' if rc == 0 and not marked else
-                      f'FAILED (exit {rc})' if rc else 'FAILED (prints FAILURES DETECTED)')
-        except subprocess.TimeoutExpired:
+                status = ('ok' if rc == 0 and not marked else
+                          f'FAILED (exit {rc})' if rc else 'FAILED (prints FAILURES DETECTED)')
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or b''
+            print(partial.decode(errors='replace') if isinstance(partial, bytes) else partial,
+                  end='', flush=True)
             status = f'TIMEOUT after {args.timeout} s'
         print('::endgroup::', flush=True)
         print(f'{test}: {status} in {time.time() - t0:.0f} s', flush=True)
-        if status != 'ok':
+        if status.startswith('skipped'):
+            skipped.append(test)
+        elif status != 'ok':
             failed.append(f'{test}: {status}')
 
-    print(f'\n{len(entries) - len(failed)} of {len(entries)} files passed '
-          f"(tier {' '.join(args.tier)}, shard {args.shard})")
+    print(f'\n{len(entries) - len(failed) - len(skipped)} of {len(entries)} files passed'
+          + (f', {len(skipped)} skipped ({", ".join(skipped)})' if skipped else '')
+          + f" (tier {' '.join(args.tier)}, shard {args.shard})")
     for line in failed:
         print('  ' + line)
     return 1 if failed else 0

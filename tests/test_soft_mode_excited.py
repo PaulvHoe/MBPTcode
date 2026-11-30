@@ -90,7 +90,10 @@ references, reference='excited', and the singlet block, `soft_mode_singlets`: wh
     gave -6.24 eV, and 3.35 to 11.76 eV over the cuts), with no 'soft_mode_reference_overlap'; on
     linear H4 at 1.5 A on 1sigma_g^2 2sigma_g^2 (singlet), whose even ground state holds the
     determinant (0.95) with an odd state below it, the first transition is the nearest odd state
-    above (+5.55 eV, where the bottom's ascending order gave -0.04 eV), the one below after it.
+    above (+5.55 eV, where the bottom's ascending order gave -0.04 eV), the one below after it,
+    and the driver's record is a second `gcm_levels` call's root as two computations of one number
+    are (`tests.pins.matches`, the 'root' class bar where a multithreaded pyscf rounds each call's
+    integrals in its own order).
     On rectangular H4 at 1.5 x 0.72 A on b1u^2 b3g^2 (singlet), whose two even states above the
     ground state share the determinant (0.4361 / 0.4356, and the kept level jumps from -4.98 to
     -0.41 eV by 0.73 A), 'soft_mode_reference_tie' is raised (SoftModeExcitedShort).
@@ -116,7 +119,7 @@ from src.SingleReference.LinearResponse import soft_mode as SM
 from src.SingleReference.LinearResponse.casida import CasidaInstability, CasidaSolver
 from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
 from src.Solvers.active_space_solver import PyscfFCISolver
-from tests.pins import CROSS_PATH_RTOL
+from tests.pins import CROSS_PATH_RTOL, RECORDING_BLAS, matches
 from tests.soft_mode_references import GEOMETRIES, rhf
 
 #: A - B of the singlet and the triplet block of H2/6-31G sigma_u^2: 0 measured.
@@ -786,13 +789,17 @@ def check_overlap_rule():
     gcm = SM.gcm_levels(ref, d, 'singlet', 'overlap')
     exc = gcm['excitations']
     bottom = SM.gcm_levels(ref, d, 'singlet', 'bottom')['excitations'][0] * ev
+    # The driver's record and a second gcm_levels on the same reference and direction: two
+    # computations of one root, each with its own integrals (tests.pins.matches, 'root' class).
+    same = matches(soft['excitation'], exc[0], RECORDING_BLAS, 'Ha', quantity='root')
     ok &= check(mf.converged and soft['level'] == 'overlap' and soft['reference'] == 0
                 and exc[0] > 0 and exc[0] == np.min(exc[exc > 0]) and np.any(exc < 0)
-                and abs(soft['excitation'] - exc[0]) < SAME_ROUTE_TOL and bottom < 0,
+                and same and bottom < 0,
                 'linear H4/6-31G 1sigma_g^2 2sigma_g^2 singlet, M > 0: the even ground state '
                 'kept, its first transition the nearest odd state above it, the one below after',
                 f"overlap {soft['reference_overlaps'][0]:.3f}; {exc[0] * ev:+.3f} eV, below "
-                f'{exc[exc < 0].max() * ev:+.3f}; bottom {bottom:+.3f} eV')
+                f'{exc[exc < 0].max() * ev:+.3f}; bottom {bottom:+.3f} eV; the record against '
+                f"gcm_levels {soft['excitation'] - exc[0]:+.1e} Ha")
     mf = excited_closed_shell(rect.format(1.5, 0.72), '6-31g', {'B1u': 2, 'B3g': 2}, 'D2h')
     rec, soft, d, ref, caught = gcm_soft(mf, 'singlet')
     names = [f['flag'] for f in rec['numerical_flags']]
