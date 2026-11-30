@@ -9,7 +9,7 @@ milestone 3, fast).
    128, 256 and 512 points), with the same weight to 1e-3 and no flag.
 2. The flags on a known self-energy: one pole of positive weight gives the root of w = a + r / (w - P) to 1e-8
    and no flag, a pole of negative weight near the root raises 'hedin_qp_negative_weight' (and the root solver's
-   'z_outside', recorded beside it), 21 weak poles spread irregularly within 0.4 Ha of the level (more than the
+   'z_outside', recorded beside it), 31 weak poles spread irregularly within 0.4 Ha of the level (more than the
    half fit's 32 points resolve) raise 'hedin_qp_unstable', and a pole of
    residue -1 Ha^2 at the level, which leaves w = a + r / (w - P) without a real root, gives a non-finite energy,
    no quasiparticle and the flags 'no_root' (the root solver's) and 'hedin_qp_unstable'.
@@ -115,7 +115,9 @@ def check_flags():
         q = quasiparticle(alg, synthetic(alg, p, -0.02, a - 0.3), 1, p)
         ok &= check('hedin_qp_negative_weight' in names(q), 'a pole of negative weight near the root is flagged',
                     f'{names(q)}')
-        spread = 0.4 * (2 * ((np.arange(1, 23) * GOLDEN) % 1.0) - 1)     # irregular, unlike an even comb
+        # irregular, unlike an even comb, and enough of them that the half fit's root moves by 8.0e-3 Ha, far past
+        # the bar (21 poles moved it by 1.0e-4, on the bar, flagged here and not on ADA)
+        spread = 0.4 * (2 * ((np.arange(1, 33) * GOLDEN) % 1.0) - 1)
         poles = a + spread[np.abs(spread) > 0.02]
         q = quasiparticle(alg, synthetic(alg, p, 0.002, poles), 1, p)
         ok &= check('hedin_qp_unstable' in names(q),

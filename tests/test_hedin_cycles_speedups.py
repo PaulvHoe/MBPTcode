@@ -19,7 +19,10 @@ vertex box over threads (MatsubaraBackend(..., n_workers)).
    factors mixed inconsistently would move it by about as much.
 4. The transfers over threads: on H2/6-31G, cycle 2 of SG-Gamma/W and SG-I/L with n_workers = 2, and one
    application of the cycle-based Gamma/W kernel at fixed form on G^(1), equal the serial ones bitwise (two
-   threads for a few seconds).
+   threads for a few seconds). Both runs hold BLAS at one thread (threads.blas_single_threaded), as the threaded
+   one does inside its transfers: under the tier runner's two BLAS threads a serial run's products may split
+   differently and move the last bit (the house's threads.py has seen 1e-16), which is no difference of the
+   transfers.
 5. transfer_workers: n_workers, else OMP_NUM_THREADS, else 1, never more than the transfers, and 1 where the
    memory holds one transfer only (_memory_mb giving room for one and a half).
 6. Refusals: a factor_cut outside (0, 1) (0, 1, -1e-4, nan, True) and an n_workers that is not a positive integer
@@ -39,6 +42,7 @@ from pyscf import gto, scf
 
 from test_hedin_cycles_matsubara import check
 from src.Base.numerics.numerics import Numerics
+from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles import run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import (MatsubaraBackend, ThreePoint, apply_sandwich,
                                                                leading_factors, sandwich)
@@ -125,6 +129,11 @@ def check_responses_only():
 
 
 def check_threads():
+    with blas_single_threaded(min_threads=1):          # the serial run on the BLAS thread the threaded one takes
+        return _check_threads()
+
+
+def _check_threads():
     mol = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
     one, two = MatsubaraBackend(mol, 'HF', SMALL, n_workers=1), MatsubaraBackend(mol, 'HF', SMALL, n_workers=2)
     same = []

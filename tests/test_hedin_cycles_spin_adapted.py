@@ -8,8 +8,10 @@ tangent) and the polarizability (and its tangent). The checks:
 
 1. Sigma^(n), n = 0, 1, 2, of every scheme from both starts on H2/STO-3G and the asymmetric Hubbard dimer
    (U = t, site energies 0 and 0.4t): the spatial run equals both spin blocks of the spin-orbital run, taken
-   to the system's basis, and nothing couples the spins (measured 2e-16 to 1.3e-12, the dimer from 'H' at
-   the start's SCF tolerance, and 0 to 2e-17 between the spins).
+   to the system's basis, and nothing couples the spins (measured 2e-16 to 3e-16, and 0 to 2e-17 between the
+   spins). The starts converge to scf_tol = 1e-14: the dimer has no reference mean field, so its starts run their
+   own SCF from the aufbau density, and at the default 1e-12 the spatial and spin-orbital SCFs stopped apart (the
+   dimer from 'H' agreed to 1.3e-12 on the workstation and to 3e-11 on ADA, the full fast tier of 2026-11-30).
 2. The same with hartree='linearized' (SG-I/L and SG-Gamma/W, both starts).
 3. The diagnostics: the excess charge, the Hartree term's charge and the bubble charge are the same, and the
    spin-orbital start_bse_min (every spin channel) is the smaller of the spatial singlet and triplet ones.
@@ -34,13 +36,17 @@ import numpy as np
 from pyscf import gto, scf
 
 from test_hedin_cycles_matsubara import check
+from src.Base.numerics.numerics import Numerics
 from src.SingleReference.HedinCycles import SCHEMES, run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.systems import System, from_pyscf, hubbard_dimer
 
 GRIDS = Grids(beta=10.0, n_fermion=16, n_vertex=4, m_boson=16, m_vertex=2)
-#: spatial against the spin blocks (measured 1.3e-12 at most), and between the spins (measured 2e-17)
+#: the grids with the starts' SCF converged past the default, so that the spatial and spin-orbital starts of a
+#: system without a reference mean field (the dimer) stop at the same density
+NUMERICS = Numerics(hedin=dict(**GRIDS.section(), scf_tol=1e-14))
+#: spatial against the spin blocks (measured 3.4e-16 at most), and between the spins (measured 2e-17)
 BLOCK_TOL, CROSS_TOL = 1e-11, 1e-14
 
 
@@ -58,7 +64,7 @@ def in_system_basis(alg, X):
 def compare(so, sp, scheme, start, hartree='line'):
     """The largest difference between the spatial Sigma^(n) and each spin block of the spin-orbital one, the
     largest element between the spins, n = 0, 1, 2, and both runs."""
-    a_so, a_sp = MatsubaraBackend(so, start, GRIDS), MatsubaraBackend(sp, start, GRIDS)
+    a_so, a_sp = MatsubaraBackend(so, start, NUMERICS), MatsubaraBackend(sp, start, NUMERICS)
     h_so = run_cycles(a_so, scheme, start, 2, hartree=hartree)
     h_sp = run_cycles(a_sp, scheme, start, 2, hartree=hartree)
     n = sp.norb

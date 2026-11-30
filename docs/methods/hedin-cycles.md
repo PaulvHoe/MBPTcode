@@ -231,10 +231,13 @@ the earlier form. The transfers of the vertex box are independent and run over t
 thread on a contiguous range, BLAS at one thread under them, the same numbers bitwise at every count).
 Measured on one thread (SG-Γ/W, cycles 1 and 2 from `'HF'` at the default grids): He/cc-pVDZ (5 orbitals,
 15 factors) 78 s before the rewrite and 13 s after, Ne/6-31G (8 orbitals, 33 factors) about 150 s after,
-4.5 s per transfer. A kernel at fixed form (the cycle-based schemes) spends 90 % of its time in triangles on
+4.5 s per transfer. A kernel at fixed form (the cycle-based schemes) spent 90 % of its time in triangles on
 G^(1), whose part beyond the model line runs over the whole fermion grid, so the cycle-based schemes cost in
 proportion to n_fermion (four times as much at the default 80 Ha as at 20 Ha), and the SG schemes, whose
-triangles sit on the start's model line, do not.
+triangles sit on the start's model line, do not. A triangle's sum over ν now runs first, into one N² × N² map per
+boson frequency over the line's pair and the direction's, which meets the vertex once (R N⁴ (n + N_aux) products
+per frequency in place of R N_aux n N³, with R the sources and n the fermion frequencies): one kernel application
+on H2/6-31G (β = 20/Ha, 64 fermion and boson frequencies, a box of 8) takes 1.3 s where it took 3.5 s.
 
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
@@ -346,8 +349,12 @@ there they return the inverse of a nearly singular matrix, unflagged.
   vertex's lag factor. It equals P^(n) through first order in ΔΣ and conserves charge where ΔΣ is Φ-derivable
   in G^(0) (cycle 2 from `'H'`): the net charge of the screening's response, over the largest density the
   start's bubble induces, falls from 3.65e-5 to 1.66e-6 on H2/STO-3G at λ = 0.1, β = 40/Ha and a box of 32
-  (the rest is the box's cut), and from `'HF'`, whose leak there is the box's cut alone, it stays at
-  2.35e-6. P_lin − P^(2) scales as λ² from `'H'` and λ⁴ from `'HF'`, so Σ^(2) changes at λ⁴ and λ⁶, beyond
+  (the rest is the box's cut), and from `'HF'` it stays at 2.35e-6. At full coupling (H2/STO-3G, β = 40/Ha) the
+  Dyson line's leak from `'H'` is 9.6e-3 at boxes of 8, 16 and 32, and the linearized line's falls with the box,
+  5.9e-3, 8.4e-4 and 1.2e-4, the box's cut. From `'HF'` the two screenings leak alike, 5.9e-3 at a box of 8 and
+  1.3e-3 to 1.5e-3 at 16 and 32, where the leak no longer falls: the linearized line's electron number responds
+  at first order there, since the cycle-1 self-energy from `'HF'` (Σ_TDHF@L_TDHF) is not Φ-derivable, so the
+  option repairs nothing from `'HF'`. P_lin − P^(2) scales as λ² from `'H'` and λ⁴ from `'HF'`, so Σ^(2) changes at λ⁴ and λ⁶, beyond
   cycle 2's exact orders. The self-energy keeps the Dyson line and the vertex, and
   `CycleHistory.screening` holds the option. SG-Γ/W with `lag=True` only, on the Matsubara backend: SG-I/L
   builds no screening of its own, the cycle-based schemes build theirs inside the level functional at
@@ -473,12 +480,13 @@ vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` s
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
 degenerate and half filled), before any cycle. Before a run of two or more cycles, `run_cycles` calls
 `MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
-at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 3 arrays of (2 m_boson + 1) N_aux² N²
+at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 8 arrays (measured on Ne/6-31G, 1.32 GB a
+transfer against 0.165 GB an array) of (2 m_boson + 1) N_aux² N²
 complex numbers, with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, plus three
 pair maps of N⁴ per boson frequency (the start line's, and a line with a frequency-dependent self-energy's map
 and its part beyond the model), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. More threads
 are taken only as far as that memory holds them. The counts grow as one over the start's gap, and LiH/STO-3G from
-`'H'` would need about 60 GB. A start whose SCF does not converge raises.
+`'H'` would need about 160 GB. A start whose SCF does not converge raises.
 
 `CycleHistory.numerical_flags` holds the named flags raised during the run and those the backend raised as
 it was built (its `numerical_flags`): the start's `'hedin_start_off_reference'` (`HedinStartWarning`), when
@@ -558,11 +566,11 @@ backend and the history). The refusals include a non-positive, non-finite or mis
 `box_gap` that does not fit an explicit grid, and the memory pre-flight (two cycles refused in a 2 MB
 allocation, cycle 1 run).
 
-`tests/test_hedin_cycles_h2.py` (fast, 21 s): the same Tier-1 checks on H2/STO-3G, the lag identity from
+`tests/test_hedin_cycles_h2.py` (fast, 14 s): the same Tier-1 checks on H2/STO-3G, the lag identity from
 both starts included, whose Coulomb factors are not diagonal in one basis, so that the tails of the boson
 sums do not cancel as on the dimer.
 
-`tests/test_hedin_cycles_explicit_bse.py` (fast, 14 s): the SG shortcuts against the BSEs with the kernel
+`tests/test_hedin_cycles_explicit_bse.py` (fast, 11 s): the SG shortcuts against the BSEs with the kernel
 along the map, K^(2) = (δΣ^(1)/δG^(0)) J^(−1), with J the map of a start-line direction to the cycle-1
 line, solved on the dimer by GMRES with a GMRES for J^(−1) inside every kernel application. On the I/L
 route (7e-14) this reduces exactly at cycle 2 to the start's BSE in the form the tangents apply it, so it
@@ -570,7 +578,7 @@ checks the start's L^(1) and the solver. The Γ/W vertex of SG-Γ/W without its 
 reduce: J, the Hartree response Λ_H and the factor (1 + Λ_H)^(−1) all enter. On H2/STO-3G the reduced I/L
 form holds at the L^(1) of the pair-space solve (5e-16).
 
-`tests/test_hedin_cycles_dimer.py` (fast, 28 s) and `tests/test_hedin_cycles_dimer_full.py` (slow, about 4
+`tests/test_hedin_cycles_dimer.py` (fast, 21 s) and `tests/test_hedin_cycles_dimer_full.py` (slow, about 4
 minutes, on ADA): exactness against exact diagonalization on the half-filled dimer (the dimer report is
 AutomaticEquationGenerator's notes/rw_branch_test_data/dimer/convergence/REPORT.md), whose exact
 self-energy on its Hartree line is purely second order, (U²/4)/(iν − 3t) in the bonding orbital. The
@@ -648,7 +656,7 @@ Hartree potential of the other molecule's density change is taken off: SG-I/L to
 SG-Γ/W at cycles 0 and 1. Two terms are reported (see the properties below): the excess charge of the
 Dyson lines, and the 1/R² term of SG-Γ/W's cycle-2 screening.
 
-`tests/test_hedin_cycles_hartree_option.py` (fast, 27 s): `hartree='linearized'` on H2/STO-3G. Its density
+`tests/test_hedin_cycles_hartree_option.py` (fast, 16 s): `hartree='linearized'` on H2/STO-3G. Its density
 holds the electron count (1e-11 against +0.019 for the line), two H2 50 bohr apart give one H2's cycle 2
 without correction (2.7e-7 against 3.8e-4), cycle 2 from `'H'` stays exact through v² against exact
 diagonalization, the option changes cycle 2 at λ³ from `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
@@ -686,7 +694,7 @@ do not match a mean field's orbitals, spin adaptation of an open shell).
 `tests/test_hedin_cycles_quasiparticles.py` (fast, 12 s): cycle 1's quasiparticles against the house pole
 sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most, every root finite),
 the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
-negative weight near the root: flagged, 21 weak poles spread irregularly within 0.4 Ha: unstable, and a pole
+negative weight near the root: flagged, 31 weak poles spread irregularly within 0.4 Ha: unstable, and a pole
 that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), `top_occupied` on
 Ne/6-31G (the 2p and 2s levels, in both spin forms) and H2/STO-3G, and cycle 2 of the SG schemes on
 H2/STO-3G against exact diagonalization, reported.
@@ -742,8 +750,10 @@ of the error. From `'HF'` SG-I/L's cycle-2 continuations raise the negative-weig
   50 bohr). Cycle-based Γ/W builds its cycle-2 screening on G^(1) as well and couples the same way (6.4e-6
   Ha at 50 bohr, 1.6e-6 at 100, from `'H'`), and so does cycle-based I/L, equal to it at cycle 2. SG-I/L
   keeps the start's L^(1) and has no such term. With `screening='linearized'` SG-Γ/W's leak from `'H'` falls
-  to the box's cut (see the option above). Its coupling of two molecules with the option has not been
-  measured.
+  to the box's cut (see the option above), which at the size-consistency test's box of 8 is as large as the
+  Dyson line's leak: two H2 50 and 100 bohr apart still couple as R^−2, by 2.1e-6 and 5.1e-7 from `'H'` (1.7e-6
+  and 4.2e-7 with the Dyson line) and 1.1e-6 and 2.8e-7 from `'HF'` (1.1e-6 and 2.7e-7). From `'HF'` the option
+  leaks as the Dyson line does at any box (see the option above).
 - At finite temperature each molecule's electron number fluctuates by the f(1 − f) of its levels, f the
   Fermi occupation of a level at the run's β, which
   couples molecules as 1/R² as well. The cycles' lines can bring a level closer to the chemical potential

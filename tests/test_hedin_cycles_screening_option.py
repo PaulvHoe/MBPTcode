@@ -12,7 +12,9 @@ linearized line G^(0) + G^(0) dSigma G^(0), which conserves charge where dSigma 
 2. The charge it conserves: on H2/STO-3G at lambda = 0.1 (v -> lambda v) and a box of 32 transfers, the net
    charge of the screening's response (the diagnostic bubble_charge) from 'H' falls to below a tenth of the Dyson
    line's (measured 3.65e-5 to 1.66e-6 of the start bubble's largest induced density, the rest the box's cut),
-   and from 'HF', whose leak at that box is the box's cut alone, it stays (measured 2.35e-6 both).
+   and from 'HF' it stays (measured 2.35e-6 both): from 'HF' the linearized line's electron number responds at
+   first order, since the cycle-1 self-energy Sigma_TDHF@L_TDHF is not Phi-derivable (at full coupling both
+   screenings leak 1.3e-3 to 1.5e-3 at boxes of 16 and 32, where the leak no longer falls with the box).
 3. Exactness kept: P_lin - P^(2) scales as dSigma^2 (lambda^2 from 'H', lambda^4 from 'HF', extrapolated slopes),
    and Sigma^(2) changes at lambda^4 from 'H' and lambda^6 from 'HF', beyond cycle 2's exact orders (v^2, v^3)
    (measured 1.97 and 3.97 from 'H', 4.00 and 6.00 from 'HF').
@@ -92,7 +94,7 @@ def check_conservation():
     h, hf = rows['H'], rows['HF']
     return check(h[1] < 0.1 * h[0] and abs(hf[1] - hf[0]) < 0.2 * hf[0],
                  "on the linearized line the screening's leak from 'H' falls below a tenth of the Dyson line's, "
-                 "and from 'HF' (the box's cut alone) it stays", f'H {h[0]:.1e} to {h[1]:.1e}, HF {hf[0]:.1e} to '
+                 "and from 'HF' it stays", f'H {h[0]:.1e} to {h[1]:.1e}, HF {hf[0]:.1e} to '
                  f'{hf[1]:.1e} (box of 32, lambda = 0.1)')
 
 

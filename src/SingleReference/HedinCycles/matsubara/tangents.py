@@ -269,7 +269,7 @@ class Tangents:
         model=True the model line and the static part of the direction alone."""
         at = line.model if model else line.at
         Y = np.broadcast_to(Ys, (len(n),) + Ys.shape) if model else self._shifted_direction(Ys, Yd, n)
-        return np.einsum('nab,nRbc,ncd->nRad', at(n + m), Y, at(n))
+        return (at(n + m)[:, None] @ Y) @ at(n)[:, None]
 
     def triangle(self, t, vertex_static, m):
         """T[w, R, Q] = (1/beta) sum_nu [G(nu+w+O) Y(nu+w) G(nu+w) Gamma(w) G(nu) + G(nu+w+O) Gamma(w) G(nu+O) Y(nu) G(nu)]
@@ -277,7 +277,10 @@ class Tangents:
         With D(nu) = G(nu + O) Y(nu) G(nu) the perturbed line, the two terms are
         sum_nu' D(nu') Gamma(w) G(nu' - w) and sum_nu G(nu + w + O) Gamma(w) D(nu): the model line's exact
         sums with the static direction, plus D G - D_m G_m = (D - D_m) G + D_m (G - G_m) (and its mirror)
-        summed where it lives, in blocks of w, each sum one batched matrix product (_pair_contract)."""
+        summed where it lives. The vertex sits between the two lines of each sum, so the sum over nu runs first,
+        into one N^2 x N^2 map per w over the line's pair and the direction's (E[w][(R, a, b), (c, d)] =
+        sum_nu D(nu)_{R ab} G(nu - w)_{cd} and its mirror), one matrix product over nu per block of w, and the map
+        then meets Gamma(w) once over the pair (b, c): R N^4 (n + Q) products per w in place of R Q n N^3."""
         line = t.line
         Ys, Yd = self._direction(t, m)
         out = self._triangle_model(line, Ys, vertex_static, m)
@@ -296,25 +299,36 @@ class Tangents:
             Dm = self._perturbed(line, Ys, None, m, np.arange(-span, span), model=True)   # (nU, R, N, N)
             dG = line.G - line.model(g.fermion_n)                                          # (ng, N, N)
         acc = np.zeros_like(out)
-        # the blocks of w are sized for the largest transfer of the vertex box, so that every transfer uses
-        # the same blocks: blocks that grew by one frequency per transfer made the macOS allocator keep each
-        # freed block (1.7 GB resident for H2/STO-3G at milestone 2's default grids, with 0.35 GB alive)
+        NN, RNN = N * N, R * N * N
+        Dd_left = np.moveaxis(Dd, 0, -1).reshape(RNN, -1)                                   # [(R a b), nu]
+        Dd_right = Dd.reshape(len(nD), RNN)                                                 # [nu, (R c d)]
+        if dynamic:
+            dG_pairs = dG.reshape(len(dG), NN)                                              # [nu, (c d)]
+        gam = np.swapaxes(vertex_static.reshape(len(w), Q, NN), 1, 2)                     # [w, (b c), Q]
+        # blocks of w sized once for every transfer: blocks that grew by one frequency per transfer made the macOS
+        # allocator keep each freed block (1.7 GB resident for H2/STO-3G at milestone 2's grids, 0.35 GB alive)
         nD_max = 2 * (nf + max(abs(m), g.m_vertex))
-        per_w = 16 * N * N * (2 * nD_max * (Q + 1) + (2 * nf * (2 * Q + 2 * R) if dynamic else 0))
+        per_w = 16 * (4 * R * N ** 4 + 2 * nD_max * NN + (4 * nf * RNN if dynamic else 0))
         for sl in self._wblocks(per_w):
-            ww, gm = w[sl], vertex_static[sl]
-            # sum_nu' (D - D_m)(nu') Gam(w) G(nu' - w)
-            Gl = _at2(line, nD[None, :] - ww[:, None])                                     # (b, nD, N, N)
-            acc[sl] += _pair_contract(Dd, gm[:, None] @ Gl[:, :, None])
-            # sum_nu G(nu + w + O) Gam(w) (D - D_m)(nu)
-            Gr = _at2(line, nD[None, :] + ww[:, None] + m)
-            acc[sl] += np.swapaxes(_pair_contract(Gr[:, :, None] @ gm[:, None], Dd), -4, -3)
+            ww = w[sl]
+            b = len(ww)
+            # E[w][(R a b), (c d)] = sum_nu (D - D_m)(nu)_{R ab} G(nu - w)_{cd}, and for a line that differs from its
+            # model sum_ng D_m(ng + w)_{R ab} dG(ng)_{cd}
+            E = Dd_left[None] @ _at2(line, nD[None, :] - ww[:, None]).reshape(b, len(nD), NN)   # (b, R N^2, N^2)
             if dynamic:
-                # sum_ng D_m(ng + w) Gam(w) dG(ng) and sum_ng dG(ng) Gam(w) D_m(ng - w - O)
                 Dl = np.stack([Dm[span + x - nf:span + x + nf] for x in ww])                # (b, ng, R, N, N)
-                Dr = np.stack([Dm[span - x - m - nf:span - x - m + nf] for x in ww])
-                acc[sl] += _pair_contract(Dl, gm[:, None] @ dG[None, :, None])
-                acc[sl] += np.swapaxes(_pair_contract(dG[None, :, None] @ gm[:, None], Dr), -4, -3)
+                E += np.moveaxis(Dl, 1, -1).reshape(b, RNN, -1) @ dG_pairs[None]
+            # the mirror, [(a b), (R c d)]: sum_nu G(nu + w + O)_{ab} (D - D_m)(nu)_{R cd} and sum_ng dG(ng)_{ab}
+            # D_m(ng - w - O)_{R cd}
+            Gr = _at2(line, nD[None, :] + ww[:, None] + m).reshape(b, len(nD), NN)
+            F = np.swapaxes(Gr, 1, 2) @ Dd_right[None]                                     # (b, N^2, R N^2)
+            if dynamic:
+                Dr = np.stack([Dm[span - x - m - nf:span - x - m + nf] for x in ww]).reshape(b, -1, RNN)
+                F += dG_pairs.T[None] @ Dr
+            E = E.reshape(b, R, N, N, N, N) + F.reshape(b, N, N, R, N, N).transpose(0, 3, 1, 2, 4, 5)   # [R a b c d]
+            # the vertex between the lines, over its pair (b c): out[w, R, Q, a, d]
+            E = E.transpose(0, 1, 2, 5, 3, 4).reshape(b, RNN, NN) @ gam[sl]               # (b, (R a d), Q)
+            acc[sl] += E.reshape(b, R, N, N, Q).transpose(0, 1, 4, 2, 3)
         return out + acc / g.beta
 
     def _wblocks(self, bytes_per_w):

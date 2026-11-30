@@ -3539,11 +3539,16 @@ HEDIN_CONFLUENT = 1e-9
 # frequencies when Numerics.layout.tile_gb is None (the sums run in blocks of frequencies that fit it).
 HEDIN_TILE_GB = 0.25
 # HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
-# (MatsubaraBackend.check_memory, called by run_cycles before any work). Per transfer the tangent engine holds up to
-# HEDIN_MEMORY_ARRAYS arrays of (2 m_boson + 1) N_aux^2 N^2 complex numbers at once (tangents.py: the triangle, the
-# shifted pair sum and their sum or solve), and the start line keeps a pair map of N^4 for every boson frequency.
+# (MatsubaraBackend.check_memory, called by run_cycles before any work) and the threads it allows
+# (transfer_workers, one transfer per thread). Per transfer the tangent engine holds up to HEDIN_MEMORY_ARRAYS arrays
+# of (2 m_boson + 1) N_aux^2 N^2 complex numbers at once (tangents.py: the vertex tangent kept for the transfer, and
+# while the screened coupling's tangent is built the triangle, the shifted pair sum, their sum, the solve's output and
+# the coupling itself), and the lines keep pair maps of N^4 for every boson frequency. Measured (2026-11-30, peak
+# resident memory of SG-Gamma/W's cycles 1 and 2 on Ne/6-31G, N = 8, 33 factors, 145 boson frequencies, 0.165 GB an
+# array): 2.31 GB on one thread and 3.63 GB on two, 1.32 GB a transfer, eight arrays. With three, as before, the
+# scan on ADA (job 1261144) let two 12-orbital lanes take more threads than their memory held, and both were killed.
 # Above this job's share of a SLURM allocation (allocation_max_memory_mb), and off SLURM above HEDIN_MAX_MEMORY_MB
 # (MB of 1e6 bytes, the workstation's budget), the run is refused. The counts grow as one over the start's gap:
-# LiH/STO-3G from (H), gap 0.0033 Ha, would need about 60 GB at the default grids.
-HEDIN_MEMORY_ARRAYS = 3
+# LiH/STO-3G from (H), gap 0.0033 Ha, would need about 160 GB at the default grids.
+HEDIN_MEMORY_ARRAYS = 8
 HEDIN_MAX_MEMORY_MB = 4000

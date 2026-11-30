@@ -76,6 +76,8 @@ def test_every_choice_moves_the_identity(section, name):
         other = QPStates('adaptive')
     if (section, name) == ('solvent', 'loop_force_fraction'):
         other = 1.0 / 3.0
+    if (section, name) == ('hedin', 'factor_cut'):
+        other = 1e-4                       # a fraction in (0, 1) of the largest eigenvalue
     changed = base.derive('test', **{section: {name: other}})
     assert record_hash(changed.values()) != record_hash(base.values())
     if section == 'layout' or (section, name) in IDENTITY_EXCLUDED:

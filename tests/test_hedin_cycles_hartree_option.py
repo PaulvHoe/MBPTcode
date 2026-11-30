@@ -30,7 +30,7 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
    cycle-2 Hartree charge to 1e-12. Refused: a one-cycle run, and lag=False, whose vertex holds the Hartree term
    of G^(1).
 
-Run: python tests/test_hedin_cycles_hartree_option.py (27 s), or under pytest.
+Run: python tests/test_hedin_cycles_hartree_option.py (16 s), or under pytest.
 """
 import os
 import sys
