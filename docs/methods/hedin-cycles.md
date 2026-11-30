@@ -728,8 +728,13 @@ do not match a mean field's orbitals, spin adaptation of an open shell).
 `tests/test_hedin_cycles_quasiparticles.py` (fast, 12 s): cycle 1's quasiparticles against the house pole
 sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most, every root finite),
 the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
-negative weight near the root: flagged, 31 weak poles spread irregularly within 0.4 Ha: unstable, and a pole
-that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), `top_occupied` on
+negative weight near the root: flagged, a half fit made to see the pole 0.05 Ha away: unstable, and a pole
+that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`). 31 weak poles spread
+irregularly within 0.4 Ha are reported, not asserted: flagged unstable on the workstation and not on ADA, because
+the continuation (Thiele, greedy order, double precision) amplifies rounding, and its greedy order breaks near-ties
+apart differently on the two machines. The same amplification moves the cycle-2 quasiparticles by up to about 1 meV
+at the benchmark's grids when Σ^(2) changes by rounding (1e-16 relative), and by tens of meV on roots flagged
+unstable. `top_occupied` on
 Ne/6-31G (the 2p and 2s levels, in both spin forms) and H2/STO-3G, and cycle 2 of the SG schemes on
 H2/STO-3G against exact diagonalization, reported.
 
