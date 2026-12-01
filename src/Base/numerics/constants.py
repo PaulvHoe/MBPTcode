@@ -3548,18 +3548,44 @@ HEDIN_QP_CAUSAL_TOL = 1e-2
 HEDIN_QP_STABILITY_TOL = 1e-4
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
 # bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle,
-# and 60 keeps the Krylov basis (60 vectors of the vertex's size) small next to the tangents' own arrays.
+# and 60 keeps the Krylov basis (60 vectors of the vertex's size) small next to the tangents' own arrays. That no
+# longer holds for the inner BSE of the cycle-based schemes' cycle 3 (Tangents._kernel_solve), whose vectors have N_aux
+# times the vertex's sources: its basis of 61 vectors takes 0.33 GB a worker on H2/6-31G at test_hedin_cycles_tier2's
+# grids, beside the second-order arrays' 0.72 GB, and the memory model counts it (MatsubaraBackend._inner_gmres_bytes,
+# since milestone 5's review).
 HEDIN_BSE_RESTART = 60
 # HEDIN_CONFLUENT: two Matsubara poles of the Hedin backend closer than this (in Hartree) are treated as one
 # in a divided difference (the triangle weights of tangents.py and the tail of two lines of backend.py).
 HEDIN_CONFLUENT = 1e-9
+# HEDIN_CONFLUENT_BETA: two Matsubara poles with the same shift whose levels lie closer than HEDIN_CONFLUENT_BETA /
+# beta (in Hartree, at least HEDIN_CONFLUENT) are one cluster in the divided differences f[x_0, ..., x_k] (k = 1 to 3)
+# of the Fermi function f (tangents._dd2 and _dd3, second_order._dd4). Over the points of one cluster a difference is
+# the Taylor series of f about their mean m through the seventh derivative, sum_j f^(k+j)(m) / (k+j)! h_j(x - m), with
+# h_j the complete homogeneous symmetric polynomials of the offsets (tangents._cluster_dd). Over points farther apart
+# it is the recursion, its differences of f formed from the side where f is small (1 - f = expit(beta x) for two
+# occupied levels, tangents._fdiff). Measured (2026-12-01) against 60-digit differences over 3000 configurations
+# (pairs, triples and quadruples, spacings from 1e-10 / beta to 1 / beta around deep occupied levels, mu and virtual
+# levels, some points at another shift, 1500 at beta = 5 and 1500 at 60, test_hedin_cycles_cycle3): the worst errors
+# at 4e-2 are 1.1e-15 beta, 3.9e-14 beta^2 and 5.8e-13 beta^3 for k = 1, 2, 3, and a scan of the width found them
+# within a factor of five from 2e-2 to 5e-2. A larger width lets the series'
+# truncation grow, a smaller one the recursion's rounding, which divides by the gaps k times. Milestone 5's review
+# (issue 3) found third differences of two occupied levels 1e-6 Ha apart off by order 1e2. Over the same configurations
+# at beta = 5 the code before it (HEDIN_CONFLUENT alone, the differences of f taken near 1) misses by up to 2.0e-8
+# beta, 4.1 beta^2 and 6.2e8 beta^3 (levels near beta x = -8 about 1e-8 / beta apart), and a first fix (a cluster's
+# leading term alone, at 1e-3) by up to 4.4e-9 beta, 1.1e-6 beta^2 and 9.1e-4 beta^3, where that term meets a
+# recursion that divides by a gap just above the width.
+HEDIN_CONFLUENT_BETA = 4e-2
 # HEDIN_TILE_GB: the working set, in GB, of one block of the tangent engine's sums over internal bosonic
 # frequencies when Numerics.layout.tile_gb is None (the sums run in blocks of frequencies that fit it).
 HEDIN_TILE_GB = 0.25
 # HEDIN_TRANSFER_SYMMETRY_TOL: the tangent engine fills the transfers -m of the vertex box from +m by time reversal,
 # X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m), where the factors and the line's one-body part are real and the
-# line's self-energy, the coupling, the static vertex and the perturbed line's direction each equal the complex
-# conjugate of their mirror to this fraction of their largest element (Tangents._mirrored). Measured (2026-11-30,
+# line's self-energy, the coupling, the static vertex, the vertex's part on the vertex box (cycle 3) and the perturbed
+# line's direction (its static part and its part on the box) each equal the complex conjugate of their mirror to this
+# fraction of their largest element (Tangents._mirrored). The tangents built from them (of the vertices, the
+# couplings and the lines) are taken to inherit the relation, as every operation on them commutes with time reversal,
+# and are not checked: the mirror checks of test_hedin_cycles_speedups, _cycle3 and _cycle3_kernels compare the
+# filled transfers with those computed in full (to 1.4e-15, 6.6e-16 and 2.5e-15 relative). Measured (2026-11-30,
 # the cost-reduction plan): the cycle-2 vertex box of SG-Gamma/W obeys the relation to 1.2e-15 to 4.0e-15 relative on
 # H2/6-31G and H2O/STO-3G from both starts, and the static vertex on the boson grid exactly, so 1e-12 admits every
 # real Hamiltonian's direction with room for rounding and refuses a complex one, which fails by order one (the checks

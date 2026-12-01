@@ -48,9 +48,10 @@ from scipy.special import psi
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.SingleReference.HedinCycles.matsubara.backend import ThreePoint, _trigamma, apply_sandwich, depends_on
-from src.SingleReference.HedinCycles.matsubara.tangents import (Seed, Tangents, _at2, _dd2, _dd3, _f, _from_eig,
-                                                                _identity_basis, _to_eig, pair_weights,
-                                                                transfer_block_size, triangle_weights)
+from src.SingleReference.HedinCycles.matsubara.tangents import (Seed, Tangents, _at2, _cluster, _cluster_dd, _dd2,
+                                                                _dd3_points, _from_eig, _identity_basis, _pairs,
+                                                                _to_eig, pair_weights, transfer_block_size,
+                                                                triangle_weights)
 
 
 def second_order_bytes(N, naux, bosons, transfers, n_box):
@@ -68,24 +69,23 @@ def second_order_bytes(N, naux, bosons, transfers, n_box):
 
 
 # ------------------------------------------------------------------------------ exact weights
-def _d3f(x, beta):
-    """f'''(x) of the Fermi function f(x) = 1 / (exp(beta x) + 1)."""
-    f = _f(x, beta)
-    return -beta ** 3 * f * (1 - f) * (1 - 6 * f + 6 * f * f)
-
-
 def _dd4(xa, za, xb, zb, xc, zc, xd, zd, beta):
-    """f[za, zb, zc, zd] with confluent points handled, arrays broadcast: for the first pair among (a, d), (a, c) and
-    (a, b) that lies HEDIN_CONFLUENT apart, f[S] = (f[S without j] - f[S without i]) / (z_i - z_j), the three-point
-    differences confluent as _dd3 holds them, and f'''(x_a) / 6 where all four meet."""
+    """f[za, zb, zc, zd], arrays broadcast: for the first pair among (a, d), (a, c) and (a, b) that lies a cluster's
+    width apart (tangents._cluster), f[S] = (f[S without j] - f[S without i]) / (z_i - z_j), the three-point
+    differences as tangents._dd3_points holds them (each pair difference computed once, tangents._pairs), and the
+    cluster's Taylor series (tangents._cluster_dd) where all four lie within the width of a."""
+    points = [(xa, za), (xb, zb), (xc, zc), (xd, zd)]
+    pair = _pairs(points, beta)
     ad, ac, ab = np.abs(za - zd), np.abs(za - zc), np.abs(za - zb)
-    bcd = _dd3(xb, zb, xc, zc, xd, zd, beta)
+    width = _cluster(beta)
+    bcd = _dd3_points(points, 1, 2, 3, pair, beta)
     with np.errstate(divide='ignore', invalid='ignore'):
-        r1 = (_dd3(xa, za, xb, zb, xc, zc, beta) - bcd) / (za - zd)
-        r2 = (_dd3(xa, za, xb, zb, xd, zd, beta) - bcd) / (za - zc)
-        r3 = (_dd3(xa, za, xc, zc, xd, zd, beta) - bcd) / (za - zb)
-    r4 = _d3f(xa, beta) / 6
-    return np.where(ad >= _CONFLUENT, r1, np.where(ac >= _CONFLUENT, r2, np.where(ab >= _CONFLUENT, r3, r4)))
+        r1 = (_dd3_points(points, 0, 1, 2, pair, beta) - bcd) / (za - zd)
+        r2 = (_dd3_points(points, 0, 1, 3, pair, beta) - bcd) / (za - zc)
+        r3 = (_dd3_points(points, 0, 2, 3, pair, beta) - bcd) / (za - zb)
+    inside = (ad < width) & (ac < width) & (ab < width)
+    r4 = _cluster_dd([xa, xb, xc, xd], beta) if np.any(inside) else 0.0
+    return np.where(ad >= width, r1, np.where(ac >= width, r2, np.where(ab >= width, r3, r4)))
 
 
 def square_weights(line, shifts):
@@ -248,6 +248,23 @@ class SecondTangents:
                              z[1][:, None, None, None] - x[None, None, :, None],
                              z[2][:, None, None, None] - x[None, None, None, :]], g.beta, M, L)
 
+    def _ytail(self, Ys, n, Om, M, L):
+        """The tail beyond the range (L, M) (the sum over m > M and m < -L of 1 / (i Omega_m)) of the line perturbed
+        once by the static direction Ys (y, N, N) at the transfer Omega = Om, G(nu + w + Omega) Ys G(nu + w): (n, y, N,
+        N), taken through the model's eigenbasis (the identity on the start line)."""
+        return _from_eig(self.line, _to_eig(self.line, Ys)[None] * self._tail_k(n, (Om, 0), M, L)[:, None])
+
+    def _cyz_range(self, Om, O):
+        """(hi, lo): the boson frequencies where the second-order coupling C_YZ is known. Its source M_YZ(w) is computed
+        where w, w + O, w + Omega and w + Omega + O lie on the grid (_screen2), and the coupling reads it at its vertex
+        end (_coupling2): at w + Omega + O for W(4,1), at -w for W(1,4)."""
+        mb = self.g.m_boson
+        hi_src = mb - max(0, O, Om, Om + O)
+        lo_src = -mb + max(0, -O, -Om, -Om - O)
+        if self.backend.w_order == '4,1':
+            return int(hi_src + Om + O), int(lo_src + Om + O)
+        return int(-lo_src), int(-hi_src)
+
     def _coupling_first(self, t, W, k, m):
         """The first-order screened coupling C^Q(w; m) of the engine t at its transfer k over the whole boson grid,
         zero where it is not known (Tangents._coupling_block): (w, R, Q, N, N) and the mask of the known w."""
@@ -274,7 +291,14 @@ class SecondTangents:
 
     def _second(self, obj, k):
         """(static (w, y, z, N, N), dyn (j, y, z, nn, N, N)) of the second-order tangent of the self-energy obj at the
-        outer transfer k, None where obj has no such part."""
+        outer transfer k, None where obj has no such part, kept per object for the transfer (a self-energy met twice, as
+        Sigma^(1) inside Lambda and inside a Dyson line's density without the lag, is computed once)."""
+        key = ('second', id(obj), k)
+        if key not in self._cache:
+            self._cache[key] = (obj, self._second_rule(obj, k))      # obj kept, so that its id is not reused
+        return self._cache[key][1]
+
+    def _second_rule(self, obj, k):
         op = obj.recipe[0]
         if op in ('add', 'sub'):
             a, b = self._second(obj.recipe[1], k), self._second(obj.recipe[2], k)
@@ -612,8 +636,7 @@ class SecondTangents:
             if Vz is not None:
                 acc += np.einsum('wqac,iwycd,wzqdb->yziab', full, GYO, Vz, optimize=True)
             tail = np.zeros_like(acc)
-            Yt = self.backend.tail_pair_weights(self.line, n, Om, mb)                    # (n, N, N)
-            T2Y = Y[None] * Yt[:, None]                                                  # (n, y, N, N)
+            Y_static = Y
             T2Y_O = Y[None] * self.backend.tail_pair_weights(self.line, n + O, Om, mb)[:, None]
             T2YZ = (np.einsum('zac,ycb,iacb->iyzab', Z, Y, self._tail_k(n, (Om + O, Om, 0), mb, mb), optimize=True)
                     + np.einsum('yac,zcb,iacb->iyzab', Y, Z, self._tail_k(n, (Om + O, O, 0), mb, mb), optimize=True))
@@ -623,30 +646,37 @@ class SecondTangents:
                 part = np.einsum('qac,iyzcd,qdb->yziab', C[p], T2YZ, gam[p], optimize=True)
                 if bare_part:
                     part += np.einsum('qac,iyzcd,qdb->yziab', B, T2YZ, corr[p], optimize=True)
-                if Cz is not None:
-                    part += np.einsum('zqac,iycd,qdb->yziab', Cz[p], T2Y, gam[p], optimize=True)
                 if Vz is not None:
                     part += np.einsum('qac,iycd,zqdb->yziab', full[p], T2Y_O, Vz[p], optimize=True)
                 tail -= 0.5j * g.omega(e) * part
+            if Cz is not None:
+                # Cz completes from the ends of its own known range, as the first-order rule's perturbed coupling does
+                hz, lz = min(mb, mb + O), max(-mb, -mb + O)
+                T2Yz = self._ytail(Y_static, n, Om, hz, -lz)                             # (n, y, N, N)
+                for e in (hz, lz):
+                    tail -= 0.5j * g.omega(e) * np.einsum('zqac,iycd,qdb->yziab', Cz[bi(e)], T2Yz, gam[bi(e)],
+                                                          optimize=True)
             # the first-order coupling term, differentiated, and its tail beyond the coupling's known range
             if Cz is not None:
                 Cy, known = self._coupling_first(self.ty, W, j, Om)
-                acc += np.einsum('wyzqac,iwc,wqcb->yziab', Cyz[j] * known[:, None, None, None, None, None], g0, gam,
-                                 optimize=True)
+                acc += np.einsum('wyzqac,iwc,wqcb->yziab', Cyz[j], g0, gam, optimize=True)
                 acc += np.einsum('wyqac,iwzcd,wqdb->yziab', Cy, GZ0, gam, optimize=True)
                 if Vz is not None:
                     acc += np.einsum('wyqac,iwc,wzqcb->yziab', Cy, gO, Vz, optimize=True)
                 hi, lo = min(mb, mb + Om), max(-mb, -mb + Om)
-                T = self.backend.tail_weights(self.line, n, hi, -lo)                     # (n, N, N)
                 T_O = self.backend.tail_weights(self.line, n + O, hi, -lo)
                 TZ = Z[None] * self._tail_k(n, (O, 0), hi, -lo)[:, None]                 # (n, z, N, N)
                 for e in (hi, lo):
                     p = bi(e)
-                    part = (np.einsum('yzqac,icd,qdb->yziab', Cyz[j][p], T, gam[p], optimize=True)
-                            + np.einsum('yqac,izcd,qdb->yziab', Cy[p], TZ, gam[p], optimize=True))
+                    part = np.einsum('yqac,izcd,qdb->yziab', Cy[p], TZ, gam[p], optimize=True)
                     if Vz is not None:
                         part += np.einsum('yqac,icd,zqdb->yziab', Cy[p], T_O, Vz[p], optimize=True)
                     tail -= 0.5j * g.omega(e) * part
+                hyz, lyz = self._cyz_range(Om, O)                  # C_YZ's own known range, and its tail from there
+                Tyz = self.backend.tail_weights(self.line, n, hyz, -lyz)
+                for e in (hyz, lyz):
+                    tail -= 0.5j * g.omega(e) * np.einsum('yzqac,icd,qdb->yziab', Cyz[j][bi(e)], Tyz, gam[bi(e)],
+                                                          optimize=True)
             # the first-order vertex term, differentiated, and its tail
             if Vy[j] is not None:
                 if Vyz is not None:
@@ -654,16 +684,19 @@ class SecondTangents:
                 if Cz is not None:
                     acc += np.einsum('wzqac,iwc,wyqcb->yziab', Cz, gW, Vy[j], optimize=True)
                 acc += np.einsum('wqac,iwzcd,wyqdb->yziab', full, GZW, Vy[j], optimize=True)
-                T_W = self.backend.tail_weights(self.line, n + Om, mb)
                 T_WO = self.backend.tail_weights(self.line, n + Om + O, mb)
                 TZ3 = Z[None] * self.backend.tail_pair_weights(self.line, n + Om, O, mb)[:, None]
                 for e, p in zip((mb, -mb), e_pos):
                     part = np.einsum('qac,izcd,yqdb->yziab', full[p], TZ3, Vy[j][p], optimize=True)
                     if Vyz is not None:
                         part += np.einsum('qac,icd,yzqdb->yziab', full[p], T_WO, Vyz[j][p], optimize=True)
-                    if Cz is not None:
-                        part += np.einsum('zqac,icd,yqdb->yziab', Cz[p], T_W, Vy[j][p], optimize=True)
                     tail -= 0.5j * g.omega(e) * part
+                if Cz is not None:
+                    hz, lz = min(mb, mb + O), max(-mb, -mb + O)
+                    T_Wz = self.backend.tail_weights(self.line, n + Om, hz, -lz)
+                    for e in (hz, lz):
+                        tail -= 0.5j * g.omega(e) * np.einsum('zqac,icd,yqdb->yziab', Cz[bi(e)], T_Wz, Vy[j][bi(e)],
+                                                              optimize=True)
             out.append(-acc / beta + tail)
         return np.stack(out)
 
@@ -807,8 +840,7 @@ class GeneralSecondTangents(SecondTangents):
             x = line.x
             za = x[None, :, None] - 1j * g.omega(s[0])[:, None, None]
             zb = x[None, None, :] - 1j * g.omega(s[1])[:, None, None]
-            return _dd2(np.broadcast_to(x[None, :, None], za.shape), za, np.broadcast_to(x[None, None, :], zb.shape),
-                        zb, g.beta)
+            return _dd2(x[None, :, None], za, x[None, None, :], zb, g.beta)
         return triangle_weights(line, s) if len(s) == 3 else square_weights(line, s)
 
     # ---------------------------------------------------------------------------- densities
@@ -943,7 +975,7 @@ class GeneralSecondTangents(SecondTangents):
             if Vz is not None:
                 acc += np.einsum('wqac,iwycd,wzqdb->yziab', full, GYO, Vz, optimize=True)
             tail = np.zeros_like(acc)
-            T2Y = self._eig_tail(Ys, self.backend.tail_pair_weights(line, n, Om, mb))           # (n, y, N, N)
+            Y_static = Ys
             T2Y_O = self._eig_tail(Ys, self.backend.tail_pair_weights(line, n + O, Om, mb))
             Ye, Ze = _to_eig(line, Ys), _to_eig(line, Zs)
             T2YZ = _from_eig(line, np.einsum('zac,ycb,iacb->iyzab', Ze, Ye, self._tail_k(n, (Om + O, Om, 0), mb, mb),
@@ -954,45 +986,55 @@ class GeneralSecondTangents(SecondTangents):
                 part = np.einsum('qac,iyzcd,qdb->yziab', C[p], T2YZ, gam[p], optimize=True)
                 if bare_part:
                     part += np.einsum('qac,iyzcd,qdb->yziab', B, T2YZ, corr[p], optimize=True)
-                if Cz is not None:
-                    part += np.einsum('zqac,iycd,qdb->yziab', Cz[p], T2Y, gam[p], optimize=True)
                 if Vz is not None:
                     part += np.einsum('qac,iycd,zqdb->yziab', full[p], T2Y_O, Vz[p], optimize=True)
                 tail -= 0.5j * g.omega(e) * part
             if Cz is not None:
+                # Cz completes from the ends of its own known range, as the first-order rule's perturbed coupling does
+                hz, lz = min(mb, mb + O), max(-mb, -mb + O)
+                T2Yz = self._ytail(Y_static, n, Om, hz, -lz)                             # (n, y, N, N)
+                for e in (hz, lz):
+                    tail -= 0.5j * g.omega(e) * np.einsum('zqac,iycd,qdb->yziab', Cz[bi(e)], T2Yz, gam[bi(e)],
+                                                          optimize=True)
+            if Cz is not None:
                 Cy, known = self._coupling_first(self.ty, W, j, Om)
-                acc += np.einsum('wyzqac,iwcd,wqdb->yziab', Cyz[j] * known[:, None, None, None, None, None], g0, gam,
-                                 optimize=True)
+                acc += np.einsum('wyzqac,iwcd,wqdb->yziab', Cyz[j], g0, gam, optimize=True)
                 acc += np.einsum('wyqac,iwzcd,wqdb->yziab', Cy, GZ0, gam, optimize=True)
                 if Vz is not None:
                     acc += np.einsum('wyqac,iwcd,wzqdb->yziab', Cy, gO, Vz, optimize=True)
                 hi, lo = min(mb, mb + Om), max(-mb, -mb + Om)
-                T = self.backend.tail_weights(line, n, hi, -lo)                         # (n, N, N)
                 T_O = self.backend.tail_weights(line, n + O, hi, -lo)
                 TZ = self._eig_tail(Zs, self._tail_k(n, (O, 0), hi, -lo))               # (n, z, N, N)
                 for e in (hi, lo):
                     p = bi(e)
-                    part = (np.einsum('yzqac,icd,qdb->yziab', Cyz[j][p], T, gam[p], optimize=True)
-                            + np.einsum('yqac,izcd,qdb->yziab', Cy[p], TZ, gam[p], optimize=True))
+                    part = np.einsum('yqac,izcd,qdb->yziab', Cy[p], TZ, gam[p], optimize=True)
                     if Vz is not None:
                         part += np.einsum('yqac,icd,zqdb->yziab', Cy[p], T_O, Vz[p], optimize=True)
                     tail -= 0.5j * g.omega(e) * part
+                hyz, lyz = self._cyz_range(Om, O)                  # C_YZ's own known range, and its tail from there
+                Tyz = self.backend.tail_weights(self.line, n, hyz, -lyz)
+                for e in (hyz, lyz):
+                    tail -= 0.5j * g.omega(e) * np.einsum('yzqac,icd,qdb->yziab', Cyz[j][bi(e)], Tyz, gam[bi(e)],
+                                                          optimize=True)
             if Vy[j] is not None:
                 if Vyz is not None:
                     acc += np.einsum('wqac,iwcd,wyzqdb->yziab', full, gWO, Vyz[j], optimize=True)
                 if Cz is not None:
                     acc += np.einsum('wzqac,iwcd,wyqdb->yziab', Cz, gW, Vy[j], optimize=True)
                 acc += np.einsum('wqac,iwzcd,wyqdb->yziab', full, GZW, Vy[j], optimize=True)
-                T_W = self.backend.tail_weights(line, n + Om, mb)
                 T_WO = self.backend.tail_weights(line, n + Om + O, mb)
                 TZ3 = self._eig_tail(Zs, self.backend.tail_pair_weights(line, n + Om, O, mb))
                 for e, p in zip((mb, -mb), e_pos):
                     part = np.einsum('qac,izcd,yqdb->yziab', full[p], TZ3, Vy[j][p], optimize=True)
                     if Vyz is not None:
                         part += np.einsum('qac,icd,yzqdb->yziab', full[p], T_WO, Vyz[j][p], optimize=True)
-                    if Cz is not None:
-                        part += np.einsum('zqac,icd,yqdb->yziab', Cz[p], T_W, Vy[j][p], optimize=True)
                     tail -= 0.5j * g.omega(e) * part
+                if Cz is not None:
+                    hz, lz = min(mb, mb + O), max(-mb, -mb + O)
+                    T_Wz = self.backend.tail_weights(self.line, n + Om, hz, -lz)
+                    for e in (hz, lz):
+                        tail -= 0.5j * g.omega(e) * np.einsum('zqac,icd,yqdb->yziab', Cz[bi(e)], T_Wz, Vy[j][bi(e)],
+                                                              optimize=True)
             out.append(-acc / beta + tail)
         return np.stack(out)
 

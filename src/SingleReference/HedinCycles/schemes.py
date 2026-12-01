@@ -141,10 +141,11 @@ def validate(scheme, start, cycles, lag=True, hartree='line', screening='line'):
     if screening == 'linearized' and not lag:
         raise ValueError("screening='linearized' needs lag=True: a run with lag=False is the check that "
                          "SG-Gamma/W without its lag equals SG-I/L, which the linearized screening would break")
-    if (hartree == 'linearized' or screening == 'linearized') and cycles > 2:
-        raise ValueError("hartree='linearized' and screening='linearized' run up to cycle 2: from cycle 3 on the "
-                         "cycles differentiate cycle 2's linearized line or polarizability, whose tangents are not "
-                         "written")
+    if cycles > 2 and (screening == 'linearized' or (hartree == 'linearized' and scheme in ('sg_il', 'sg_gw'))):
+        raise ValueError("hartree='linearized' (SG schemes) and screening='linearized' run up to cycle 2: from cycle 3 "
+                         "on the SG schemes differentiate cycle 2's linearized line or polarizability along the map, "
+                         "whose tangents are not written (the cycle-based schemes' kernels, at a copy of the line, "
+                         "never reach it)")
 
 
 def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line'):
@@ -156,8 +157,8 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     exactly (the test of the lag), and lag=False is refused for the other schemes. A backend built on
     a start line (one with start_name, the Matsubara backend) refuses any other start, a backend with check_cycles
     (the Matsubara backend) refuses, before any work, the cycles whose tangents it does not have (every scheme runs
-    up to cycle 3), and a backend with check_memory (the Matsubara backend)
-    a run that would not fit this job's memory.
+    up to cycle 3), and a backend with check_memory (the Matsubara backend) refuses, before any work, a run that would
+    not fit this job's memory (a three-cycle run counted with its scheme's second-order arrays).
 
     hartree='line' (the default) builds the Hartree term of cycle n on G^(n-1). hartree='linearized' builds
     it, from cycle 2 on, on the linearized density of G^(n-1): the start's density plus its first-order
@@ -169,7 +170,9 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     LinearizedLine). It differs from the line's density at second order in Sigma^(n-1) - Sigma^(0), which is
     second order in the interaction from 'H' and fourth from 'HF', so cycle 2 keeps its order of exactness.
     Cycle 1 is the same either way.
-    It needs a backend with linearized_line (not the 0-D one) and lag=True, and runs up to cycle 2.
+    It needs a backend with linearized_line (not the 0-D one) and lag=True, and in the SG schemes runs up to cycle 2
+    (their cycle 3 would differentiate the linearized line along the map, whose tangent is not written). The
+    cycle-based schemes' kernels, taken at a copy of the line, never reach it, so they run it up to cycle 3.
 
     screening='line' (the default) builds SG-Gamma/W's screening W^(n) from P^(n) = -i G^(n-1) G^(n-1) Gamma^(n),
     the density response of the Dyson line, whose electron number is not conserved (it responds from second
@@ -200,7 +203,7 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
         check_cycles(scheme, cycles)
     check_memory = getattr(alg, 'check_memory', None)
     if check_memory is not None:
-        check_memory(cycles)
+        check_memory(cycles, scheme)
     flags = []
     with collecting(flags):
         hist = _run(alg, scheme, start, cycles, lag, hartree, screening)
@@ -286,8 +289,10 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
             else:                  # sg_gw
                 # the Hartree term inside Sigma^(n-1), built from G^(n-2) (lag=False: that of cycle n, on G^(n-1))
                 hartree_v = hartrees[n - 1] if lag else hartrees[n]
-                lam = alg.along_map(hist.sigmas[n - 1] - hartree_v, hist.legs)
-                lam_h = alg.along_map(hartree_v - hartrees[0], hist.legs)
+                pieces = (hist.sigmas[n - 1] - hartree_v, hartree_v - hartrees[0])
+                along_maps = getattr(alg, 'along_maps', None)       # one engine for both, where the backend has it
+                lam, lam_h = (along_maps(pieces, hist.legs) if along_maps is not None
+                              else [alg.along_map(x, hist.legs) for x in pieces])
                 vertex = alg.sg_vertex(lam, lam_h)
                 if screening == 'linearized':      # the response of G^(0) + G^(0) dSigma^(n-1) G^(0), not of G^(n-1)
                     P = alg.linearized_polarizability(vertex, hist.sigmas[n - 1] - hist.sigmas[0], hist.legs)

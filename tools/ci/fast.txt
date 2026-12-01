@@ -583,6 +583,7 @@ pytest test_hedin_cycles_tier2.py  # 19 s on one thread
 pytest test_hedin_cycles_one_electron.py  # 26 to 44 s on one thread, 43 s under the tier on ADA at b12ade0 (job 1261608)
 # the Hedin cycles' size consistency (two H2/STO-3G 50 and 100 bohr apart), moved from the slow tier (about a minute before the speed-ups)
 pytest test_hedin_cycles_size_consistency.py  # 11 s on one thread
-# the Hedin cycles' cycle 3 (milestone 5), stages A and B: the tangents of a self-energy and a polarizability built on a vertex with a part on the vertex box, the mirrored transfers, the exact four-propagator and tail weights, the second-order tangent along the map against finite differences at O = 0 and its symmetry at O != 0
-pytest test_hedin_cycles_cycle3.py  # 35 s on one thread
-pytest test_hedin_cycles_cycle3_kernels.py  # 54 s on one thread (two forked workers for a few seconds)
+# the Hedin cycles' cycle 3 (milestone 5), stages A to C: the tangents of a self-energy and a polarizability built on a vertex with a part on the vertex box, the mirrored transfers, the exact four-propagator and tail weights (a near-degenerate pair, and the Fermi divided differences against 60-digit ones), the second-order tangent along the map against finite differences at O = 0 and its symmetry at O != 0, the tangent of Sigma^(2) against finite differences, the SG lag identity at cycle 3, the refusals and the three-cycle memory model
+pytest test_hedin_cycles_cycle3.py  # 37 s on one thread
+# the Hedin cycles' cycle 3 of the cycle-based schemes (milestone 5, stage D): the general second-order engine against finite differences at O = 0 and its symmetry at O != 0, the cycle-3 kernel (inner GMRES) against finite differences, the mirrored transfers, forked workers bitwise, the two cycle-based routes at cycle 3 and the shift w + O
+pytest test_hedin_cycles_cycle3_kernels.py  # 40 s on one thread (two forked workers for a few seconds)

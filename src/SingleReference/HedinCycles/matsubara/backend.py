@@ -404,7 +404,10 @@ class Kernel:
         static on the boson grid and frequency dependent on the vertex box, or None where S does not
         depend on the line."""
         from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
-        return Tangents(self.backend, Seed(self.leaf, Y))(self.out)
+        engine = Tangents(self.backend, Seed(self.leaf, Y))
+        out = engine(self.out)
+        engine.release()
+        return out
 
     @property
     def is_static(self):
@@ -473,7 +476,8 @@ class MatsubaraBackend:
                                       or n_workers < 1):
             raise ValueError(f'n_workers must be None or a positive integer, got {n_workers!r}')
         self.n_workers, self._transfer_workers = n_workers, None
-        self._cycles = 2                      # the most cycles asked of this backend (check_memory), for the model
+        # the most cycles a run on this backend has passed check_memory for, and whether a cycle-based run of three did
+        self._cycles, self._fixed_form3 = 2, False
         if isinstance(numerics, Grids):
             numerics = Numerics(hedin=numerics.section())
         self.numerics = Numerics() if numerics is None else numerics
@@ -492,7 +496,7 @@ class MatsubaraBackend:
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
 
-    def _memory_parts(self):
+    def _memory_parts(self, cycles=None, fixed_form3=None):
         """The memory model of a run of two or more cycles, in MB: (per transfer, pair maps, box, allowed). From cycle 2
         on the tangent engine builds a transfer's tangents one block of boson frequencies at a time
         (tangents.transfer_block_size: the most positions whose array of N_aux^2 N^2 complex numbers per position fits
@@ -513,19 +517,37 @@ class MatsubaraBackend:
         position = naux ** 2 * N ** 2 * 16                     # bytes of one tangent array per boson position
         per_transfer = (HEDIN_MEMORY_ARRAYS * self._tangent_block() * position
                         + sigma_working_bytes(self.numerics, N, naux, 2 * g.n_vertex, bosons)
-                        + self._second_order_bytes()) / 1e6
+                        + self._second_order_bytes(cycles) + self._inner_gmres_bytes(cycles, fixed_form3)) / 1e6
         pair_maps = 3 * bosons * N ** 4 * 16 / 1e6
         box = 2 * (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16 / 1e6    # a tangent's box part, twice
         return per_transfer, pair_maps, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
 
-    def _second_order_bytes(self):
-        """The second-order tangents' bytes per transfer (second_order.second_order_bytes) where this backend has been
-        asked for three cycles, else 0."""
-        if self._cycles < 3:
+    def _second_order_bytes(self, cycles=None):
+        """The second-order tangents' bytes per transfer (second_order.second_order_bytes) for a run of `cycles` cycles
+        (the most this backend has passed check_memory for, where None), 0 below three."""
+        if (self._cycles if cycles is None else cycles) < 3:
             return 0
         from src.SingleReference.HedinCycles.matsubara.second_order import second_order_bytes
         g = self.grids
         return second_order_bytes(self.ctx.N, self.ctx.naux, 2 * g.m_boson + 1, 2 * g.m_vertex + 1, 2 * g.n_vertex)
+
+    def _inner_gmres_bytes(self, cycles=None, fixed_form3=None):
+        """The bytes per transfer of the cycle-based schemes' inner BSE at cycle 3 (Tangents._kernel_solve), 0
+        otherwise: scipy's Krylov basis, HEDIN_BSE_RESTART + 1 vectors of (2 m_boson + 1 + (2 m_vertex + 1) 2 n_vertex)
+        N_aux^2 N^2 complex numbers (the seed's sources times the vertex's), and the nested K.apply engine's
+        HEDIN_MEMORY_ARRAYS tangent arrays of one of its blocks, N_aux^3 N^2 complex numbers per position (N_aux^2
+        sources), its blocks the most positions that fit the tile (tangents.transfer_block_size, as the engine's own
+        _chain_blocks). fixed_form3 None takes what this backend has passed check_memory for."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import transfer_block_size
+        cycles = self._cycles if cycles is None else cycles
+        fixed_form3 = self._fixed_form3 if fixed_form3 is None else fixed_form3
+        if cycles < 3 or not fixed_form3:
+            return 0
+        g, N, naux = self.grids, self.ctx.N, self.ctx.naux
+        vector = (2 * g.m_boson + 1 + (2 * g.m_vertex + 1) * 2 * g.n_vertex) * naux ** 2 * N ** 2 * 16
+        position = naux ** 3 * N ** 2 * 16
+        block = min(2 * g.m_boson + 1, transfer_block_size(self.numerics, position))
+        return (HEDIN_BSE_RESTART + 1) * vector + HEDIN_MEMORY_ARRAYS * block * position
 
     def _tangent_block(self):
         """The boson positions of one block of the tangent engine's arrays, as the memory model counts them: the
@@ -564,28 +586,31 @@ class MatsubaraBackend:
                               f'{self._transfer_workers}', RuntimeWarning, stacklevel=2)
         return self._transfer_workers
 
-    def check_memory(self, cycles):
+    def check_memory(self, cycles, scheme=None):
         """Refuse, before any work, a run of `cycles` cycles whose tangent engine would not fit this job's memory
         at one transfer at a time (_memory_parts), naming the three parts. A smaller Numerics.layout.tile_gb is
         suggested only where it can bring the run under the allowance (the fixed parts below it, and one transfer at
         blocks of one boson frequency fitting beside them). More workers (transfer_workers) are taken only as far as
-        the memory holds them. A run of three cycles raises the model to the second-order tangents' arrays from then on
-        (_memory_parts), and the workers are counted again."""
+        the memory holds them. A run of three cycles adds the second-order tangents' arrays to the model, and a
+        cycle-based scheme's (scheme, None for an SG scheme) the inner BSE's (_inner_gmres_bytes). Once a run has
+        passed, the model keeps them for this backend's later runs and the workers are counted again. A refusal leaves
+        the model as it was."""
         if cycles < 2:
             return
-        if cycles > self._cycles:
-            self._cycles, self._transfer_workers = cycles, None
         from src.SingleReference.HedinCycles.matsubara.tangents import sigma_working_bytes
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
-        per_transfer, pair_maps, box, allowed = self._memory_parts()
+        model_cycles = max(cycles, self._cycles)
+        fixed_form3 = self._fixed_form3 or (cycles >= 3 and scheme in ('cb_gw', 'cb_il'))
+        per_transfer, pair_maps, box, allowed = self._memory_parts(model_cycles, fixed_form3)
         total = per_transfer + pair_maps + box
         if total > allowed:
-            second = self._second_order_bytes() / 1e6
+            second = (self._second_order_bytes(model_cycles) + self._inner_gmres_bytes(model_cycles, fixed_form3)) / 1e6
             smallest = (HEDIN_MEMORY_ARRAYS * naux ** 2 * N ** 2 * 16
                         + sigma_working_bytes(Numerics(layout=dict(tile_gb=1e-12)), N, naux, 2 * g.n_vertex, 1)) / 1e6
             tile = ' a smaller Numerics.layout.tile_gb,' if pair_maps + box + smallest + second <= allowed else ''
-            third = f', and {second / 1e3:.3g} GB of the second-order tangents of cycle 3' if second else ''
+            third = (f', and {second / 1e3:.3g} GB of the second-order tangents of cycle 3 and, at fixed form, its '
+                     'inner BSE' if second else '')
             raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {total / 1e3:.3g} GB, above the '
                              f'{allowed / 1e3:.3g} GB this job may use: {per_transfer / 1e3:.3g} GB for one transfer '
                              f'({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
@@ -595,6 +620,8 @@ class MatsubaraBackend:
                              f'of the vertex-box result held twice ({2 * g.m_vertex + 1} transfers x {naux} factors x '
                              f'{2 * g.n_vertex} frequencies x {N}^2): use smaller grids (a lower beta, smaller cutoffs '
                              f'or a smaller vertex box), fewer Coulomb factors,{tile} or more memory')
+        if (model_cycles, fixed_form3) != (self._cycles, self._fixed_form3):
+            self._cycles, self._fixed_form3, self._transfer_workers = model_cycles, fixed_form3, None
 
     def check_cycles(self, scheme, cycles):
         """Refuse, before any work, the cycles whose tangents the engine does not have: every scheme runs up to cycle 3.
@@ -914,21 +941,31 @@ class MatsubaraBackend:
     def along_map(self, X, legs):
         """(delta X / delta G^(0)) . legs: the tangent of X with the start line perturbed along the legs'
         vertex (amputated: delta G^(0) = G^(0) Gamma_legs G^(0)), one source per Coulomb factor."""
+        return self.along_maps([X], legs)[0]
+
+    def along_maps(self, Xs, legs):
+        """along_map of each X in Xs with one tangent engine, which computes what they share once (SG-Gamma/W's Lambda
+        and Lambda_H, both on Sigma^(2)'s tangent at cycle 3 without the lag), released when it is done."""
         from src.SingleReference.HedinCycles.matsubara.tangents import LineTangent, Seed, Tangents
         if legs.line is not self.line0:
             raise ValueError('the legs of the derivative along the map must sit on the start line')
         g = self.grids
         Y = ThreePoint(self.ctx, False, np.stack([legs.vertex.static_at(m) for m in g.boson_m]),
                        legs.vertex.dyn)
-        t = Tangents(self, Seed(self.line0, Y))(X)
-        if isinstance(t, LineTangent):
-            return t
-        if t is None:
-            N, naux = self.ctx.N, self.ctx.naux
-            t = ThreePoint(self.ctx, False, np.zeros((len(g.boson_m), naux, N, N), dtype=complex))
-            t.coeff = np.zeros((len(g.boson_m), naux, naux), dtype=complex)
-        t.recipe = ('along_map', X, legs)     # a later tangent of t has no rule yet (cycle 3)
-        return t
+        engine = Tangents(self, Seed(self.line0, Y))
+        out = []
+        for X in Xs:
+            t = engine(X)
+            if not isinstance(t, LineTangent):
+                if t is None:
+                    N, naux = self.ctx.N, self.ctx.naux
+                    t = ThreePoint(self.ctx, False, np.zeros((len(g.boson_m), naux, N, N), dtype=complex))
+                    t.coeff = np.zeros((len(g.boson_m), naux, naux), dtype=complex)
+                # differentiated at cycle 3 through Tangents._along_map (R6), and not beyond
+                t.recipe = ('along_map', X, legs)
+            out.append(t)
+        engine.release()
+        return out
 
     # ---------------------------------------------------------------------- diagnostics
     def cycle_diagnostics(self, hist, n):

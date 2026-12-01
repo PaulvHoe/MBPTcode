@@ -52,6 +52,7 @@ L, have tangents through an inner GMRES and the second derivative of the kernel'
 (_solve_vertex_dynamic, _apply_kernel_dynamic, second_order.GeneralSecondTangents), and a process forked over the
 transfers runs the engines nested in its own in order (_IN_WORKER).
 """
+import math
 import threading
 
 import numpy as np
@@ -61,6 +62,7 @@ from src.SingleReference.HedinCycles.matsubara.backend import (ThreePoint, apply
                                                              static_coefficients)
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
+from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
 from src.Base.numerics.constants import HEDIN_TILE_GB, HEDIN_TRANSFER_SYMMETRY_TOL
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded, row_map
@@ -189,32 +191,112 @@ def _f(x, beta):
     return expit(-beta * x)
 
 
-def _df(x, beta):
-    f = _f(x, beta)
-    return -beta * f * (1 - f)
+#: The derivatives of the logistic function sigma = expit in q = sigma (1 - sigma) and s = 1 - 2 sigma (sigma' = q,
+#: q' = q s, s' = -2 q and s^2 = 1 - 4 q): sigma^(n) = q P_n(q) for odd n and q s P_n(q) for even n, with the
+#: coefficients of P_n here from the constant term up.
+_LOGISTIC = {1: (1.0,), 2: (1.0,), 3: (1.0, -6.0), 4: (1.0, -12.0), 5: (1.0, -30.0, 120.0), 6: (1.0, -60.0, 360.0),
+             7: (1.0, -126.0, 1680.0, -5040.0)}
 
 
-def _d2f(x, beta):
-    f = _f(x, beta)
-    return beta ** 2 * f * (1 - f) * (1 - 2 * f)
+def _fn(n, q, s, beta):
+    """f^(n) for 1 <= n <= 7 of the Fermi function f(x) = sigma(-beta x), (-beta)^n sigma^(n)(-beta x) (_LOGISTIC),
+    from q = f (1 - f) and s = 1 - 2 f at the point, with f and 1 - f = expit(beta x) each taken to full relative
+    precision by the caller (deep levels)."""
+    coefficients = _LOGISTIC[n]
+    poly = coefficients[-1]
+    for c in coefficients[-2::-1]:                       # Horner's rule (polyval's checks cost more on small arrays)
+        poly = poly * q + c
+    value = q * poly
+    if n % 2 == 0:
+        value = value * s
+    return (-beta) ** n * value
+
+
+def _cluster(beta):
+    """The distance below which two poles are one cluster in a divided difference: HEDIN_CONFLUENT_BETA / beta (poles
+    with the same shift and nearly equal levels, as poles of different shifts lie at least 2 pi / beta apart), at
+    least HEDIN_CONFLUENT."""
+    return max(_CONFLUENT, HEDIN_CONFLUENT_BETA / beta)
+
+
+def _cluster_dd(xs, beta):
+    """f[x_0, ..., x_k] (k = len(xs) - 1, at most 3, arrays broadcast) as if the levels xs formed one cluster: the
+    Taylor series about their mean m through the seventh derivative, sum_{j=0}^{7-k} f^(k+j)(m) / (k+j)! h_j(x - m),
+    with h_j the complete homogeneous symmetric polynomial of degree j of the offsets x_i - m (from their power sums
+    by Newton's identities). It depends on the levels alone, so the callers take it on the level arrays, before they
+    are broadcast over the shifts, and keep it where the poles lie within _cluster's width. There it misses the
+    60-digit differences by at most 1.1e-15 beta (pairs), 3.9e-14 beta^2 (three points) and 5.8e-13 beta^3 (four
+    points), see HEDIN_CONFLUENT_BETA."""
+    k = len(xs) - 1
+    m = sum(xs) / len(xs)
+    f, g = _f(m, beta), expit(beta * m)
+    q, s = f * g, g - f
+    if k == 1:                                  # two points at m -/+ u: h_j = u^j for even j and 0 for odd j
+        u2 = (0.25 * (xs[0] - xs[1]) ** 2)
+        return (_fn(1, q, s, beta) + u2 * (_fn(3, q, s, beta) / 6 + u2 * (_fn(5, q, s, beta) / 120
+                                                                         + u2 * _fn(7, q, s, beta) / 5040)))
+    offsets = [x - m for x in xs]
+    top = 7 - k
+    power = [None] + [sum(d ** i for d in offsets) for i in range(1, top + 1)]
+    h = [1.0]
+    for j in range(1, top + 1):
+        h.append(sum(power[i] * h[j - i] for i in range(1, j + 1)) / j)
+    return sum(_fn(k + j, q, s, beta) / math.factorial(k + j) * h[j] for j in range(top + 1))
+
+
+def _fdiff(xa, xb, beta):
+    """f(xa) - f(xb), taken from the side where f is small: for two occupied levels (x < 0) as (1 - f(xb)) - (1 - f(xa))
+    with 1 - f = expit(beta x), so that the difference keeps its relative precision where both are near 1."""
+    occupied = (np.real(xa) < 0) & (np.real(xb) < 0)
+    return np.where(occupied, expit(beta * xb) - expit(beta * xa), _f(xa, beta) - _f(xb, beta))
 
 
 def _dd2(xa, za, xb, zb, beta):
+    """f[za, zb], arrays broadcast: the cluster's Taylor series (_cluster_dd) where the two poles lie within _cluster's
+    width, the difference (_fdiff) over the gap otherwise."""
     d = za - zb
-    near = np.abs(d) < _CONFLUENT
+    near = np.abs(d) < _cluster(beta)
     with np.errstate(divide='ignore', invalid='ignore'):
-        regular = (_f(xa, beta) - _f(xb, beta)) / d
-    return np.where(near, _df(xa, beta), regular)
+        regular = _fdiff(xa, xb, beta) / d
+    if not np.any(near):
+        return regular
+    return np.where(near, _cluster_dd([xa, xb], beta), regular)
+
+
+def _pairs(points, beta):
+    """pair(u, v) = f[z_u, z_v] of points (a list of (x, z), arrays broadcast) by _dd2, each pair computed once: the
+    recursions of _dd3_points and second_order._dd4 meet every pair several times, and f[z_u, z_v] = f[z_v, z_u] holds
+    to the bit (numerator and denominator both change sign)."""
+    memo = {}
+
+    def pair(u, v):
+        key = (u, v) if u < v else (v, u)
+        if key not in memo:
+            (xu, zu), (xv, zv) = points[key[0]], points[key[1]]
+            memo[key] = _dd2(xu, zu, xv, zv, beta)
+        return memo[key]
+    return pair
+
+
+def _dd3_points(points, i, j, k, pair, beta):
+    """f[z_i, z_j, z_k] of points (a list of (x, z), arrays broadcast): the recursion over the first pair, (i, k) or
+    else (i, j), that lies _cluster's width apart, its two-point differences from pair (_pairs), and the cluster's
+    Taylor series (_cluster_dd) where all three lie within the width of i."""
+    (xa, za), (xb, zb), (xc, zc) = points[i], points[j], points[k]
+    ac, ab = np.abs(za - zc), np.abs(za - zb)
+    width = _cluster(beta)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        r1 = (pair(i, j) - pair(j, k)) / (za - zc)
+        r2 = (pair(i, k) - pair(k, j)) / (za - zb)
+    inside = (ac < width) & (ab < width)
+    r3 = _cluster_dd([xa, xb, xc], beta) if np.any(inside) else 0.0
+    return np.where(ac >= width, r1, np.where(ab >= width, r2, r3))
 
 
 def _dd3(xa, za, xb, zb, xc, zc, beta):
-    """f[za, zb, zc] with confluent poles handled, arrays broadcast."""
-    ac, ab = np.abs(za - zc), np.abs(za - zb)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        r1 = (_dd2(xa, za, xb, zb, beta) - _dd2(xb, zb, xc, zc, beta)) / (za - zc)
-        r2 = (_df(xa, beta) - _dd2(xc, zc, xb, zb, beta)) / (za - zb)
-    r3 = 0.5 * _d2f(xa, beta)
-    return np.where(ac >= _CONFLUENT, r1, np.where(ab >= _CONFLUENT, r2, r3))
+    """f[za, zb, zc], arrays broadcast (_dd3_points)."""
+    points = [(xa, za), (xb, zb), (xc, zc)]
+    return _dd3_points(points, 0, 1, 2, _pairs(points, beta), beta)
 
 
 def triangle_weights(line, shifts):
@@ -277,6 +359,14 @@ class Tangents:
         self._triangle_parts = threading.local()
         self.mirrored = None
         self._seconds = {}                    # the second-order engines of the along-map results, per legs
+
+    def release(self):
+        """Drop what this engine keeps (its tangents, the second-order engines and the kept triangle), once its
+        top-level call has returned: the engines and their tangents' closures refer to each other, so they would
+        otherwise wait for the cyclic collector with their caches."""
+        self.memo.clear()
+        self._seconds.clear()
+        self._triangle_parts = threading.local()
 
     def __call__(self, obj):
         key = id(obj)
@@ -829,11 +919,15 @@ class Tangents:
 
     def _mirrored(self, G, C, gam, tG, Xd=None):
         """Whether time reversal relates the transfers -m and +m: the factors and the line's one-body part real,
-        and the line's self-energy, the coupling, the static vertex and the direction of the perturbed line each
-        equal to the complex conjugate of their mirror (X(-w) = conj X(w) on the boson grid, X(nu_{-n-1}) = conj
-        X(nu_n) on the fermion grid, and on the vertex box X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m)) to
-        HEDIN_TRANSFER_SYMMETRY_TOL of their largest element. A real Hamiltonian and a direction from it hold this
-        (the start's vertex, the legs of the derivative along the map). False where USE_TRANSFER_SYMMETRY is off."""
+        and the line's self-energy, the coupling, the static vertex, the vertex's part on the vertex box (Xd) and the
+        direction of the perturbed line (its static part and its part on the box) each equal to the complex conjugate
+        of their mirror (X(-w) = conj X(w) on the boson grid, X(nu_{-n-1}) = conj X(nu_n) on the fermion grid, and on
+        the vertex box X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m)) to HEDIN_TRANSFER_SYMMETRY_TOL of their largest
+        element. A real Hamiltonian and a direction from it hold this (the start's vertex, the legs of the derivative
+        along the map). The tangents built from these inputs (of the vertices, the couplings and the lines) are taken
+        to inherit the relation, as every operation on them commutes with time reversal, and are not checked here:
+        the tests' mirror checks compare the filled transfers with those computed in full. False where
+        USE_TRANSFER_SYMMETRY is off."""
         if not USE_TRANSFER_SYMMETRY or tG is None or tG.Y is None:
             return False
 
@@ -852,7 +946,7 @@ class Tangents:
 
     def _forking(self, count):
         """Whether _each_transfer runs `count` transfers in forked processes: more than one worker
-        (transfer_workers), the main thread, and a platform that forks."""
+        (transfer_workers), the main thread, a platform that forks, and not inside a forked worker (_IN_WORKER)."""
         return (min(self.backend.transfer_workers, count) > 1 and fork_available() and not _IN_WORKER
                 and threading.current_thread() is threading.main_thread())
 
@@ -939,8 +1033,8 @@ class Tangents:
 
     def _sg_vertex(self, lam, lam_h):
         """R7: the tangent of SG-Gamma/W's vertex Gamma^Q(nu; Omega) = B^Q + sum_R Lambda^R(nu; Omega) M_RQ(Omega),
-        M = (1 + D)^-1 with D_PR(Omega) the Hartree coefficients of Lambda_H = along_map(Sigma_H[G^(n-2)] -
-        Sigma_H[G^(0)], legs) (backend.sg_vertex):
+        M = (1 + D)^-1 with D_PR(Omega) the Hartree coefficients of Lambda_H = along_map(Sigma_H[G'] - Sigma_H[G^(0)],
+        legs) (backend.sg_vertex), G' = G^(n-2) with the lag and G' = G^(n-1) without it:
 
                 delta Gamma^Q(nu; Omega | O) = sum_R delta Lambda^R(nu; Omega | O) M_RQ(Omega)
                 - sum_R Lambda^R(nu; Omega + O) [M(Omega + O) delta D(Omega | O) M(Omega)]_RQ,
@@ -996,8 +1090,9 @@ class Tangents:
 
     # ------------------------------------------- kernels at fixed form that depend on frequency (cycle 3)
     def _fixed_form_check(self, obj, K):
-        """Whether obj (a vertex solved with K, or K applied to L) needs a tangent here: None where it does not depend
-        on the seed, else the refusal of anything but the kernel's own line as the seed's leaf."""
+        """Whether obj (a vertex solved with K, or K applied to L) needs a tangent here: False where it does not
+        depend on the seed, True where it does along the kernel's own line, and a NotImplementedError where the seed's
+        leaf is any other line."""
         if not depends_on(obj, self.seed.leaf):
             return False
         if self.seed.leaf is not K.line:
@@ -1026,7 +1121,10 @@ class Tangents:
         """K G X G for a vertex tangent X(nu; w | O) at the outer transfer O, whose pair G(nu + w + O) X G(nu) has
         the fermion transfer T = w + O: K.apply on the direction at T, read back at w = T - O. Xs (2 m_boson + 1, R, N,
         N) over the w of the boson grid and Xd (2 m_vertex + 1, R, 2 n_vertex, N, N) over those of the vertex box (or
-        None), the result in the same shapes, zero where w + O leaves the grid (static part) or the box (box part)."""
+        None), the result in the same shapes. Where w + O leaves the boson grid the result is zero. Where it leaves the
+        vertex box, X's box part still enters K's static response, the Hartree and exchange of its pair density
+        (1/beta) sum over the box of G(nu + T) X_d G(nu) (Line.box_sum, _kernel_static_part), as K.apply takes it inside
+        the box, while K's response there that depends on nu is dropped: an object is static beyond the box."""
         g, nb, mv = self.g, len(self.bosons), self.g.m_vertex
         up = g.boson_index(self.bosons + O)
         ok = np.flatnonzero((up >= 0) & (up < nb))
@@ -1044,6 +1142,12 @@ class Tangents:
         if res is not None and res.dyn is not None:
             for j, T in boxed:
                 out_d[j] = res.dyn[T + mv]
+        if Xd is not None:
+            # a box part met beyond the box: its pair density's static response (the box's transfers w = vbox[j])
+            for j, w in enumerate(self.transfers):
+                T = int(w + O)
+                if abs(T) > mv and abs(T) <= g.m_boson:
+                    out_s[g.boson_index(w)] += _kernel_static_part(K, K.line.box_sum(Xd[j], T))
         return out_s, out_d
 
     def _kernel_solve(self, K, rs, rd, k):
@@ -1102,6 +1206,11 @@ class Tangents:
         if self.seed.leaf is not L.line:
             raise NotImplementedError('the tangent of a frequency-dependent kernel applied to L is written at fixed '
                                       'form, along the line of L')
+        v = L.vertex
+        if v.recipe[0] == 'solve_vertex' and v.recipe[1] is L.line and v.recipe[2] is K:
+            # K L for L = G Gamma G with Gamma = B + x solved with this K is x itself (the BSE's fixed point), and its
+            # tangent is R4's
+            return self(v)
         st = self._kernel_second(K, L.vertex)
         tV = self(L).vertex_tangent
         nb, naux, N = len(self.bosons), self.ctx.naux, self.ctx.N
@@ -1128,6 +1237,41 @@ class Tangents:
 
 
 # --------------------------------------------------------------------------------- helpers
+def _kernel_static_part(K, rho):
+    """The static part of K's response to a pair field whose sum over nu is rho (..., N, N): a_H Sigma_H[rho] +
+    a_x Sigma_x[rho] (as Kernel.static_apply), with (a_H, a_x) the Hartree and exchange coefficients of the static part
+    of K's level at its leaf. The static part of a level's tangent is the Hartree and exchange of the perturbed
+    density (sigma_h, and the exchange of sigma_x and sigma_gw, Tangents._hartree and _exchange), so a frequency-
+    dependent kernel has these coefficients too."""
+    def walk(obj):
+        op = obj.recipe[0]
+        if op in ('add', 'sub'):
+            a, b = walk(obj.recipe[1]), walk(obj.recipe[2])
+            sign = 1 if op == 'add' else -1
+            return a[0] + sign * b[0], a[1] + sign * b[1]
+        if op == 'neg':
+            a = walk(obj.recipe[1])
+            return -a[0], -a[1]
+        if op == 'sigma_h':
+            return (1.0, 0.0) if obj.recipe[1] is K.leaf else (0.0, 0.0)
+        if op in ('sigma_x', 'sigma_gw'):
+            return (0.0, 1.0) if obj.recipe[1] is K.leaf else (0.0, 0.0)
+        if op in ('sigma_il', 'zero') or not depends_on(obj, K.leaf):
+            return 0.0, 0.0
+        raise NotImplementedError(f'no static part known for {op!r} in a kernel at fixed form')
+    a_h, a_x = walk(K.out)
+    ctx = K.line.ctx
+    B, N = ctx.B, ctx.N
+    rho = np.asarray(rho)
+    out = np.zeros(rho.shape, dtype=complex)
+    if a_h:
+        coeff = rho.reshape(-1, N * N) @ B.transpose(0, 2, 1).reshape(-1, N * N).T
+        out = out + a_h * ctx.spin * (coeff @ B.reshape(-1, N * N)).reshape(rho.shape)
+    if a_x:
+        out = out - a_x * apply_sandwich(ctx.exchange_map, rho)
+    return out
+
+
 def _as_worker(run):
     """run(i0, i1) marked as a forked worker's (_IN_WORKER), for fork_ranges: set in the child alone."""
     def worker(i0, i1):

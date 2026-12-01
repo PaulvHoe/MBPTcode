@@ -1,6 +1,6 @@
 """Cycle 3 of the Hedin cycles on the Matsubara axis (milestone 5, fast): stage A, the first-order tangent rules for
-objects built on a vertex with a part on the vertex box, stage B, the second-order tangents along the map, and stage C,
-cycle 3 of the SG schemes.
+objects built on a vertex with a part on the vertex box, stage B, the second-order tangents along the map, stage C,
+cycle 3 of the SG schemes, and the refusals and memory model of three cycles.
 
 Cycle 3 differentiates cycle-2 objects, whose vertices (SG-Gamma/W's Gamma^(2), SG-I/L's along-map X^(2), the
 cycle-based schemes' solved vertices) have a part that depends on nu on the vertex box. The self-energy of such a
@@ -18,7 +18,7 @@ alone are tested:
    line's h shifted) and a direction on the vertex box (the line's self-energy shifted there by Y(nu), Y(-nu) =
    Y(nu)^dagger).
 2. The same tangents with the transfers -m filled from +m by time reversal (tangents.USE_TRANSFER_SYMMETRY) against
-   those computed in full, on every transfer, and the mirror taken.
+   those computed in full, on every transfer, to 1e-13 (measured 4.6e-16 to 1.4e-15), and the mirror taken.
 
 Stage B (matsubara/second_order.py): at cycle 3 the SG schemes differentiate X2 = along_map(X, legs), the first-order
 tangent of a cycle-1 quantity X along the legs' vertex Y, along an outer direction Z of the start line. SecondTangents
@@ -28,18 +28,29 @@ tails of the first-order rules differentiated.
 3. The exact weights: square_weights (four propagators, the third divided difference of the Fermi function) against a
    brute-force sum over 40000 fermionic frequencies, and tail_divided (one to three propagators over the tail beyond
    the boson grid, 1 / (i Omega) weighted, asymmetric ranges) through the tails beyond two ranges, whose difference is
-   the finite sum between them, confluent points included (degenerate levels, equal shifts), to 1e-10 relative.
+   the finite sum between them, confluent points included (degenerate levels, equal shifts), to 1e-10 relative
+   (measured 3.2e-13 and 8.1e-13). The square and triangle weights of two occupied levels 1e-6 Ha apart at beta = 5
+   (one cluster, HEDIN_CONFLUENT_BETA) against a brute-force sum over 400000 frequencies, to 3e-6 (measured 5.8e-7,
+   the brute force's own rounding), where differences of f taken near 1 gave weights of order 1e2. The divided
+   differences of f of orders k = 1 to 3 themselves (tangents._dd2 and _dd3, second_order._dd4) against 60-digit
+   decimal ones over 3000 configurations at beta = 5 and 60 (points around deep occupied levels, mu and virtual
+   levels, spaced from 1e-10 / beta to 1 / beta, some moved far or to another shift), to 1e-11 beta^k (measured
+   1.1e-15 beta, 3.9e-14 beta^2 and 5.8e-13 beta^3, where the code before milestone 5's review missed by up to
+   2.0e-8 beta, 4.1 beta^2 and 6.2e8 beta^3, and a cluster's leading term alone at a width of 1e-3 / beta by 9.1e-4
+   beta^3).
 4. D_Z along_map(X, legs) at the outer transfer O = 0 against fourth-order central differences of along_map(X, legs)
-   rerun on the start line with h shifted by eps Z (step 2.5e-4, a Hermitian Z), the legs and X rebuilt there: SG-I/L
+   rerun on the start line with h shifted by eps Z (step 2.5e-4, a complex Hermitian Z = A + A^dagger, A complex,
+   which a transposed or conjugated contraction would not survive), the legs and X rebuilt there: SG-I/L
    (X = Sigma^(1), the legs L^(1)) and SG-Gamma/W (X = Sigma_xc^(1), the legs G0 Gamma^(1) G0) from both starts on the
    asymmetric dimer (spin orbitals) and on H2/STO-3G (spatial orbitals), the static part (every inner transfer of the
-   boson grid) and the part on the vertex box, to 1e-8 relative (measured up to 2.7e-10: the stencil's error falls as
-   the step to the fourth power, 16 times per halving, and 2.2e-12 to 2.3e-11 on the dimer).
+   boson grid) and the part on the vertex box, to 1e-8 relative (measured up to 3.0e-10: the stencil's error falls as
+   the step to the fourth power, 16 times per halving, and 2.9e-12 to 3.3e-11 on the dimer).
 5. At O != 0, where no finite difference reaches: with the legs' own response left out and Z = Y the second derivative
-   is symmetric in its two directions and transfers. SG-I/L's is, to rounding (below 1e-14), from both starts on the
-   dimer. SG-Gamma/W's misses by the boson grid's truncation of its coupling (its tangent known on a range that depends
-   on the transfer), which falls with the grid: measured 4e-4 at m_boson = 32 and 1e-4 at 64 from (H), and asserted
-   to fall at least threefold when m_boson doubles, where a wrong frequency shift would not fall.
+   is symmetric in its two directions and transfers, its part on the box and its static part on the box's transfers,
+   for both SG schemes from both starts on the dimer, to 1e-14 (measured 1.7e-16 to 1.0e-15). SG-Gamma/W's holds to
+   rounding since each perturbed coupling completes its boson sum from its own known range, as the first-order rule
+   does (milestone 5's review, issue 1: its tails had read the coupling where it is not known, and it missed by 4e-4
+   at m_boson = 32).
 
 Stage C (tangents.py: the tangents of an along-map result, through SecondTangents, and of SG-Gamma/W's vertex, R7,
 and a vertex tangent's part on the vertex box in the self-energy and the polarizability):
@@ -48,20 +59,31 @@ and a vertex tangent's part on the vertex box in the self-energy and the polariz
    against fourth-order central differences of cycles 1 and 2 rerun on the start line h0 + eps Z (step 2.5e-4, the
    Dyson lines on the shifted line), with the vertex box covering the fermion grid: SG-I/L from (H), SG-Gamma/W from
    (HF), and SG-Gamma/W without its lag (R7's Hartree feedback and the second-order density of G^(1)) from both starts,
-   on the asymmetric dimer, to 1e-9 relative (measured 5.7e-13 to 1.2e-12).
+   on the asymmetric dimer, along a complex Hermitian Z, to 1e-9 relative (measured 1.4e-12 to 2.0e-12).
 7. Cycle 3's along_map of Sigma^(2) with the transfers -m filled from +m by time reversal against the one computed in
-   full, SG-I/L from (H) and SG-Gamma/W from (HF), to 1e-13 (measured 4.8e-16 and 6.6e-16).
+   full, SG-I/L from (H) and SG-Gamma/W from (HF), to 1e-13 (measured 5.3e-16 and 7.5e-16), with the mirror taken
+   (Tangents._mirrored watched).
 8. Tier 1 at cycle 3: SG-Gamma/W without its lag against SG-I/L from (H), at half filling and on the asymmetric dimer,
-   to 1e-4 relative (measured 2.6e-5 and 3.5e-5, against cycle-3 changes of 1.2e-2 and 1.1e-2). It holds to the
-   transfer box's truncation of R7, which reads Lambda at Omega + O, static beyond the box, and falls as the box grows.
-9. Cycle 4 of the SG and the cycle-based schemes and the linearized options at cycle 3 are refused before any work
-   (cycle 3 of the cycle-based schemes is stage D's, tests/test_hedin_cycles_cycle3_kernels.py).
+   to 1e-4 relative to Sigma^(3) - Sigma^(0) (measured 2.3e-5 and 3.5e-5, against cycle-3 changes Sigma^(3) -
+   Sigma^(2) of 2.2e-2 and 2.1e-2 on the same scale, and 2.2e-16 and 5.4e-7 at cycle 2, where the shifted sums lose
+   the frequencies near the grid's edge). It holds to the transfer box's truncation of R7, which reads Lambda at
+   Omega + O, static beyond the box, and falls as the box grows.
+9. Cycle 4 of the SG and the cycle-based schemes and the SG schemes' linearized options at cycle 3 are refused before
+   any work, each by its own message, and the cycle-based schemes' hartree='linearized' at cycle 3, whose kernels at a
+   copy of the line never reach the linearized line, passes validate (cycle 3 of the cycle-based schemes is stage
+   D's, tests/test_hedin_cycles_cycle3_kernels.py).
+10. The memory model of three cycles on H2/6-31G (N = 4, N_aux = 10) at test_hedin_cycles_tier2's grids: the
+   second-order arrays (second_order_bytes, 0.72 GB) and, for a cycle-based scheme, the inner BSE's Krylov basis and
+   nested blocks (MatsubaraBackend._inner_gmres_bytes) are counted (measured 40, 755 and 1248 MB for two cycles, three
+   SG cycles and three cycle-based cycles), check_memory refuses three cycles by them with a message that names the
+   second-order part, and a refusal leaves the model at two cycles.
 
-Run: python tests/test_hedin_cycles_cycle3.py (35 s on one thread), or under pytest.
+Run: python tests/test_hedin_cycles_cycle3.py (37 s on one thread), or under pytest.
 """
 import os
 import sys
 import warnings
+from decimal import Decimal, localcontext
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
@@ -77,28 +99,35 @@ import copy
 from pyscf import gto, scf
 
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.SingleReference.HedinCycles.matsubara.second_order import SecondTangents, square_weights, tail_divided
+from src.SingleReference.HedinCycles.matsubara.second_order import SecondTangents, _dd4, square_weights, tail_divided
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
-from src.SingleReference.HedinCycles.schemes import gw_level, il_level, start_level
+from src.SingleReference.HedinCycles.schemes import gw_level, il_level, start_level, validate
 
 GRIDS = Grids(beta=5.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
-#: the tangents on a vertex with a box part against central differences (step 1e-5), relative (the kernel at fixed
-#: form on G^(1) without such a vertex measures 4e-10 to 1.4e-9 in test_hedin_cycles_matsubara)
+#: the tangents on a vertex with a box part against central differences (step 1e-5), relative (measured 3.8e-10 to
+#: 4.4e-9)
 FD_TOL = 1e-8
-#: the transfers -m filled from +m against those computed in full, relative (rounding)
+#: the transfers -m filled from +m against those computed in full, relative (rounding: measured up to 1.4e-15)
 MIRROR_TOL = 1e-13
 #: the exact weights against brute-force and finite sums, relative (measured 3.2e-13 and 8.1e-13)
 WEIGHT_TOL = 1e-10
 #: the second-order along-map tangent at O = 0 against fourth-order central differences (step 2.5e-4), relative
-#: (measured 2.2e-12 to 2.7e-10)
+#: (measured 2.9e-12 to 3.0e-10)
 SECOND_FD_TOL = 1e-8
-#: SG-I/L's second derivative against its mirror in the two directions, relative (rounding: measured 2.6e-16)
+#: the second derivative against its mirror in the two directions, relative, for both SG schemes (rounding: measured
+#: 1.7e-16 to 1.0e-15, SG-Gamma/W's since each perturbed coupling has its own tail, milestone 5's review issue 1)
 SYMMETRY_TOL = 1e-14
+#: the weights of two occupied levels 1e-6 Ha apart (beta x = -25) against a brute-force sum, relative: the brute
+#: force's own rounding (terms of 1e-3 cancelling to 1e-10) limits it (measured up to 5.8e-7)
+WEIGHT_NEAR_TOL = 3e-6
+#: the Fermi divided differences of order k = 1 to 3 against 60-digit ones, relative to beta^k (measured up to 1.2e-15,
+#: 3.9e-14 and 5.8e-13 for k = 1, 2, 3, HEDIN_CONFLUENT_BETA)
+DIVIDED_TOL = 1e-11
 #: cycle 3: the tangent of Sigma^(2) at O = 0 against fourth-order central differences (step 2.5e-4), relative, with
-#: the vertex box covering the fermion grid (measured 5.7e-13 to 1.3e-12)
+#: the vertex box covering the fermion grid (measured 1.4e-12 to 2.0e-12)
 CYCLE_THREE_FD_TOL = 1e-9
-#: cycle 3: SG-Gamma/W without its lag against SG-I/L, relative, at beta = 5 with a box of 4 transfers (measured
-#: 2.6e-5 at half filling and 3.5e-5 off it from (H), and the bar is three times the larger)
+#: cycle 3: SG-Gamma/W without its lag against SG-I/L, relative, at beta = 5 with m_vertex = 4 (measured 2.3e-5 at
+#: half filling and 3.5e-5 off it from (H), and the bar is about three times the larger)
 LAG_THREE_TOL = 1e-4
 NAMES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W'}
 
@@ -233,9 +262,75 @@ def check_weights():
                        - tail_divided([np.array(p) for p in pts], beta, M2, L2))
         brute = np.sum(np.prod([1.0 / (iw + p) for p in pts], axis=0) / iw) / beta
         worst = max(worst, abs(ours - brute) / abs(brute))
-    return ok & check(worst < WEIGHT_TOL, 'tail_divided (one to three propagators over the tail, asymmetric ranges): '
+    ok &= check(worst < WEIGHT_TOL, 'tail_divided (one to three propagators over the tail, asymmetric ranges): '
                       'the tails beyond two ranges differ by the finite sum between them, confluent points included',
-                      f'{worst:.1e} relative')
+                f'{worst:.1e} relative')
+    # two occupied levels 1e-6 Ha apart (beta x = -25): one cluster, the derivatives at its mean (HEDIN_CONFLUENT_BETA)
+    near = Line(alg.ctx, np.diag(np.array([-5.0, -5.0 + 1e-6, 1.0, 2.0]) + alg.ctx.mu))
+    nu = (2 * np.arange(-200000, 200000) + 1) * np.pi / beta
+    sub = [0, 1]
+    worst = 0.0
+    for shifts in ((0, 0, 0, 0), (1, 0, 1, 0), (2, 1, 0, 0)):
+        Q = square_weights(near, [np.array([s]) for s in shifts])[0][np.ix_(sub, sub, sub, sub)]
+        props = [1.0 / (1j * (nu[:, None] + 2 * np.pi * s / beta) - near.x[None, sub]) for s in shifts]
+        brute = np.einsum('na,nb,nc,nd->abcd', *props) / beta
+        worst = max(worst, np.abs(Q - brute).max() / np.abs(brute).max())
+    T = tangents.triangle_weights(near, [np.array([0])] * 3)[0][np.ix_(sub, sub, sub)]
+    brute = np.einsum('na,nb,nc->abc', *[1.0 / (1j * nu[:, None] - near.x[None, sub])] * 3) / beta
+    worst = max(worst, np.abs(T - brute).max() / np.abs(brute).max())
+    ok &= check(worst < WEIGHT_NEAR_TOL, 'square and triangle weights of two occupied levels 1e-6 Ha apart '
+                '(beta x = -25) against a brute-force sum', f'{worst:.1e} relative')
+    # the divided differences themselves against 60-digit ones, clusters and the recursion across their border
+    differences = {1: tangents._dd2, 2: tangents._dd3, 3: _dd4}
+    worst = {1: 0.0, 2: 0.0, 3: 0.0}
+    for b in (5.0, 60.0):
+        for xs, shifts in divided_configurations(b, np.random.default_rng(7), 1500):
+            k = len(xs) - 1
+            zs = xs - 2j * np.pi * shifts / b
+            args = [v for x, z in zip(xs, zs) for v in (np.array(x), np.array(z))]
+            err = abs(complex(differences[k](*args, b)) - fermi_divided_reference(xs, shifts, b)) / b ** k
+            worst[k] = max(worst[k], err if np.isfinite(err) else np.inf)
+    return ok & check(max(worst.values()) < DIVIDED_TOL, 'the Fermi divided differences of orders 1 to 3 against '
+                      '60-digit ones (3000 configurations at beta = 5 and 60, spacings 1e-10 to 1 over beta)',
+                      f'{worst[1]:.1e} beta, {worst[2]:.1e} beta^2, {worst[3]:.1e} beta^3')
+
+
+def fermi_divided_reference(xs, shifts, beta, digits=60):
+    """f[z_0, ..., z_k] at z = x - 2 pi i s / beta with the values f(x) (f is periodic in 2 pi i / beta), by the
+    recursion in `digits`-digit decimals, the complex numbers as (real, imaginary) pairs."""
+    with localcontext() as context:
+        context.prec = digits
+        b = Decimal(beta)
+        pi = Decimal('3.14159265358979323846264338327950288419716939937510582097494459230781640628620899863')
+        values = [(1 / ((b * Decimal(float(x))).exp() + 1), Decimal(0)) for x in xs]
+        nodes = [(Decimal(float(x)), -2 * pi * int(n) / b) for x, n in zip(xs, shifts)]
+        for level in range(1, len(xs)):
+            step = []
+            for i in range(len(values) - 1):
+                re, im = values[i][0] - values[i + 1][0], values[i][1] - values[i + 1][1]
+                dr, di = nodes[i][0] - nodes[i + level][0], nodes[i][1] - nodes[i + level][1]
+                size = dr * dr + di * di
+                step.append(((re * dr + im * di) / size, (im * dr - re * di) / size))
+            values = step
+        return complex(float(values[0][0]), float(values[0][1]))
+
+
+def divided_configurations(beta, rng, count):
+    """(levels, shifts) of `count` divided differences of order 1 to 3: points around deep occupied levels, mu and
+    virtual levels, spaced from 1e-10 / beta to 1 / beta, a third of them with one point moved about 3 / beta away and
+    a third with one point at another shift."""
+    out = []
+    for _ in range(count):
+        k = int(rng.integers(1, 4))
+        centre = rng.choice([-30.0, -8.0, -1.0, 0.0, 0.7, 6.0, 25.0]) / beta
+        xs = centre + 10.0 ** rng.uniform(-10, 0) / beta * rng.normal(size=k + 1)
+        if rng.uniform() < 0.3:
+            xs[rng.integers(0, k + 1)] += 3 * rng.normal() / beta
+        shifts = np.zeros(k + 1, dtype=int)
+        if rng.uniform() < 0.3:
+            shifts[rng.integers(0, k + 1)] = rng.integers(1, 3)
+        out.append((xs, shifts))
+    return out
 
 
 def cycle_two_pieces(alg, scheme, start):
@@ -269,8 +364,9 @@ def check_second_order_fd():
         for start in ('H', 'HF'):
             alg = MatsubaraBackend(system, start, g)
             N, nb = alg.ctx.N, len(g.boson_m)
-            Z = np.random.default_rng(2).normal(size=(N, N))
-            Z = Z + Z.T
+            rng = np.random.default_rng(2)
+            Z = rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))
+            Z = Z + Z.conj().T                           # Hermitian but not symmetric: a transposed Z would show
             static = np.zeros((nb, 1, N, N), dtype=complex)
             static[g.boson_index(0), 0] = Z
             outer = ThreePoint(alg.ctx, False, static)
@@ -295,24 +391,21 @@ def check_second_order_fd():
 
 def check_second_order_symmetry():
     ok = True
-    asym = {}
+    g = Grids(beta=5.0, n_fermion=32, n_vertex=4, m_boson=32, m_vertex=2)
     for start in ('H', 'HF'):
-        for scheme, mbs in (('sg_il', (32,)), ('sg_gw', (32, 64) if start == 'H' else ())):
-            for mb in mbs:
-                g = Grids(beta=5.0, n_fermion=32, n_vertex=4, m_boson=mb, m_vertex=2)
-                alg = MatsubaraBackend(dimer(), start, g)
-                X, legs = cycle_two_pieces(alg, scheme, start)
-                Y = ThreePoint(alg.ctx, False, np.stack([legs.vertex.static_at(m) for m in g.boson_m]))
-                res = SecondTangents(alg, legs, Y, legs_term=False).along_map(X)
-                dyn = np.stack([res[k][1] for k in range(len(g.vertex_m))])            # (O, Omega, z, y, n, N, N)
-                asym[start, scheme, mb] = (np.abs(dyn - np.transpose(dyn, (1, 0, 3, 2, 4, 5, 6))).max()
-                                           / np.abs(dyn).max())
-    for start in ('H', 'HF'):
-        ok &= check(asym[start, 'sg_il', 32] < SYMMETRY_TOL, f'({start}) SG-I/L: the second derivative along the map '
-                    'is symmetric in its two directions and transfers', f'{asym[start, "sg_il", 32]:.1e} relative')
-    a32, a64 = asym['H', 'sg_gw', 32], asym['H', 'sg_gw', 64]
-    return ok & check(a64 < a32 / 3, '(H) SG-Gamma/W: its asymmetry, the boson grid\'s truncation of the coupling, '
-                      'falls as the grid grows', f'{a32:.1e} at m_boson = 32, {a64:.1e} at 64')
+        for scheme in ('sg_il', 'sg_gw'):
+            alg = MatsubaraBackend(dimer(), start, g)
+            X, legs = cycle_two_pieces(alg, scheme, start)
+            Y = ThreePoint(alg.ctx, False, np.stack([legs.vertex.static_at(m) for m in g.boson_m]))
+            res = SecondTangents(alg, legs, Y, legs_term=False).along_map(X)
+            dyn = np.stack([res[k][1] for k in range(len(g.vertex_m))])                # (O, Omega, z, y, n, N, N)
+            box = g.boson_index(g.vertex_m)
+            static = np.stack([res[k][0][box] for k in range(len(g.vertex_m))])        # (O, Omega, z, y, N, N)
+            asym = max(np.abs(dyn - np.transpose(dyn, (1, 0, 3, 2, 4, 5, 6))).max() / np.abs(dyn).max(),
+                       np.abs(static - np.transpose(static, (1, 0, 3, 2, 4, 5))).max() / np.abs(static).max())
+            ok &= check(asym < SYMMETRY_TOL, f'({start}) {NAMES[scheme]}: the second derivative along the map is '
+                        'symmetric in its two directions and transfers (box and static parts)', f'{asym:.1e} relative')
+    return ok
 
 
 def shifted_run(alg, H):
@@ -335,13 +428,15 @@ def check_cycle_three_tangent_fd():
                                ('HF', 'sg_gw', False)):
         alg = MatsubaraBackend(dimer(), start, g)
         N, nb = alg.ctx.N, len(g.boson_m)
-        Z = np.random.default_rng(2).normal(size=(N, N))
+        rng = np.random.default_rng(2)
+        Z = rng.normal(size=(N, N)) + 1j * rng.normal(size=(N, N))
+        Z = 0.5 * (Z + Z.conj().T)                       # Hermitian, so that Z + Z^dagger below is 2 Z
         static = np.zeros((nb, 1, N, N), dtype=complex)
-        static[g.boson_index(0), 0] = Z + Z.T
+        static[g.boson_index(0), 0] = Z + Z.conj().T
         tan = tangents.Tangents(alg, tangents.Seed(alg.line0, ThreePoint(alg.ctx, False, static)))(
             run_cycles(alg, scheme, start, 2, lag=lag).sigmas[2])
         ours = tan.static[g.boson_index(0), 0][None] + tan.dyn[g.m_vertex, 0]
-        vals = {s: run_cycles(shifted_run(alg, s * (Z + Z.T)), scheme, start, 2, lag=lag).sigmas[2].at_grid()
+        vals = {s: run_cycles(shifted_run(alg, s * (Z + Z.conj().T)), scheme, start, 2, lag=lag).sigmas[2].at_grid()
                 for s in (eta, -eta, 2 * eta, -2 * eta)}
         fd = (8 * (vals[eta] - vals[-eta]) - (vals[2 * eta] - vals[-2 * eta])) / (12 * eta)
         err = np.abs(ours - fd).max() / np.abs(fd).max()
@@ -358,16 +453,23 @@ def check_cycle_three_mirror():
         alg = MatsubaraBackend(dimer(), start, GRIDS)
         hist = run_cycles(alg, scheme, start, 2)
         legs = hist.l1 if scheme == 'sg_il' else hist.legs
-        saved = tangents.USE_TRANSFER_SYMMETRY
+        saved, spy, taken = tangents.USE_TRANSFER_SYMMETRY, tangents.Tangents._mirrored, []
         try:
+            def recording(self, *args):
+                taken.append(spy(self, *args))
+                return taken[-1]
+            tangents.Tangents._mirrored = recording
             filled = alg.along_map(hist.sigmas[2], legs)
+            tangents.Tangents._mirrored = spy
             tangents.USE_TRANSFER_SYMMETRY = False
             computed = alg.along_map(hist.sigmas[2], legs)
         finally:
             tangents.USE_TRANSFER_SYMMETRY = saved
+            tangents.Tangents._mirrored = spy
         err = np.abs(filled.dyn - computed.dyn).max() / np.abs(computed.dyn).max()
-        ok &= check(err < MIRROR_TOL, f'({start}) {NAMES[scheme]}: cycle 3\'s along_map of Sigma^(2) with the '
-                    'transfers -m filled from +m equals the one computed in full', f'{err:.1e} relative')
+        ok &= check(err < MIRROR_TOL and any(taken), f'({start}) {NAMES[scheme]}: cycle 3\'s along_map of Sigma^(2) '
+                    'with the transfers -m filled from +m equals the one computed in full', f'{err:.1e} relative, '
+                    f'mirror taken {sum(taken)} of {len(taken)} times')
     return ok
 
 
@@ -387,10 +489,11 @@ def check_cycle_three_lag_identity():
         for n in (2, 3):
             s_il = il.sigmas[n].at_grid()
             err.append(np.abs(un.sigmas[n].at_grid() - s_il).max() / np.abs(s_il - il.sigmas[0].at_grid()).max())
-        change = np.abs(il.sigmas[3].at_grid() - il.sigmas[2].at_grid()).max()
+        change = (np.abs(il.sigmas[3].at_grid() - il.sigmas[2].at_grid()).max()
+                  / np.abs(il.sigmas[3].at_grid() - il.sigmas[0].at_grid()).max())
         ok &= check(err[1] < LAG_THREE_TOL, f'dimer {label} (H): SG-Gamma/W without its lag = SG-I/L at cycle 3, to '
                     'the transfer box\'s truncation', f'{err[1]:.1e} relative at cycle 3 ({err[0]:.1e} at cycle 2), '
-                    f'the cycle-3 change {change:.1e}')
+                    f'the cycle-3 change {change:.1e} on the same scale')
     return ok
 
 
@@ -398,15 +501,64 @@ def check_cycle_limits():
     """The cycles the engine has no tangents for are refused before any work."""
     alg = MatsubaraBackend(dimer(), 'H', GRIDS)
     refused = []
-    for scheme, cycles, kwargs in (('sg_il', 4, {}), ('cb_gw', 4, {}), ('sg_gw', 3, {'hartree': 'linearized'}),
-                                   ('sg_gw', 3, {'screening': 'linearized'})):
+    for scheme, cycles, kwargs, text in (('sg_il', 4, {}, 'up to cycle 3'), ('cb_gw', 4, {}, 'up to cycle 3'),
+                                         ('sg_gw', 3, {'hartree': 'linearized'}, 'run up to cycle 2'),
+                                         ('sg_gw', 3, {'screening': 'linearized'}, 'run up to cycle 2')):
         try:
             run_cycles(alg, scheme, 'H', cycles, **kwargs)
             refused.append(False)
-        except (NotImplementedError, ValueError):
-            refused.append(True)
-    return check(all(refused), 'SG and cycle-based cycle 4 and the linearized options at cycle 3 are refused before '
-                 'any work', f'{sum(refused)} of {len(refused)} refused')
+        except (NotImplementedError, ValueError) as err:     # the refusal's own message, not a later failure
+            refused.append(text in str(err))
+    try:                                                     # the cycle-based kernels never reach the linearized line
+        validate('cb_gw', 'H', 3, hartree='linearized')
+        allowed = True
+    except ValueError:
+        allowed = False
+    return check(all(refused) and allowed, 'SG and cycle-based cycle 4 and the SG schemes\' linearized options at '
+                 'cycle 3 are refused before any work, by their own messages, and the cycle-based schemes\' Hartree '
+                 'option at cycle 3 is not', f'{sum(refused)} of {len(refused)} refused, cycle-based allowed: '
+                 f'{allowed}')
+
+
+def check_memory_three_cycles():
+    """The memory model of three cycles: the second-order arrays (second_order_bytes, 0.72 GB on H2/6-31G at
+    test_hedin_cycles_tier2's grids) and, for a cycle-based scheme, the inner BSE's
+    (MatsubaraBackend._inner_gmres_bytes) are counted, check_memory refuses by them, and a refusal leaves the model as
+    it was."""
+    from src.Base.utils.parallel import memory
+    h2 = from_pyscf(scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='6-31g', verbose=0)).run(conv_tol=1e-12),
+                    'H2/6-31G', spin_adapted=True)
+    tier2 = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
+    alg = MatsubaraBackend(h2, 'HF', tier2)
+    second = alg._second_order_bytes(3) / 1e9
+    sizes = [sum(alg._memory_parts(c, f)[:3]) for c, f in ((2, False), (3, False), (3, True))]
+    saved = memory.allocation_max_memory_mb
+    outcome = []
+    try:
+        for allowance, scheme in ((0.5 * (sizes[0] + sizes[1]), 'sg_gw'), (0.5 * (sizes[1] + sizes[2]), 'cb_gw'),
+                                  (0.5 * (sizes[1] + sizes[2]), 'sg_gw')):
+            memory.allocation_max_memory_mb = lambda default=None, a=allowance: a
+            try:
+                alg.check_memory(3, scheme)
+                outcome.append('passed')
+            except ValueError as err:
+                outcome.append('refused, second order named' if 'second-order' in str(err) else 'refused')
+        alg2 = MatsubaraBackend(h2, 'HF', tier2)
+        memory.allocation_max_memory_mb = lambda default=None, a=0.5 * (sizes[0] + sizes[1]): a
+        try:
+            alg2.check_memory(3, 'sg_gw')
+        except ValueError:
+            pass
+        alg2.check_memory(2)                                 # passes: the refusal left the model at two cycles
+        kept = alg2._cycles == 2
+    finally:
+        memory.allocation_max_memory_mb = saved
+    ok = check(abs(second - 0.72) < 0.04 and sizes[0] < sizes[1] < sizes[2], 'the three-cycle memory model adds the '
+               'second-order arrays (0.72 GB on H2/6-31G) and, at fixed form, the inner BSE',
+               f'{second:.2f} GB, {sizes[0]:.0f}, {sizes[1]:.0f}, {sizes[2]:.0f} MB in all')
+    return ok & check(outcome == ['refused, second order named', 'refused, second order named', 'passed'] and kept,
+                      'check_memory refuses three cycles by those arrays (the cycle-based schemes by their inner BSE '
+                      'too) and a refusal leaves the model at two cycles', f'{outcome}, model kept: {kept}')
 
 
 def run():
@@ -429,6 +581,8 @@ def run():
     ok &= check_cycle_three_lag_identity()
     print('\n-- 9. the cycles beyond the engine')
     ok &= check_cycle_limits()
+    print('\n-- 10. the memory model of three cycles')
+    ok &= check_memory_three_cycles()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

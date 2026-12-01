@@ -416,7 +416,7 @@ def check_refusals():
     # check_memory's refusal names its three parts, and suggests a smaller tile only where the fixed parts leave room
     alg, messages = MatsubaraBackend(he, 'HF', SMALL), []
     for parts in ((3000.0, 500.0, 500.0, 2000.0), (3000.0, 1500.0, 1000.0, 2000.0)):
-        alg._memory_parts = lambda parts=parts: parts
+        alg._memory_parts = lambda *args, parts=parts: parts
         try:
             alg.check_memory(2)
             messages.append('')

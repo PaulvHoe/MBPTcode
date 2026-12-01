@@ -11,6 +11,9 @@ The map of the package:
     backend.py    MatsubaraBackend, the operations of algebra.py: lines and their model sums, the
                   three-point objects, the tails of the frequency sums, the BSEs, Kernel, the w_order
     tangents.py   the tangent engine: the derivative along the map and the kernels at fixed form
+    second_order.py  the second-order tangents of cycle 3: SecondTangents along the map (the SG schemes) and
+                  GeneralSecondTangents at fixed form (the cycle-based schemes' kernels of kernels), with the
+                  exact sums of up to four propagators and the tails of a line perturbed twice
     quasiparticles.py  quasiparticle energies of a cycle by Pade continuation, with its checks
 
 See docs/methods/hedin-cycles.md, section "The Matsubara backend".
