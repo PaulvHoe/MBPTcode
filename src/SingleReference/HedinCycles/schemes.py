@@ -155,8 +155,8 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     (Sigma_H[G^(n-1)] in place of Sigma_H[G^(n-2)] in both Lambda pieces). That cycle is SG-I/L
     exactly (the test of the lag), and lag=False is refused for the other schemes. A backend built on
     a start line (one with start_name, the Matsubara backend) refuses any other start, a backend with check_cycles
-    (the Matsubara backend) refuses, before any work, the cycles whose tangents it does not have (the SG schemes run
-    up to cycle 3, the cycle-based schemes up to cycle 2), and a backend with check_memory (the Matsubara backend)
+    (the Matsubara backend) refuses, before any work, the cycles whose tangents it does not have (every scheme runs
+    up to cycle 3), and a backend with check_memory (the Matsubara backend)
     a run that would not fit this job's memory.
 
     hartree='line' (the default) builds the Hartree term of cycle n on G^(n-1). hartree='linearized' builds

@@ -321,8 +321,8 @@ derivative alone is symmetric in its two directions and transfers, exactly for S
 truncation of the coupling for SG-Γ/W. Its einsums of three or more factors take a contraction path
 (`optimize=True`), which cut its time two to three times on H2/STO-3G.
 
-**Cycle 3 of the SG schemes (milestone 5, stage C).** The SG schemes run three cycles, and the cycle-based schemes
-two (`MatsubaraBackend.check_cycles` refuses more before any work). Cycle 3 differentiates cycle 2 along the map,
+**Cycle 3 of the SG schemes (milestone 5, stage C).** Every scheme runs three cycles (`MatsubaraBackend.check_cycles`
+refuses a fourth before any work). Cycle 3 of the SG schemes differentiates cycle 2 along the map,
 and three more rules make that possible. Throughout, Ω is the inner transfer (the vertex's own), O the outer transfer
 of the tangent, ν a fermion frequency, Y the legs' vertex and Z the seed of the outer tangent.
 - The tangent of an along-map result, SG-I/L's X^(2) = along_map(Σ^(1), L^(1)) and SG-Γ/W's Λ^(1), is
@@ -345,9 +345,21 @@ of the tangent, ν a fermion frequency, Y the legs' vertex and Z the seed of the
 Cycle 3 adds two truncations of its own. Where a Dyson line is perturbed (G^(1) inside Σ^(2)), its direction
 Y + δ(Σ^(1) − Σ^(0)) depends on ν only on the vertex box, so beyond the box the line's response carries the static
 part of δΣ^(1) alone. In Σ^(2)'s tangent on the asymmetric dimer that is 1.7e-4 relative at a box of 8 of 16 fermion
-frequencies, the same at 32, and nothing once the box covers the fermion grid. Second, without the lag, R7 reads Λ at
+frequencies, the same at 32, and nothing once the box covers the fermion grid. More broadly, the box's fermion extent
+enters cycle 3 at the fourth order in the interaction: G^(2)'s self-energy holds its vertex's frequency-dependent part
+only on the box, and cycle 3 sums G^(2)'s density over every frequency (its Hartree-Fock term), as it sums the Dyson
+lines' responses. On the asymmetric dimer at β = 5 (16 fermion frequencies), Σ^(3) at a box of 8 minus Σ^(3) at a box
+covering the grid scales as U^3.99 from `'HF'` and U^3.98 from `'H'` between U = 0.1 and 0.05 (8e-10 and 1.6e-9 at
+U = 0.1), where cycle 2 does not depend on the box at the lowest frequencies at all. From `'H'` that is cycle 3's first wrong order anyway, but from `'HF'` cycle 3
+is exact through U⁴ only when the box covers the fermion grid: the dimer's Tier 4 at cycle 3 (ADA job 1263566, β = 20,
+64 fermion frequencies, a box of 8 by 32) gives slopes between U = 0.1 and 0.05 of 3.3 to 4.4 from `'HF'` where 5 is
+due, about a quarter of cycle 2's U⁴ coefficient left, and 3.5 to 3.8 from `'H'` (U⁴ leading, with a large U⁵ term of
+the other sign). Second, without the lag, R7 reads Λ at
 Ω + O, which is static beyond the transfer box where SG-I/L needs no such reading. SG-Γ/W without its lag therefore
-equals SG-I/L at cycle 3 only up to that truncation, which falls as the transfer box grows. Two smaller effects:
+equals SG-I/L at cycle 3 only up to that truncation, which falls as the transfer box grows (ADA job 1263566, β = 5, 64
+boson frequencies, boxes of 4 to 32 transfers: from `'H'` 3.6e-5 to 1.7e-6 off half filling and 2.3e-5 to 1.7e-6 at
+it, from `'HF'` 1.8e-4 to 1.6e-5 off half filling, where a floor of the boson grid's truncation remains, 1.4e-5 at half
+filling from a box of 4 on, 5.8e-5 with 32 boson frequencies). Two smaller effects:
 time reversal fills the transfers −m from +m at cycle 3 too (to 5e-16), and the gauge direction Y = iΩ at Ω ≠ 0
 (cycle 2's check) holds Σ^(2)'s tangent only up to the fermion grid's edge of G^(1), which is its model beyond the
 grid while the tangent of Σ^(1) is the functional's (7.3e-5 and 2.1e-5 absolute at 16 and 24 fermion
@@ -361,6 +373,37 @@ the peak resident memory from 0.17 to 0.95 GB. 35 of the 41 s go to the second-o
 products. `check_memory` counts the second-order arrays of a three-cycle run (`second_order.second_order_bytes`,
 0.72 GB on H2/6-31G, with (2 m_vertex + 1)(2 m_boson + 1) N_aux³ N² complex numbers three times and N_aux⁴ twice
 the largest), and the workers with them.
+
+**Cycle 3 of the cycle-based schemes (milestone 5, stage D).** Cycle 3 applies K2 = δS2/δG at G^(2), and S2 holds a
+vertex solved with the frequency-dependent K1 = δS1/δG (the Γ/W route) or K1 applied to L (the I/L route), so each
+application of K2 along a direction Z needs the tangent of that vertex: with Γ = B + x and x = K1 G Γ G,
+
+(1 − K1 G G) δx = δ_Z (K1 G Γ G) with Γ held fixed on the right,
+
+an inner GMRES per outer transfer O (R4, `Tangents._solve_vertex_dynamic`, through `backend.bse_gmres`, the solver of
+the vertex BSE at fixed form), and the I/L route's K1 L needs that right-hand side plus K1 G (δΓ) G (R5,
+`Tangents._apply_kernel_dynamic`). The right-hand side is the second derivative of S1 at the line,
+D²S1[G Γ G, G Z G] + DS1[G (Z G Γ + Γ G Z) G], given by `second_order.GeneralSecondTangents`: stage B's engine on a
+line with a frequency-dependent self-energy (a copy of G^(2)) and an inner (Γ) and an outer (Z) direction that both
+have a part on the vertex box. A chain of up to four propagators is summed as the model line's exact sum with the
+directions' static parts, except over the window of frequencies where a propagator differs from its model or a
+direction meets its box part, where the chain is summed in full (`GeneralSecondTangents._chain_sum`). A vertex tangent
+at the outer transfer O meets K1 as a pair at the fermion transfer w + O, which K1.apply takes and returns there
+(`Tangents._shifted_apply`): its part where w + O leaves the boson grid or the box is dropped, the analogue of R7's
+reading of Λ at Ω + O. A process forked over the transfers runs the engines nested in its own in order
+(`tangents._IN_WORKER`), so that cycle 3's inner solves never fork again.
+
+Checked (`tests/test_hedin_cycles_cycle3_kernels.py`): the general engine at O = 0 against fourth-order central
+differences of K1.apply on the shifted line, both routes and starts, static and box Z (6.5e-13 to 1.7e-10), and its
+symmetry in the two directions at O ≠ 0 for the I/L route (to rounding), the cycle-3 kernel at Ω = 0 against
+fourth-order differences of S2, both routes, starts and kinds of Z, the BSEs solved to 1e-13 (3.3e-12 to 1.1e-11), its
+transfers −m filled from +m (to rounding) and two forked workers against one (bitwise). Cycle 2 stays bitwise that of
+0e463be. End to end, on the asymmetric dimer at β = 5 with 8 fermion and 32 boson frequencies and a box of 8 by 5:
+cycle 3 of cycle-based Γ/W takes 20 s from `'H'` (13 s on two forked workers, bitwise the same) and of cycle-based I/L
+64 s, against 0.3 s for two cycles, and the two routes differ at cycle 3 by 2.3e-4 relative to Σ^(3) − Σ^(0)
+(6.6e-6 at cycle 2), against a cycle-3 change of 4.7e-3. Like the SG lag identity at cycle 3, this is to be read
+against the transfer box, which the vertex tangents leave at w + O: the box scan is an ADA run. Two thirds of the time
+go to the general engine's chains over the window, which are many small matrix products.
 
 **The BSEs.** A static kernel (Hartree and exchange, the start's) makes the BSE a pair-space solve at
 every Ω. A kernel at fixed form depends on frequency: Γ^Q = B^Q + x^Q with x = K G (B + x) G is solved by
@@ -580,8 +623,8 @@ unknown `w_order`, an `n_workers` that is not None or a positive integer, a `hed
 with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a
 vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
-degenerate and half filled), and through `check_cycles` the cycles it has no tangents for (an SG scheme beyond
-cycle 3, a cycle-based scheme beyond cycle 2, a `NotImplementedError`), before any cycle. Before a run of two or
+degenerate and half filled), and through `check_cycles` the cycles it has no tangents for (any scheme beyond
+cycle 3, a `NotImplementedError`), before any cycle. Before a run of two or
 more cycles, `run_cycles` calls
 `MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
 at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 10 arrays of one block of boson
@@ -828,11 +871,22 @@ differences of cycles 1 and 2 rerun on the shifted start line, with the vertex b
 SG-I/L, SG-Γ/W and SG-Γ/W without its lag (to 1e-9, measured 5.7e-13 to 1.2e-12). Cycle 3's `along_map` with the
 transfers −m filled from +m against the one computed in full (to 1e-13, measured 4.8e-16 and 6.6e-16). SG-Γ/W
 without its lag against SG-I/L at cycle 3 from `'H'` (to 1e-4, measured 2.6e-5 at half filling and 3.5e-5 off it,
-against cycle-3 changes of 1e-2). The refusals of SG cycle 4, cycle-based cycle 3 and the linearized options at
-cycle 3. Measured outside the file: the lag identity at cycle 3 falls as the transfer box grows (2.6e-5 to 1.4e-5 at
-half filling from `'H'`, 1.7e-4 to 8.2e-5 off it from `'HF'`, for boxes of 4 and 8 transfers) and does not move when
-the boson grid doubles off half filling. Reading Λ at Ω in place of Ω + O in R7 gives 7.6e-4, and leaving out R7's
-Hartree feedback 7.7e-3.
+against cycle-3 changes of 1e-2). The refusals of cycle 4, of the SG and of the cycle-based schemes, and of the
+linearized options at cycle 3. Measured outside the file: the lag identity at cycle 3 falls as the transfer box grows
+(2.6e-5 to 1.4e-5 at half filling from `'H'`, 1.7e-4 to 8.2e-5 off it from `'HF'`, for boxes of 4 and 8 transfers) and
+does not move when the boson grid doubles off half filling. Reading Λ at Ω in place of Ω + O in R7 gives 7.6e-4, and
+leaving out R7's Hartree feedback 7.7e-3.
+
+`tests/test_hedin_cycles_cycle3_kernels.py` (fast, 54 s, milestone 5, stage D): the cycle-based schemes' kernels of
+kernels on the asymmetric dimer's G^(1) at β = 5. `GeneralSecondTangents` at O = 0 against fourth-order central
+differences (step 2.5e-4) of K1.apply(Y) on the line shifted along Z, for an inner direction Y with a static and a box
+part, the Γ/W route from `'H'` and the I/L route from `'HF'`, static and box Z (to 1e-8, measured 5.2e-13 to 4.7e-11),
+and its symmetry in the two directions and transfers with Z = Y at O ≠ 0 for the I/L route (to 1e-14, measured
+8.8e-17). The cycle-3 kernel K2 at Ω = 0 against fourth-order central differences of S2 with the BSEs solved to 1e-13,
+the Γ/W route from `'H'` along a static Z and the I/L route from `'HF'` along a box Z (to 1e-9, measured 1.1e-11 and
+7.9e-12). The cycle-3 kernel along a real symmetric direction with the transfers −m filled from +m against the same
+computed in full, both routes from `'H'` (to 1e-13, measured 2.2e-15 and 9.2e-16), and with two forked workers against
+one, bitwise.
 
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
@@ -1067,11 +1121,16 @@ vertex box, at 1e-4).
 
 ## What it leaves out
 
-- Cycle 4 and beyond on the Matsubara axis, and cycle 3 of the cycle-based schemes (milestone 5, stage D, the
-  tangent of a vertex solved with a frequency-dependent kernel and the kernels of a kernel), refused before any work.
-  Cycle 3 of the SG schemes is written (stages A to C) but has not run beyond the two-orbital models and H2/6-31G:
-  its second-order pair densities make it about 570 times cycles 1 and 2 on H2/6-31G, and the dimer's Tier 4 at
-  cycle 3 and the lag identity on larger boxes are still to run on ADA.
+- Cycle 3's full order from `'HF'` with a vertex box that leaves part of the fermion grid out (the box's fermion
+  extent enters cycle 3 at U⁴): a treatment of the vertex's frequency dependence beyond the box, or a box over the
+  whole grid, which costs its fermion count over the box's.
+- Cycle 4 and beyond on the Matsubara axis, refused before any work. Cycle 3 of every scheme is written (stages A
+  to D) but has not run beyond the two-orbital models, H2/6-31G and He/cc-pVDZ (6 to 11 minutes on 7 cores at the Tier
+  2 grids, 1500 to 3100 times cycles 1 and 2, ADA job 1263566): the SG schemes' second-order pair densities make
+  it about 570 times cycles 1 and 2 on H2/6-31G, and the cycle-based schemes' nested solves 70 to 200 times on the
+  dimer's small grids. The dimer's Tier 4 at cycle 3, the two identities at cycle 3 (the SG lag identity and
+  cycle-based Γ/W against cycle-based I/L) on larger boxes, and Tier 2 of the cycle-based schemes at cycle 3 are still
+  to run on ADA.
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
   active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, excitation energies, the
   comparison with explicit second- and third-order self-energies, and the comparison with the BSE(2) routes.

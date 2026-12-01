@@ -597,17 +597,13 @@ class MatsubaraBackend:
                              f'or a smaller vertex box), fewer Coulomb factors,{tile} or more memory')
 
     def check_cycles(self, scheme, cycles):
-        """Refuse, before any work, the cycles whose tangents the engine does not have: the SG schemes run up to cycle 3
-        (cycle 4 differentiates cycle 3's along-map results, a third order along the map with second-order tangents of
-        objects on G^(1)), the cycle-based schemes up to cycle 2 (cycle 3 differentiates vertices solved with a
-        frequency-dependent kernel, milestone 5's stage D)."""
-        limit = 3 if scheme in ('sg_il', 'sg_gw') else 2
-        if cycles > limit:
-            raise NotImplementedError(f'the Matsubara backend runs {scheme!r} up to cycle {limit}: '
-                                      + ('cycle 4 differentiates the along-map results of cycle 3, whose tangents are '
-                                         'not written' if limit == 3 else
-                                         'cycle 3 differentiates vertices solved with a frequency-dependent kernel, '
-                                         'whose tangents are not written'))
+        """Refuse, before any work, the cycles whose tangents the engine does not have: every scheme runs up to cycle 3.
+        Cycle 4 differentiates cycle 3's objects: along the map (the SG schemes) a third order with second-order
+        tangents of objects on G^(1), at fixed form (the cycle-based schemes) the kernel of a kernel of a kernel."""
+        if cycles > 3:
+            raise NotImplementedError(f'the Matsubara backend runs {scheme!r} up to cycle 3: cycle 4 differentiates '
+                                      'the objects of cycle 3 (along-map results, or kernels of kernels at fixed form), '
+                                      'whose tangents are not written')
 
     # ------------------------------------------------------------------ one-particle
     def zero_self_energy(self):
@@ -678,7 +674,6 @@ class MatsubaraBackend:
         transfer at once. x has a static part on the boson grid and a part on the vertex box, so beyond the
         transfer box the vertex is static. A solve above Numerics.hedin.bse_tol after its bse_max_iter
         iterations keeps its result and raises the flag 'hedin_bse_not_converged'."""
-        hedin = self.numerics.hedin
         ctx, g = self.ctx, self.grids
         N, naux = ctx.N, ctx.naux
         s_shape = (len(g.boson_m), naux, N, N)
@@ -699,8 +694,19 @@ class MatsubaraBackend:
 
         size = ns + int(np.prod(d_shape))
         rhs = flat(K.apply(three_point(np.zeros(size, dtype=complex), bare=True)))
-        A = LinearOperator((size, size), dtype=complex,
-                           matvec=lambda v: v - flat(K.apply(three_point(v, bare=False))))
+        x = self.bse_gmres(lambda v: v - flat(K.apply(three_point(v, bare=False))), rhs,
+                           'the BSE of a kernel at fixed form')
+        sol = three_point(x, bare=False)
+        return ThreePoint(ctx, True, sol.static, sol.dyn, ('solve_vertex', G, K))
+
+    def bse_gmres(self, matvec, rhs, what):
+        """The solution of matvec(x) = rhs by GMRES to the relative residual Numerics.hedin.bse_tol in at most its
+        bse_max_iter iterations, restarted every HEDIN_BSE_RESTART. A solve that stops short keeps its result and
+        raises the flag 'hedin_bse_not_converged', naming `what` was solved (the BSE of a kernel at fixed form, and
+        from cycle 3 on its tangent, Tangents._kernel_solve)."""
+        hedin = self.numerics.hedin
+        size = len(rhs)
+        A = LinearOperator((size, size), dtype=complex, matvec=matvec)
         # scipy counts maxiter in restart cycles: bse_max_iter counts the inner iterations, so whole
         # cycles of HEDIN_BSE_RESTART first and the remainder as one shorter cycle from where they stopped
         restart = min(HEDIN_BSE_RESTART, hedin.bse_max_iter)
@@ -711,10 +717,9 @@ class MatsubaraBackend:
         if info != 0:
             residual = np.linalg.norm(A.matvec(x) - rhs) / np.linalg.norm(rhs)
             flag('hedin_bse_not_converged',
-                 f'the BSE of a kernel at fixed form stopped at the relative residual {residual:.1e} '
-                 f'(tolerance {hedin.bse_tol:.0e})', HedinBSEWarning)
-        sol = three_point(x, bare=False)
-        return ThreePoint(ctx, True, sol.static, sol.dyn, ('solve_vertex', G, K))
+                 f'{what} stopped at the relative residual {residual:.1e} (tolerance {hedin.bse_tol:.0e})',
+                 HedinBSEWarning)
+        return x
 
     def solve_l(self, G, K):
         vertex = self.solve_vertex(G, K)

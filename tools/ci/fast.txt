@@ -585,3 +585,4 @@ pytest test_hedin_cycles_one_electron.py  # 26 to 44 s on one thread, 43 s under
 pytest test_hedin_cycles_size_consistency.py  # 11 s on one thread
 # the Hedin cycles' cycle 3 (milestone 5), stages A and B: the tangents of a self-energy and a polarizability built on a vertex with a part on the vertex box, the mirrored transfers, the exact four-propagator and tail weights, the second-order tangent along the map against finite differences at O = 0 and its symmetry at O != 0
 pytest test_hedin_cycles_cycle3.py  # 35 s on one thread
+pytest test_hedin_cycles_cycle3_kernels.py  # 54 s on one thread (two forked workers for a few seconds)

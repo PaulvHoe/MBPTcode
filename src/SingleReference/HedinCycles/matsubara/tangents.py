@@ -46,7 +46,11 @@ box). The vertices inside a functional differentiated at cycle 2 are static (tho
 kernels at fixed form of cycle 2 differentiate). From cycle 3 on (the SG schemes, milestone 5) they have a part on the
 vertex box (cycle 2's along-map results and SG-Gamma/W's Gamma^(2)), and their tangents are second order along the map
 (_along_map through second_order.SecondTangents, _sg_vertex), vertex tangents with a part on the box of their own
-(BoxVertexTangent), which the self-energy's and the polarizability's tangents meet on the box.
+(BoxVertexTangent), which the self-energy's and the polarizability's tangents meet on the box. At fixed form (the
+cycle-based schemes' cycle 3, stage D) a vertex solved with a frequency-dependent kernel, and such a kernel applied to
+L, have tangents through an inner GMRES and the second derivative of the kernel's level functional
+(_solve_vertex_dynamic, _apply_kernel_dynamic, second_order.GeneralSecondTangents), and a process forked over the
+transfers runs the engines nested in its own in order (_IN_WORKER).
 """
 import threading
 
@@ -64,6 +68,10 @@ from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 #: Fill the transfers -m of the vertex box from +m where time reversal allows it (Tangents._mirrored). A switch for
 #: the tests, which compare the filled box with the computed one.
 USE_TRANSFER_SYMMETRY = True
+
+#: True in a process forked by Tangents._each_transfer: its own transfers then run in order there, never forked again
+#: (the tangents of cycle 3 nest engines, whose transfers a worker would otherwise fork once more)
+_IN_WORKER = False
 
 
 def transfer_block_size(numerics, bytes_per_position):
@@ -579,7 +587,7 @@ class Tangents:
     # ---------------------------------------------------------------------- vertices
     def _solve_vertex(self, vertex, G, K):
         if not K.is_static:
-            raise NotImplementedError('the tangent of a vertex with a dynamic kernel is milestone 2c')
+            return self._solve_vertex_dynamic(vertex, G, K)
         tG = self(G)
         if K.coefficients == (0.0, 0.0) or tG is None or tG.Y is None:
             return None
@@ -604,7 +612,7 @@ class Tangents:
 
     def _apply_kernel(self, K, L):
         if not K.is_static:
-            raise NotImplementedError('the tangent of a dynamic kernel applied to L is milestone 2c')
+            return self._apply_kernel_dynamic(K, L)
         tL = self(L)
         tG, tV = tL.line_tangent, tL.vertex_tangent
         if (tG is None or tG.Y is None) and tV is None:
@@ -845,7 +853,7 @@ class Tangents:
     def _forking(self, count):
         """Whether _each_transfer runs `count` transfers in forked processes: more than one worker
         (transfer_workers), the main thread, and a platform that forks."""
-        return (min(self.backend.transfer_workers, count) > 1 and fork_available()
+        return (min(self.backend.transfer_workers, count) > 1 and fork_available() and not _IN_WORKER
                 and threading.current_thread() is threading.main_thread())
 
     def _each_transfer(self, fn, ks=None):
@@ -858,15 +866,17 @@ class Tangents:
         processes share nothing but what the parent built and scale with the cores. Each fn(k) is the same
         arithmetic either way, so the workers give the serial numbers bitwise where the serial loop, which runs at
         whatever BLAS threads it is given, also runs BLAS at one thread (a run at more BLAS threads may split its
-        products differently and move the last bit)."""
+        products differently and move the last bit). A forked worker runs the transfers of the engines nested in its
+        own (cycle 3) in order, never forking again (_IN_WORKER)."""
         ks = list(range(len(self.transfers))) if ks is None else list(ks)
         count = len(ks)
         workers = min(self.backend.transfer_workers, count)
-        if workers > 1 and threading.current_thread() is threading.main_thread():
+        if workers > 1 and not _IN_WORKER and threading.current_thread() is threading.main_thread():
             run = (lambda i0, i1: [fn(ks[i]) for i in range(i0, i1)])
             with blas_single_threaded(min_threads=1):
                 if fork_available():
-                    fork_ranges(run, count, workers, name=lambda i: f'transfer m = {self.transfers[ks[i]]}')
+                    fork_ranges(_as_worker(run), count, workers,
+                                name=lambda i: f'transfer m = {self.transfers[ks[i]]}')
                 else:
                     row_map(run, count, workers)
             return
@@ -984,8 +994,149 @@ class Tangents:
             return static, box
         return BoxVertexTangent(whole, nb, (self.seed.nsrc, naux, N, N))
 
+    # ------------------------------------------- kernels at fixed form that depend on frequency (cycle 3)
+    def _fixed_form_check(self, obj, K):
+        """Whether obj (a vertex solved with K, or K applied to L) needs a tangent here: None where it does not depend
+        on the seed, else the refusal of anything but the kernel's own line as the seed's leaf."""
+        if not depends_on(obj, self.seed.leaf):
+            return False
+        if self.seed.leaf is not K.line:
+            raise NotImplementedError('the tangent of a frequency-dependent kernel is written at fixed form, along '
+                                      'its own line (the cycle-based schemes\' kernels of a kernel)')
+        return True
+
+    def _kernel_second(self, K, vertex):
+        """The second-order engine (second_order.GeneralSecondTangents) at K's leaf, with the vertex K meets (its bare
+        part included) as the inner direction and this engine's seed as the outer one, one per (K, vertex), kept with
+        them."""
+        from src.SingleReference.HedinCycles.matsubara.second_order import GeneralSecondTangents
+        key = ('kernel', id(K), id(vertex))
+        if key not in self._seconds:
+            inner = ThreePoint(self.ctx, False, np.stack([vertex.static_at(m) for m in self.bosons]), vertex.dyn)
+            self._seconds[key] = (K, vertex, GeneralSecondTangents(self.backend, K.leaf, inner, self.seed.Y))
+        return self._seconds[key][2]
+
+    def _seed_zero(self, k):
+        """Whether the seed's direction vanishes at the transfer k of the vertex box (static and box part), where
+        every tangent of a kernel at fixed form vanishes too."""
+        Ys, Yd = self._direction(LineTangent(self.seed.leaf, self.seed.Y), self.transfers[k])
+        return not np.any(Ys) and (Yd is None or not np.any(Yd))
+
+    def _shifted_apply(self, K, Xs, Xd, O):
+        """K G X G for a vertex tangent X(nu; w | O) at the outer transfer O, whose pair G(nu + w + O) X G(nu) has
+        the fermion transfer T = w + O: K.apply on the direction at T, read back at w = T - O. Xs (2 m_boson + 1, R, N,
+        N) over the w of the boson grid and Xd (2 m_vertex + 1, R, 2 n_vertex, N, N) over those of the vertex box (or
+        None), the result in the same shapes, zero where w + O leaves the grid (static part) or the box (box part)."""
+        g, nb, mv = self.g, len(self.bosons), self.g.m_vertex
+        up = g.boson_index(self.bosons + O)
+        ok = np.flatnonzero((up >= 0) & (up < nb))
+        Ts = np.zeros_like(Xs)
+        Ts[up[ok]] = Xs[ok]
+        Td = np.zeros((len(self.transfers),) + Xs.shape[1:2] + (2 * g.n_vertex,) + Xs.shape[2:], dtype=complex)
+        boxed = [(j, int(w + O)) for j, w in enumerate(self.transfers) if abs(w + O) <= mv]
+        if Xd is not None:
+            for j, T in boxed:
+                Td[T + mv] = Xd[j]
+        res = K.apply(ThreePoint(self.ctx, False, Ts, Td))
+        out_s, out_d = np.zeros_like(Xs), np.zeros_like(Td)
+        if res is not None and res.static is not None:
+            out_s[ok] = res.static[up[ok]]
+        if res is not None and res.dyn is not None:
+            for j, T in boxed:
+                out_d[j] = res.dyn[T + mv]
+        return out_s, out_d
+
+    def _kernel_solve(self, K, rs, rd, k):
+        """R4's inner BSE at the outer transfer k: x - K G x G = r (_shifted_apply), by GMRES (backend.bse_gmres) over
+        the sources (R, Q) of this engine's seed and the vertex. rs (2 m_boson + 1, R, Q, N, N), rd (2 m_vertex + 1, R,
+        Q, 2 n_vertex, N, N) or None, the solution in the same shapes."""
+        g, N = self.g, self.ctx.N
+        O = self.transfers[k]
+        nb, nvb, nn = len(self.bosons), len(self.transfers), 2 * g.n_vertex
+        R, Q = rs.shape[1:3]
+        s_shape, d_shape = (nb, R * Q, N, N), (nvb, R * Q, nn, N, N)
+        ns, nd = int(np.prod(s_shape)), int(np.prod(d_shape))
+
+        def split(v):
+            return v[:ns].reshape(s_shape), v[ns:].reshape(d_shape)
+
+        def flat(xs, xd):
+            return np.concatenate([xs.ravel(), xd.ravel()])
+        rhs = flat(rs.reshape(s_shape), np.zeros(d_shape, dtype=complex) if rd is None else rd.reshape(d_shape))
+        x = self.backend.bse_gmres(lambda v: v - flat(*self._shifted_apply(K, *split(v), O)), rhs,
+                                   'the tangent of the BSE of a kernel at fixed form')
+        xs, xd = split(x)
+        return xs.reshape(nb, R, Q, N, N), xd.reshape(nvb, R, Q, nn, N, N)
+
+    def _solve_vertex_dynamic(self, vertex, G, K):
+        """R4: the tangent of Gamma = B + x, x = K G Gamma G, with K = delta S / delta G at fixed form depending on
+        frequency (the cycle-based schemes' cycle-2 vertex inside a kernel of cycle 3). Along the seed Z at the outer
+        transfer O,
+
+            (1 - K G G) delta x = delta_Z (K G Gamma G) with Gamma held fixed,
+
+        the right-hand side the second-order engine's (_kernel_second, R5 without the vertex's own change) and the
+        left the inner BSE (_kernel_solve), one GMRES per outer transfer, its K G G read at w + O (_shifted_apply)."""
+        if not self._fixed_form_check(vertex, K):
+            return None
+        st = self._kernel_second(K, vertex)
+        nb, naux, N = len(self.bosons), self.ctx.naux, self.ctx.N
+
+        def whole(k):
+            R = self.seed.nsrc
+            if self._seed_zero(k):
+                return None, None
+            rs, rd = st.along_map(K.out, [k])[k]
+            if rs is None:
+                rs = np.zeros((nb, R, naux, N, N), dtype=complex)
+            return self._kernel_solve(K, rs, rd, k)
+        return BoxVertexTangent(whole, nb, (self.seed.nsrc, naux, N, N))
+
+    def _apply_kernel_dynamic(self, K, L):
+        """R5: the tangent of K G Gamma G for K = delta S / delta G at fixed form depending on frequency and L = G Gamma
+        G (the I/L route's X = K L inside a kernel of cycle 3): the second-order engine's delta_Z (K G Gamma G) with
+        Gamma fixed (_kernel_second), plus K G (delta Gamma) G for the vertex's own tangent (R4 where L comes from
+        solve_l), read at w + O (_shifted_apply)."""
+        if not self._fixed_form_check(L, K) and not depends_on(K, self.seed.leaf):
+            return None
+        if self.seed.leaf is not L.line:
+            raise NotImplementedError('the tangent of a frequency-dependent kernel applied to L is written at fixed '
+                                      'form, along the line of L')
+        st = self._kernel_second(K, L.vertex)
+        tV = self(L).vertex_tangent
+        nb, naux, N = len(self.bosons), self.ctx.naux, self.ctx.N
+
+        def whole(k):
+            R = self.seed.nsrc
+            if self._seed_zero(k):
+                return None, None
+            rs, rd = st.along_map(K.out, [k])[k]
+            rs = np.zeros((nb, R, naux, N, N), dtype=complex) if rs is None else rs
+            if tV is not None:
+                vs, vd = tV.whole(k) if isinstance(tV, BoxVertexTangent) else (tV.at(k, None), tV.box_at(k))
+                if vs is not None or vd is not None:
+                    vs = np.zeros_like(rs) if vs is None else vs
+                    shape = vs.shape
+                    ys, yd = self._shifted_apply(K, vs.reshape(nb, -1, N, N),
+                                                 None if vd is None else vd.reshape(vd.shape[0], -1, *vd.shape[3:]),
+                                                 self.transfers[k])
+                    rs = rs + ys.reshape(shape)
+                    yd = yd.reshape((yd.shape[0],) + shape[1:3] + yd.shape[2:])
+                    rd = yd if rd is None else rd + yd
+            return rs, rd
+        return BoxVertexTangent(whole, nb, (self.seed.nsrc, naux, N, N))
+
 
 # --------------------------------------------------------------------------------- helpers
+def _as_worker(run):
+    """run(i0, i1) marked as a forked worker's (_IN_WORKER), for fork_ranges: set in the child alone."""
+    def worker(i0, i1):
+        global _IN_WORKER
+        _IN_WORKER = True
+        return run(i0, i1)
+    return worker
+
+
 def _pair_contract(L, R):
     """out[..., X, Y, a, d] = sum over n and b of L[..., n, X, a, b] R[..., n, Y, b, d], one batched matrix
     product over the leading axes (which broadcast)."""

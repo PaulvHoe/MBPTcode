@@ -54,7 +54,8 @@ and a vertex tangent's part on the vertex box in the self-energy and the polariz
 8. Tier 1 at cycle 3: SG-Gamma/W without its lag against SG-I/L from (H), at half filling and on the asymmetric dimer,
    to 1e-4 relative (measured 2.6e-5 and 3.5e-5, against cycle-3 changes of 1.2e-2 and 1.1e-2). It holds to the
    transfer box's truncation of R7, which reads Lambda at Omega + O, static beyond the box, and falls as the box grows.
-9. SG cycle 4, cycle-based cycle 3 and the linearized options at cycle 3 are refused before any work.
+9. Cycle 4 of the SG and the cycle-based schemes and the linearized options at cycle 3 are refused before any work
+   (cycle 3 of the cycle-based schemes is stage D's, tests/test_hedin_cycles_cycle3_kernels.py).
 
 Run: python tests/test_hedin_cycles_cycle3.py (35 s on one thread), or under pytest.
 """
@@ -397,15 +398,15 @@ def check_cycle_limits():
     """The cycles the engine has no tangents for are refused before any work."""
     alg = MatsubaraBackend(dimer(), 'H', GRIDS)
     refused = []
-    for scheme, cycles, kwargs in (('sg_il', 4, {}), ('cb_gw', 3, {}), ('sg_gw', 3, {'hartree': 'linearized'}),
+    for scheme, cycles, kwargs in (('sg_il', 4, {}), ('cb_gw', 4, {}), ('sg_gw', 3, {'hartree': 'linearized'}),
                                    ('sg_gw', 3, {'screening': 'linearized'})):
         try:
             run_cycles(alg, scheme, 'H', cycles, **kwargs)
             refused.append(False)
         except (NotImplementedError, ValueError):
             refused.append(True)
-    return check(all(refused), 'SG cycle 4, cycle-based cycle 3 and the linearized options at cycle 3 are refused '
-                 'before any work', f'{sum(refused)} of {len(refused)} refused')
+    return check(all(refused), 'SG and cycle-based cycle 4 and the linearized options at cycle 3 are refused before '
+                 'any work', f'{sum(refused)} of {len(refused)} refused')
 
 
 def run():
