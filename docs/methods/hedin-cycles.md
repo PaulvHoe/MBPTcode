@@ -301,7 +301,66 @@ lose the frequencies near the grid's edge: its triangles agree with brute-force 
 rules are held by the identities between the routes. The vertex and boson tangents are built one
 transfer at a time, and the internal sums run in blocks of frequencies that fit
 `Numerics.layout.tile_gb`. Along the map the leaf is the start line and Y_0 its legs' vertex. At fixed form the leaf is a copy of the line, and `Kernel.apply(Y)` is the
-tangent of the level functional there.
+tangent of the level functional there. The tangent of a self-energy or a polarizability built on a vertex with a part
+on the vertex box (cycle 2's vertices, met from cycle 3 on) adds the terms where the perturbed line and the perturbed
+coupling meet that part, and the tangents of its tail beyond the box (milestone 5, stage A).
+
+**Second-order tangents (milestone 5, stage B).** At cycle 3 the SG schemes differentiate X2 = along_map(X, legs), the
+tangent of a cycle-1 quantity X along the legs' vertex Y, along an outer direction Z of the start line G0 at the
+outer transfer O. `matsubara.second_order.SecondTangents` gives
+D²X[G0 Y G0, G0 Z G0] + DX[G0 (Z G0 Y + Y G0 Z + D_Z Y) G0]: the second-order Dyson response of X to the two
+directions read as one-body perturbations of G0, plus the legs' own response D_Z Y (the start's BSE differentiated).
+Every object it differentiates is a cycle-1 object on G0, a model line with static vertices, so each rule is the
+first-order rule with one more factor perturbed, the sums over ν are exact (up to four propagators of G0, the third
+divided difference of the Fermi function, `second_order.square_weights`), and the sums over the boson grid are those
+of the first-order rules differentiated term by term, their tails with them (a line perturbed twice beyond the grid is
+a second divided difference of the one-line tail weight, `second_order.tail_divided`). Inner transfers run over the
+boson grid for the static part and over the vertex box for the rest, outer transfers over the vertex box. At O = 0 it
+is the derivative of cycle 2's along-map tangent rerun on a shifted start line, to 3e-10. At O ≠ 0 the second
+derivative alone is symmetric in its two directions and transfers, exactly for SG-I/L and up to the boson grid's
+truncation of the coupling for SG-Γ/W. Its einsums of three or more factors take a contraction path
+(`optimize=True`), which cut its time two to three times on H2/STO-3G.
+
+**Cycle 3 of the SG schemes (milestone 5, stage C).** The SG schemes run three cycles, and the cycle-based schemes
+two (`MatsubaraBackend.check_cycles` refuses more before any work). Cycle 3 differentiates cycle 2 along the map,
+and three more rules make that possible. Throughout, Ω is the inner transfer (the vertex's own), O the outer transfer
+of the tangent, ν a fermion frequency, Y the legs' vertex and Z the seed of the outer tangent.
+- The tangent of an along-map result, SG-I/L's X^(2) = along_map(Σ^(1), L^(1)) and SG-Γ/W's Λ^(1), is
+  `SecondTangents.along_map` with the cycle-3 engine's seed as the outer direction and the engine itself as its
+  first-order engine (`Tangents._along_map`). It is a vertex tangent with a part on the vertex box
+  (`tangents.BoxVertexTangent`), computed a whole outer transfer at a time and kept for that transfer, one per
+  worker.
+- SG-Γ/W's vertex Γ^Q(ν; Ω) = B^Q + Σ_R Λ^R(ν; Ω) M_RQ(Ω), with M = (1 + D)^−1 and D the Hartree coefficients of
+  Λ_H, has the tangent δΓ^Q(ν; Ω | O) = Σ_R δΛ^R(ν; Ω | O) M_RQ(Ω) − Σ_R Λ^R(ν; Ω + O) [M(Ω + O) δD(Ω | O) M(Ω)]_RQ
+  (`Tangents._sg_vertex`, R7). δD is stored at its incoming Ω, as the screening's tangent is, and Λ is read at
+  Ω + O, static beyond the transfer box. With the lag, D's self-energy at cycle 2 is Σ_H[G^(0)] − Σ_H[G^(0)], which
+  holds no term of the start line (`static_coefficients`), so δD is zero and is not computed. Without the lag δD
+  comes from the second-order density of the Dyson line G^(1) (`SecondTangents._line_density2`), which the
+  first-order engine assembles: its triangles along Z with the inner Dyson direction as the vertex, and its shifted
+  pair sums of the inner direction's own response.
+- A vertex tangent's part on the vertex box enters the self-energy's tangent as
+  −(1/β) Σ_{w in the box} C_d(w) G(ν + w + O) δΓ_d(ν; w | O), with the tail beyond the box from its ends, and the
+  polarizability's as the box sum (1/β) Σ_ν G(ν + w + O) δΓ_d(ν; w | O) G(ν), which the backend sums without a tail.
+
+Cycle 3 adds two truncations of its own. Where a Dyson line is perturbed (G^(1) inside Σ^(2)), its direction
+Y + δ(Σ^(1) − Σ^(0)) depends on ν only on the vertex box, so beyond the box the line's response carries the static
+part of δΣ^(1) alone. In Σ^(2)'s tangent on the asymmetric dimer that is 1.7e-4 relative at a box of 8 of 16 fermion
+frequencies, the same at 32, and nothing once the box covers the fermion grid. Second, without the lag, R7 reads Λ at
+Ω + O, which is static beyond the transfer box where SG-I/L needs no such reading. SG-Γ/W without its lag therefore
+equals SG-I/L at cycle 3 only up to that truncation, which falls as the transfer box grows. Two smaller effects:
+time reversal fills the transfers −m from +m at cycle 3 too (to 5e-16), and the gauge direction Y = iΩ at Ω ≠ 0
+(cycle 2's check) holds Σ^(2)'s tangent only up to the fermion grid's edge of G^(1), which is its model beyond the
+grid while the tangent of Σ^(1) is the functional's (7.3e-5 and 2.1e-5 absolute at 16 and 24 fermion
+frequencies, falling as their cube).
+
+Cost, one BLAS thread at test_hedin_cycles_tier2's grids (β = 20 / Ha, 32 fermion and boson frequencies, a box of 8
+by 4): on H2/STO-3G (N = 2, N_aux = 3) cycle 3 takes 0.8 s for SG-I/L and 1.4 s for SG-Γ/W, about 40 times cycles 1
+and 2 together. On H2/6-31G (N = 4, N_aux = 10) SG-I/L's cycle 3 takes 41 s, 570 times cycles 1 and 2, and raises
+the peak resident memory from 0.17 to 0.95 GB. 35 of the 41 s go to the second-order pair densities
+(`SecondTangents._pair2`), whose products with the four-propagator weights are elementwise and do not run as matrix
+products. `check_memory` counts the second-order arrays of a three-cycle run (`second_order.second_order_bytes`,
+0.72 GB on H2/6-31G, with (2 m_vertex + 1)(2 m_boson + 1) N_aux³ N² complex numbers three times and N_aux⁴ twice
+the largest), and the workers with them.
 
 **The BSEs.** A static kernel (Hartree and exchange, the start's) makes the BSE a pair-space solve at
 every Ω. A kernel at fixed form depends on frequency: Γ^Q = B^Q + x^Q with x = K G (B + x) G is solved by
@@ -506,8 +565,8 @@ on, and `legs` = G^(0) Γ^(1) G^(0). For SG-I/L it holds `l1` = L^(1). It refuse
 unknown scheme or start, a cycle count that is not a positive integer, `lag=False` outside SG-Γ/W, and
 a backend that lacks an operation, an unknown `hartree`, `hartree='linearized'` with `lag=False`,
 `hartree='linearized'` on a backend without `linearized_line` (a TypeError), an unknown `screening`,
-`screening='linearized'` outside SG-Γ/W or with `lag=False`, and `screening='linearized'` on a backend
-without `linearized_polarizability` (a TypeError). The helpers refuse the same,
+`screening='linearized'` outside SG-Γ/W or with `lag=False`, either linearized option beyond cycle 2, and
+`screening='linearized'` on a backend without `linearized_polarizability` (a TypeError). The helpers refuse the same,
 and a non-integer ℓ or an order below 1 for the counts, before any cycle. The 0-D backend refuses a sum
 of objects that carry different powers of G^(0) and a jet too short for the derivatives asked of it. A
 `System` refuses a spin other than the integer 1 or 2, an odd electron count with spin 2, and a reference
@@ -521,7 +580,9 @@ unknown `w_order`, an `n_workers` that is not None or a positive integer, a `hed
 with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a
 vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
-degenerate and half filled), before any cycle. Before a run of two or more cycles, `run_cycles` calls
+degenerate and half filled), and through `check_cycles` the cycles it has no tangents for (an SG scheme beyond
+cycle 3, a cycle-based scheme beyond cycle 2, a `NotImplementedError`), before any cycle. Before a run of two or
+more cycles, `run_cycles` calls
 `MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
 at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 10 arrays of one block of boson
 frequencies, N_aux² N² complex numbers per frequency (measured on Ne/6-31G, 8.3 MB a frequency of the block against
@@ -673,7 +734,12 @@ reported and not asserted: the transfer box cuts a λ³ term from both schemes
 (next paragraph), and He's box of 4 transfers reaches 1.26 Ha, below its lowest excitation at 1.96 Ha.
 Boxes of 8 and 12 take its extrapolated slope from 3.72 to 3.91 and 3.96 (largest element, on ADA). On ADA the cycle-based schemes on H2/6-31G and He/cc-pVDZ follow the same orders
 (largest element: successive cycles within 0.01, differences extrapolated to 2.96 to 3.01 and 4.00 to
-4.03).
+4.03). Cycle 3 of the SG schemes on H2/STO-3G (milestone 5) runs at λ = 0.05, 0.025 and 0.0125: ‖Σ^(3) − Σ^(2)‖
+scales as λ³ from `'H'` (extrapolated 2.98 for SG-I/L and 3.00 for SG-Γ/W) and as λ⁴ from `'HF'` (4.00 and 4.00), and
+the two schemes differ at cycle 3 one order above cycle 2, as λ⁴ from `'H'` (s₂ = 3.93) and λ⁵ from `'HF'` (s₂ =
+4.78, the routes' cut entering one order early again). SG-I/L's cycle-3 change from `'H'` carries a large λ⁴ part
+(about −4λ relative), so that at cycles 1 and 2's λ it extrapolates to 2.90, and to 2.98 and 2.99 at the smaller
+pairs. A vertex box of 32 frequencies in place of 8 leaves it unchanged to three digits.
 
 `tests/test_hedin_cycles_two_electrons.py` (slow, about 7 minutes, on ADA): two-electron molecules against
 exact diagonalization, the dimer's Tier 4 on molecules, in spatial orbitals (the exact problem is set up in
@@ -743,6 +809,30 @@ the forked workers: the ranges, the children's rows bitwise the serial ones at 1
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
 fork that fails partway killed and reaped.
+
+`tests/test_hedin_cycles_cycle3.py` (fast, 35 s, milestone 5): stages A to C of cycle 3. Stage A, the tangents of
+objects built on a vertex with a part on the vertex box (cycle 2's Γ^(2) and X^(2), held fixed). The self-energy of such a vertex
+(both routes) and its polarizability, with the perturbed line and the perturbed coupling meeting the box part and
+the tangents of the box part's tail beyond the box: `Kernel.apply` at Ω = 0 on the asymmetric dimer's G^(1) against
+central finite differences for a static and a box direction from both starts (to 1e-8, measured 3.8e-10 to
+4.4e-9, and 2e-3 to 5e-3 with the polarizability's box triangle left out), and the transfers −m filled from +m
+against those computed in full (to 1e-13, measured 1.4e-15). Stage B, the second-order tangent along the map:
+`square_weights` against a brute-force sum and `tail_divided` through the finite sum between two tails (3.2e-13 and
+8.1e-13), `SecondTangents` at O = 0 against fourth-order central differences of cycle 2's `along_map` rerun on a
+start line shifted along a Hermitian Z (step 2.5e-4), SG-I/L and SG-Γ/W from both starts on the asymmetric dimer
+and H2/STO-3G in spatial orbitals (to 1e-8, measured 2.2e-12 to 2.7e-10, falling 16 times per halving of the step),
+and at O ≠ 0 the second derivative's symmetry in its two directions and transfers (SG-I/L to 2e-16, SG-Γ/W's
+truncation asymmetry falling from 4e-4 to 1e-4 when m_boson doubles). Stage C, cycle 3 of the SG schemes: the tangent
+of Σ^(2) along a static direction at O = 0, what cycle 3's `along_map` computes, against fourth-order central
+differences of cycles 1 and 2 rerun on the shifted start line, with the vertex box covering the fermion grid, for
+SG-I/L, SG-Γ/W and SG-Γ/W without its lag (to 1e-9, measured 5.7e-13 to 1.2e-12). Cycle 3's `along_map` with the
+transfers −m filled from +m against the one computed in full (to 1e-13, measured 4.8e-16 and 6.6e-16). SG-Γ/W
+without its lag against SG-I/L at cycle 3 from `'H'` (to 1e-4, measured 2.6e-5 at half filling and 3.5e-5 off it,
+against cycle-3 changes of 1e-2). The refusals of SG cycle 4, cycle-based cycle 3 and the linearized options at
+cycle 3. Measured outside the file: the lag identity at cycle 3 falls as the transfer box grows (2.6e-5 to 1.4e-5 at
+half filling from `'H'`, 1.7e-4 to 8.2e-5 off it from `'HF'`, for boxes of 4 and 8 transfers) and does not move when
+the boson grid doubles off half filling. Reading Λ at Ω in place of Ω + O in R7 gives 7.6e-4, and leaving out R7's
+Hartree feedback 7.7e-3.
 
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
@@ -977,8 +1067,11 @@ vertex box, at 1e-4).
 
 ## What it leaves out
 
-- Cycle 3 and beyond on the Matsubara axis: the tangent of a self-energy built on a frequency-dependent
-  vertex, and the kernels of a kernel, are not written yet (`NotImplementedError`).
+- Cycle 4 and beyond on the Matsubara axis, and cycle 3 of the cycle-based schemes (milestone 5, stage D, the
+  tangent of a vertex solved with a frequency-dependent kernel and the kernels of a kernel), refused before any work.
+  Cycle 3 of the SG schemes is written (stages A to C) but has not run beyond the two-orbital models and H2/6-31G:
+  its second-order pair densities make it about 570 times cycles 1 and 2 on H2/6-31G, and the dimer's Tier 4 at
+  cycle 3 and the lag identity on larger boxes are still to run on ADA.
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
   active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, excitation energies, the
   comparison with explicit second- and third-order self-energies, and the comparison with the BSE(2) routes.

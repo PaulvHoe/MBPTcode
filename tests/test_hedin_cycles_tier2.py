@@ -15,6 +15,11 @@ extrapolated slope 2 s_2 - s_1 equals p + O(lambda^2). No reference is needed:
    from v^3 on and their difference scales as lambda^3. From (HF) every cycle 2 is exact through v^3 (the
    dimer's Tier 4), so the difference scales as lambda^4. The two cycle-based schemes are equal at cycle 2
    (Tier 1) and are not paired.
+3. Cycle 3 of the SG schemes on H2/STO-3G (milestone 5), at lambda = 0.05, 0.025 and 0.0125: ||Sigma^(3) -
+   Sigma^(2)|| scales as lambda^3 from (H) and lambda^4 from (HF) (measured 2.98 and 3.00, 4.00 and 4.00,
+   extrapolated), and the two schemes differ at cycle 3 as lambda^4 and lambda^5 (s_2 = 3.93 and 4.78). SG-I/L's
+   cycle-3 change from (H) carries a large lambda^4 part, about -4 lambda relative, so that at lambda = 0.1, 0.05
+   and 0.025 it extrapolates to 2.90.
 
 Successive cycles are read from 2 s_2 - s_1. Scheme differences are read from s_2 alone, with a bar that still
 separates their power from the one below: the two routes' cut enters a difference one order early. From (H)
@@ -59,6 +64,9 @@ from src.SingleReference.HedinCycles.schemes import SCHEMES, run_cycles
 #: the grids of the runs, and the coupling scales
 GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
 LAMBDAS = (0.1, 0.05, 0.025)
+#: the coupling scales of cycle 3, half of cycles 1 and 2's: SG-I/L's cycle-3 change from (H) on H2/STO-3G carries a
+#: large lambda^4 part (about -4 lambda relative), so that 2 s_2 - s_1 reads 2.90 at LAMBDAS and 2.98 here
+LAMBDAS_CYCLE_THREE = (0.05, 0.025, 0.0125)
 #: successive cycles: the extrapolated slope 2 s_2 - s_1 may miss its power by this much (measured within 0.01
 #: on H2/STO-3G, and the bar is the old one, three times the largest of the earlier largest-element norm)
 SLOPE_TOL = 0.12
@@ -125,6 +133,34 @@ def check_scaling(name, system, start, schemes, reported=()):
     return ok
 
 
+def check_cycle_three(name, system, start):
+    """Cycle 3 of the SG schemes (milestone 5): ||Sigma^(3) - Sigma^(2)|| as lambda^3 from (H) and lambda^4 from (HF),
+    read from 2 s_2 - s_1, and the schemes' difference at cycle 3 one order above cycle 2's, lambda^4 and lambda^5,
+    read from s_2, at LAMBDAS_CYCLE_THREE."""
+    low = slice(GRIDS.n_fermion, GRIDS.n_fermion + 4)
+    norms, flags = {}, set()
+    for lam in LAMBDAS_CYCLE_THREE:
+        alg = MatsubaraBackend(system.scaled(lam), start, GRIDS)
+        sig = {}
+        for s in ('sg_il', 'sg_gw'):
+            hist = run_cycles(alg, s, start, 3)
+            flags.update(f['flag'] for f in hist.numerical_flags)
+            sig[s] = [x.at_grid()[low] for x in hist.sigmas]
+            norms.setdefault((s, 3), []).append(np.linalg.norm(sig[s][3] - sig[s][2]))
+        norms.setdefault(('sg_il', 'sg_gw'), []).append(np.linalg.norm(sig['sg_il'][3] - sig['sg_gw'][3]))
+    ok = check(not flags, f'{name} ({start}) cycle 3: no numerical flag in any run', ', '.join(sorted(flags)) or 'none')
+    for key, v in norms.items():
+        pair = not isinstance(key[1], int)
+        p = 3 + (start == 'HF') + pair
+        s1, s2 = (np.log2(v[i] / v[i + 1]) for i in (0, 1))
+        what = (f'cycle 3, {NAMES[key[0]]} - {NAMES[key[1]]}' if pair
+                else f'{NAMES[key[0]]}, ||Sigma^(3) - Sigma^(2)||')
+        detail = ', '.join(f'{x:.2e}' for x in v) + f', slopes {s1:.2f}, {s2:.2f}, extrapolated {2 * s2 - s1:.2f}'
+        good = abs(s2 - p) < PAIR_SLOPE_TOL if pair else abs(2 * s2 - s1 - p) < SLOPE_TOL
+        ok &= check(good, f'{name} ({start}) {what} scales as lambda^{p}', detail)
+    return ok
+
+
 def run():
     warnings.simplefilter('ignore')
     ok = True
@@ -134,6 +170,10 @@ def run():
         mol = system()
         for start in ('H', 'HF'):
             ok &= check_scaling(name, mol, start, schemes, reported)
+    print(f'-- H2/STO-3G, cycle 3 of the SG schemes (lambda = {", ".join(map(str, LAMBDAS_CYCLE_THREE))})')
+    h2 = CASES[0][1]()
+    for start in ('H', 'HF'):
+        ok &= check_cycle_three('H2/STO-3G', h2, start)
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

@@ -42,15 +42,19 @@ identity for eigenvectors (the start line, in the start's orbitals) the transfor
 On a line with a frequency-dependent self-energy, or along a direction with a part on the vertex box, a
 triangle is the model line's exact sum with the static part of the direction plus the rest, summed where
 it lives: where a line differs from its model (the fermion grid) or the direction depends on nu (the vertex
-box). The vertices inside a differentiated functional are static (those of cycle 1, the level that the
-kernels at fixed form of cycle 2 differentiate).
+box). The vertices inside a functional differentiated at cycle 2 are static (those of cycle 1, the level that the
+kernels at fixed form of cycle 2 differentiate). From cycle 3 on (the SG schemes, milestone 5) they have a part on the
+vertex box (cycle 2's along-map results and SG-Gamma/W's Gamma^(2)), and their tangents are second order along the map
+(_along_map through second_order.SecondTangents, _sg_vertex), vertex tangents with a part on the box of their own
+(BoxVertexTangent), which the self-energy's and the polarizability's tangents meet on the box.
 """
 import threading
 
 import numpy as np
 from scipy.special import expit
 
-from src.SingleReference.HedinCycles.matsubara.backend import ThreePoint, apply_sandwich, depends_on, sandwich
+from src.SingleReference.HedinCycles.matsubara.backend import (ThreePoint, apply_sandwich, depends_on, sandwich,
+                                                             static_coefficients)
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_TILE_GB, HEDIN_TRANSFER_SYMMETRY_TOL
@@ -121,7 +125,42 @@ class BosonTangent(PerTransfer):
 
 class VertexTangent(PerTransfer):
     """at(k, pos)[i, R, Q, N, N]: the tangent of a vertex (or of K L) that does not depend on nu, at the boson
-    positions pos."""
+    positions pos. box_at(k): its part on the vertex box, or None (a static vertex's tangent has none)."""
+
+    def box_at(self, k):
+        return None
+
+
+class BoxVertexTangent(VertexTangent):
+    """The tangent of a vertex with a part on the vertex box (cycle 2's along-map results and SG-Gamma/W's Gamma^(2),
+    differentiated from cycle 3 on), computed a whole transfer at a time: whole(k) gives (static, box), the static part
+    (2 m_boson + 1, R, Q, N, N) over the boson grid and the part on the vertex box (2 m_vertex + 1, R, Q, 2 n_vertex,
+    N, N) over the box's transfers, each None where there is none. The last transfer asked is kept, one per thread.
+    at(k, pos) reads the static part at the boson positions pos (zeros where there is none), box_at(k) the box part.
+    shape is (R, Q, N, N), the static part's shape at one position."""
+
+    def __init__(self, whole, nb, shape):
+        self._whole, self._nb, self._shape = whole, nb, shape
+        self._kept = threading.local()
+        super().__init__(self._static)
+
+    def whole(self, k):
+        kept = self._kept
+        if getattr(kept, 'k', None) != k:
+            kept.k, kept.value = None, None          # the previous transfer goes before the next one is made
+            kept.value = self._whole(k)
+            kept.k = k
+        return kept.value
+
+    def _static(self, k, pos):
+        static = self.whole(k)[0]
+        pos = np.arange(self._nb) if pos is None else np.asarray(pos)
+        if static is None:
+            return np.zeros((len(pos),) + self._shape, dtype=complex)
+        return static[pos]
+
+    def box_at(self, k):
+        return self.whole(k)[1]
 
 
 class LegsTangent:
@@ -229,6 +268,7 @@ class Tangents:
         self.bosons = self.g.boson_m
         self._triangle_parts = threading.local()
         self.mirrored = None
+        self._seconds = {}                    # the second-order engines of the along-map results, per legs
 
     def __call__(self, obj):
         key = id(obj)
@@ -271,6 +311,10 @@ class Tangents:
             return self._apply_kernel(*obj.recipe[1:])
         if not depends_on(obj, self.seed.leaf):
             return None
+        if op == 'along_map':
+            return self._along_map(*obj.recipe[1:])
+        if op == 'sg_vertex':
+            return self._sg_vertex(*obj.recipe[1:])
         raise NotImplementedError(f'no tangent rule for {op!r} yet')
 
     # ------------------------------------------------------------------ densities
@@ -449,9 +493,8 @@ class Tangents:
         if (tG is None or tG.Y is None) and tV is None:
             return None
         B, N = self.ctx.B, self.ctx.N
-        if vertex.dyn is not None:
-            raise NotImplementedError('the polarizability tangent of a dynamic vertex is milestone 2c')
         gam = self._vertex_static_all(vertex)
+        Xd = vertex.dyn                       # a part on the vertex box (cycle 2's vertices), or None
         Bt = B.transpose(0, 2, 1).reshape(B.shape[0], -1)                            # B^P_ba over (a, b)
 
         def at(k, pos):
@@ -460,8 +503,13 @@ class Tangents:
             S = np.zeros((len(pos), self.seed.nsrc, self.ctx.naux, self.ctx.N, self.ctx.N), dtype=complex)
             if tG is not None and tG.Y is not None:
                 S += self.triangle(tG, gam, m, pos)
+                if Xd is not None:
+                    S += self._box_triangle(G, tG, Xd, m, pos)
             if tV is not None:
                 S += self._chi_shifted(G, tV.at(k, pos), m, self.bosons[pos])
+                box = tV.box_at(k)
+                if box is not None:
+                    S += self._box_chi_shifted(G, box, m, pos)
             out = (S.reshape(-1, N * N) @ Bt.T).reshape(S.shape[:3] + (-1,))          # (w, R, Q, P)
             return self.ctx.spin * np.swapaxes(out, 2, 3)                             # a loop over both spins
         return BosonTangent(at)
@@ -475,6 +523,42 @@ class Tangents:
         F = pair_weights(line, w + m)                                               # (w, N, N)
         Xt = _to_eig(line, X)
         return _from_eig(line, Xt * F[:, None, None])
+
+    def _box_chi_shifted(self, line, Xd, m, pos):
+        """(1/beta) sum_{nu in the box} G(nu + w + O) X_d(nu; w) G(nu) for a vertex tangent's part on the vertex box,
+        X_d (2 m_vertex + 1, R, Q, 2 n_vertex, N, N), at the boson positions pos that lie in the box (zero at the
+        others), O = m: the tangent of the pair density's box part, which the backend sums over the box alone
+        (Line.box_sum, no tail). (len(pos), R, Q, N, N)."""
+        g = self.g
+        out = np.zeros((len(pos),) + Xd.shape[1:3] + Xd.shape[-2:], dtype=complex)
+        for i, p in enumerate(np.asarray(pos)):
+            w = int(self.bosons[p])
+            if abs(w) <= g.m_vertex:
+                out[i] = line.box_sum(Xd[w + g.m_vertex], w + m)
+        return out
+
+    def _box_triangle(self, line, t, Xd, m, pos):
+        """T[w, R, Q] = (1/beta) sum_nu [G(nu+w+O) Y(nu+w) G(nu+w) X_d(nu; w) G(nu)
+        + G(nu+w+O) X_d(nu+O; w) G(nu+O) Y(nu) G(nu)] for the vertex's part on the box, X_d (2 m_vertex + 1, Q,
+        2 n_vertex, N, N), at the boson positions pos that lie in the vertex box (zero at the others), O = m: the
+        tangent of the pair density's box part, which the backend sums over the box alone (Line.box_sum, no tail).
+        (len(pos), R, Q, N, N)."""
+        g = self.g
+        Ys, Yd = self._direction(t, m)
+        n = g.vertex_n
+        out = np.zeros((len(pos), self.seed.nsrc, Xd.shape[1], self.ctx.N, self.ctx.N), dtype=complex)
+        Dn = self._perturbed(line, Ys, Yd, m, n - m)                 # D(nu) = G(nu + O) Y(nu) G(nu) at nu = n - O
+        Gn = line.at(n)
+        for i, p in enumerate(np.asarray(pos)):
+            w = int(self.bosons[p])
+            if abs(w) > g.m_vertex:
+                continue
+            X = Xd[w + g.m_vertex][:, :, None]                         # (Q, n, 1, N, N)
+            D = self._perturbed(line, Ys, Yd, m, n + w)                # (n, R, N, N): G(n+w+O) Y(n+w) G(n+w)
+            first = ((D[None] @ X) @ Gn[None, :, None]).sum(axis=1)                    # (Q, R, N, N)
+            second = ((line.at(n + w)[None, :, None] @ X) @ Dn[None]).sum(axis=1)
+            out[i] = np.swapaxes(first + second, 0, 1) / g.beta
+        return out
 
     def _screen(self, M):
         tP = self(M.recipe[1])
@@ -557,6 +641,16 @@ class Tangents:
         own tail. Without it the tangent of H2's Sigma^(1) from (HF) misses its finite differences by
         1.2e-3 at m_boson = 128, falling as 1/m_boson (on the dimer the coefficient vanishes).
 
+        A vertex with a part on the vertex box, Gam_d(nu; w) for the transfers w of the box (cycle 2's vertices, met
+        from cycle 3 on), adds the first two terms with Gam_d in place of Gam where nu and w lie in the box,
+        -(1/beta) sum_{w in the box} [C_d(w) dG(nu+w; O) Gam_d(nu; w) + dC(w; O) G(nu+w) Gam_d(nu; w)], with
+        C_d = C + v where the bare interaction meets the vertex's correction (bare_with_correction), and the tangents
+        of their tail beyond the box, which backend._three_point_sigma sums from the box's ends +-m_vertex: the
+        perturbed line's, which carries the static direction alone there (tail_pair_weights), and dC's at the ends.
+        A vertex that depends on the leaf there (cycle 3: the tangents of cycle 2's along-map results and of
+        Gamma^(2), BoxVertexTangent) adds its tangent's box part, -(1/beta) sum_{w in the box} C_d(w) G(nu+w+O)
+        dGam_d(nu; w; O), and that term's tail beyond the box from its ends, with the line summed exactly at nu + O.
+
         Within a transfer, dC and dGam are built for one block of boson positions at a time (_chain_blocks: the
         positions of W's tangent for dC, which reaches the coupling at w + O, and those of dGam), each block summed
         into the result before the next is made, so that a transfer holds its tangents for one block of boson
@@ -574,6 +668,15 @@ class Tangents:
         bare_part = bare_with_correction and (vertex.static is not None or not vertex.bare)
         C = np.stack([coupling(w) for w in self.bosons])                               # (w, Q, N, N)
         Q = C.shape[1]
+        Xd = vertex.dyn                       # the vertex's part on the vertex box (cycle 2's vertices), or None
+        if Xd is not None or t_vertex is not None:
+            vb = g.vertex_m
+            ivb = g.boson_index(vb)
+            Cd = C[ivb] + (B[None] if bare_with_correction else 0)                    # (box transfers, Q, N, N)
+            ends = {int(e): j for j, e in enumerate(vb) if abs(e) == g.m_vertex}       # the box's ends, for the tails
+        if Xd is not None:
+            Td = self.backend.tail_weights(G, n, g.m_vertex)                           # the line's tail beyond the box
+            nd = np.arange(-g.n_vertex - g.m_vertex, g.n_vertex + g.m_vertex)          # nu + w over the box
         # the result, transfer by transfer (in shared memory where the transfers run in forked processes)
         result = (shared_zeros if self._forking(len(self.transfers)) else np.zeros)(
             (len(self.transfers), R, nn, N, N), dtype=complex)
@@ -626,8 +729,19 @@ class Tangents:
                 T2 = _from_eig(G, Yt[:, None] * D[None])                                # (R, n, N, N)
                 for e in (mb, -mb):
                     tail -= 0.5j * g.omega(e) * apply_sandwich(edges[e], T2)
+                if Xd is not None:
+                    # the perturbed line meets the vertex's box part where nu and w lie in the box
+                    Dl = self._perturbed(G, Ys, Yd, m, nd)                                 # (nu + w, R, N, N)
+                    for j, w in enumerate(vb):
+                        part = (Cd[j][:, None, None] @ Dl[n + w - nd[0]][None]) @ Xd[j][:, :, None]   # (Q, n, R, N, N)
+                        out -= np.swapaxes(part.sum(axis=0), 0, 1)
+                    # and its tail beyond the box, where the line carries the static direction alone
+                    T2d = _from_eig(G, Yt[:, None] * self.backend.tail_pair_weights(G, n, m, g.m_vertex)[None])
+                    for e, j in ends.items():
+                        part = (Cd[j][:, None, None] @ T2d[None]) @ Xd[j][:, None]           # (Q, R, n, N, N)
+                        tail -= 0.5j * g.omega(e) * part.sum(axis=0)
             hi, lo = min(mb, mb + m), max(-mb, -mb + m)          # the range where dC is known
-            edge_c, edge_v = {}, {}
+            edge_c, edge_v, edge_d = {}, {}, {}
             for src in chain:
                 if dcoupling is not None:
                     dst, dC = dcoupling(k, m, src)                                      # dC at the positions dst
@@ -635,6 +749,15 @@ class Tangents:
                         hit = np.flatnonzero(dst == g.boson_index(e))
                         if len(hit):
                             edge_c[e] = dC[hit[0]].copy()
+                    if Xd is not None:
+                        # the perturbed coupling meets the vertex's box part (the box's ends kept for its tail)
+                        for i in np.flatnonzero((dst >= ivb[0]) & (dst <= ivb[-1])):
+                            j = dst[i] - ivb[0]
+                            w = int(vb[j])
+                            part = (dC[i][:, :, None] @ G.at(n + w)[None, None]) @ Xd[j][None]      # (R, Q, n, N, N)
+                            out -= part.sum(axis=1)
+                            if w in ends:
+                                edge_d[w] = dC[i].copy()
                     # the sums over w, Q and the inner index as one matrix product per block of w
                     for sl in self._wblocks(per_w, len(dst)):
                         q = dst[sl]
@@ -662,6 +785,11 @@ class Tangents:
                     lhs = edge_c[e].transpose(0, 2, 1, 3).reshape(R * N, -1)            # (R p, Q r)
                     rhs = Z.transpose(0, 2, 1, 3).reshape(-1, nn * N)                   # (Q r, n q)
                     tail -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(R, N, nn, N).transpose(0, 2, 1, 3)
+            if Xd is not None:
+                for e, j in ends.items():
+                    if e in edge_d:                          # the perturbed coupling's tail beyond the box
+                        part = (edge_d[e][:, :, None] @ Td[None, None]) @ Xd[j][None]             # (R, Q, n, N, N)
+                        tail -= 0.5j * g.omega(e) * part.sum(axis=1)
             if t_vertex is not None:
                 T = self.backend.tail_weights(G, n + m, mb)
                 for e in (mb, -mb):
@@ -670,9 +798,18 @@ class Tangents:
                     lhs = Z.transpose(1, 2, 0, 3).reshape(nn * N, -1)                   # (n p, Q s)
                     rhs = edge_v[e].transpose(1, 2, 0, 3).reshape(-1, R * N)            # (Q s, R q)
                     tail -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
+                box = t_vertex.box_at(k)
+                if box is not None:
+                    # the vertex's tangent on the vertex box meets the line at nu + w + O, and its tail beyond the box
+                    for j, w in enumerate(vb):
+                        out -= ((Cd[j][None, :, None] @ G.at(n + w + m)[None, None]) @ box[j]).sum(axis=1)
+                    Tb = self.backend.tail_weights(G, n + m, g.m_vertex)
+                    for e, j in ends.items():
+                        part = ((Cd[j][None, :, None] @ Tb[None, None]) @ box[j]).sum(axis=1)       # (R, n, N, N)
+                        tail -= 0.5j * g.omega(e) * part
             result[k] = out / g.beta + tail
 
-        self.mirrored = self._mirrored(G, C, gam, tG)
+        self.mirrored = self._mirrored(G, C, gam, tG, Xd)
         ks = [k for k, m in enumerate(self.transfers) if m >= 0] if self.mirrored else list(range(len(self.transfers)))
         self._each_transfer(transfer, ks)
         if self.mirrored:
@@ -682,7 +819,7 @@ class Tangents:
                     result[k] = result[last - k][:, ::-1].conj()
         return ThreePoint(ctx, False, None, np.array(result))
 
-    def _mirrored(self, G, C, gam, tG):
+    def _mirrored(self, G, C, gam, tG, Xd=None):
         """Whether time reversal relates the transfers -m and +m: the factors and the line's one-body part real,
         and the line's self-energy, the coupling, the static vertex and the direction of the perturbed line each
         equal to the complex conjugate of their mirror (X(-w) = conj X(w) on the boson grid, X(nu_{-n-1}) = conj
@@ -702,7 +839,8 @@ class Tangents:
         # the factors and the one-body part are real: each its own conjugate (their mirror is the identity)
         return bool(even(self.ctx.B, lambda X: X) and even(np.asarray(G.h), lambda X: X)
                 and even(G.dyn, lambda X: X[::-1]) and even(C, lambda X: X[::-1]) and even(gam, lambda X: X[::-1])
-                and even(Y.static, lambda X: X[::-1]) and even(Y.dyn, lambda X: X[::-1][:, :, ::-1]))
+                and even(Y.static, lambda X: X[::-1]) and even(Y.dyn, lambda X: X[::-1][:, :, ::-1])
+                and even(Xd, lambda X: X[::-1][:, :, ::-1]))
 
     def _forking(self, count):
         """Whether _each_transfer runs `count` transfers in forked processes: more than one worker
@@ -736,8 +874,6 @@ class Tangents:
             fn(k)
 
     def _sigma_gw(self, G, W, vertex):
-        if vertex.dyn is not None:
-            raise NotImplementedError('the self-energy tangent of a dynamic vertex is milestone 2c')
         tG = self(G)
         x = self._exchange(tG)
         tW = self(W)
@@ -766,10 +902,87 @@ class Tangents:
 
     def _sigma_il(self, G, X):
         """-v G X: the coupling is the bare interaction, and X carries no bare vertex."""
-        if X.dyn is not None:
-            raise NotImplementedError('the self-energy tangent of an X with a frequency-dependent part '
-                                      '(SG-I/L from cycle 3 on) is not written yet')
         return self._sigma_terms(G, lambda w: self.ctx.B, X, None, self(X), bare_with_correction=False)
+
+    # --------------------------------------------------------- along the map (cycle 3)
+    def _second_tangents(self, legs):
+        """The second-order engine (second_order.SecondTangents) for the legs, with this engine's seed as its outer
+        direction and this engine as its first-order engine along that direction, one per legs (kept with them)."""
+        from src.SingleReference.HedinCycles.matsubara.second_order import SecondTangents
+        if self.seed.leaf is not self.backend.line0 or self.seed.Y.static is None or self.seed.Y.dyn is not None:
+            raise NotImplementedError('the tangent of an along_map result is written along a static direction of the '
+                                      'start line (the derivative along the map from cycle 3 on), not along the '
+                                      'leaf of a kernel at fixed form')
+        key = id(legs)
+        if key not in self._seconds:
+            self._seconds[key] = (legs, SecondTangents(self.backend, legs, self.seed.Y, tz=self))
+        return self._seconds[key][1]
+
+    def _along_map(self, X, legs):
+        """R6: the tangent of along_map(X, legs) (SG-I/L's X^(2) and SG-Gamma/W's Lambda^(1), met at cycle 3), the
+        second-order tangent along the map (SecondTangents.along_map) with this engine's seed, the start line along a
+        static direction, as the outer one: a BoxVertexTangent whose R are the seed's sources and Q the legs' factors,
+        a whole transfer at a time."""
+        st = self._second_tangents(legs)
+        return BoxVertexTangent(lambda k: st.along_map(X, [k])[k], len(self.bosons),
+                                (self.seed.nsrc, self.ctx.naux, self.ctx.N, self.ctx.N))
+
+    def _sg_vertex(self, lam, lam_h):
+        """R7: the tangent of SG-Gamma/W's vertex Gamma^Q(nu; Omega) = B^Q + sum_R Lambda^R(nu; Omega) M_RQ(Omega),
+        M = (1 + D)^-1 with D_PR(Omega) the Hartree coefficients of Lambda_H = along_map(Sigma_H[G^(n-2)] -
+        Sigma_H[G^(0)], legs) (backend.sg_vertex):
+
+                delta Gamma^Q(nu; Omega | O) = sum_R delta Lambda^R(nu; Omega | O) M_RQ(Omega)
+                - sum_R Lambda^R(nu; Omega + O) [M(Omega + O) delta D(Omega | O) M(Omega)]_RQ,
+
+        delta D(Omega | O) the Hartree coefficients of Lambda_H's second-order tangent (SecondTangents.
+        hartree_coefficients), stored at its incoming Omega (the potential at Omega + O), as the screening's tangent
+        is. Lambda at Omega + O is dropped where Omega + O leaves the boson grid, and its part on the vertex box where
+        Omega or Omega + O leaves the box. With the lag D's self-energy holds no term of the start line at cycle 2
+        (G^(n-2) = G^(0), so the terms of Sigma_H[G^(0)] cancel, static_coefficients), and delta D is not computed."""
+        line0, g = self.backend.line0, self.g
+        if lam_h.recipe[0] != 'along_map':
+            raise NotImplementedError('the tangent of an SG-Gamma/W vertex takes its Lambda_H from along_map')
+        X_h, legs_h = lam_h.recipe[1:]
+        lagged = static_coefficients(X_h, line0) == (0.0, 0.0)
+        tl = self(lam)
+        if tl is None and lagged:
+            return None
+        naux, N, nb = self.ctx.naux, self.ctx.N, len(self.bosons)
+        D = np.swapaxes(lam_h.coeff, 1, 2)                                              # (w, P, R)
+        inv = np.linalg.inv(np.eye(naux)[None] + D)                                     # (w, R, Q)
+        ivb = g.boson_index(g.vertex_m)
+        st_h = None if lagged else self._second_tangents(legs_h)
+
+        def whole(k):
+            if tl is None:
+                static = box = None
+            else:
+                static, box = tl.whole(k) if isinstance(tl, BoxVertexTangent) else (tl.at(k, None), tl.box_at(k))
+            static = None if static is None else np.einsum('wrq,wzrab->wzqab', inv, static)
+            box = None if box is None else np.einsum('jrq,jzrnab->jzqnab', inv[ivb], box)
+            if lagged:
+                return static, box
+            c = st_h.hartree_coefficients(X_h, k)                                       # (w, z, R', P')
+            if c is None:
+                return static, box
+            O = g.vertex_m[k]
+            R = c.shape[1]
+            static = np.zeros((nb, R, naux, N, N), dtype=complex) if static is None else static
+            # dM(Omega | O)_RQ = -[M(Omega + O) dD(Omega | O) M(Omega)]_RQ, dD_P'R' = c[R', P'], per outer source z
+            up = g.boson_index(self.bosons + O)
+            ok = np.flatnonzero((up >= 0) & (up < nb))
+            dM = np.zeros((nb, R, naux, naux), dtype=complex)
+            dM[ok] = -inv[up[ok]][:, None] @ np.swapaxes(c[ok], 2, 3) @ inv[ok][:, None]
+            if lam.static is not None:
+                static[ok] += np.einsum('wzrq,wrab->wzqab', dM[ok], lam.static[up[ok]])
+            if lam.dyn is not None:
+                box = np.zeros((len(ivb), R, naux, 2 * g.n_vertex, N, N), dtype=complex) if box is None else box
+                for j, w in enumerate(g.vertex_m):
+                    if abs(w + O) <= g.m_vertex:
+                        box[j] += np.einsum('zrq,rnab->zqnab', dM[ivb[j]], lam.dyn[w + O + g.m_vertex])
+            return static, box
+        return BoxVertexTangent(whole, nb, (self.seed.nsrc, naux, N, N))
 
 
 # --------------------------------------------------------------------------------- helpers

@@ -141,6 +141,10 @@ def validate(scheme, start, cycles, lag=True, hartree='line', screening='line'):
     if screening == 'linearized' and not lag:
         raise ValueError("screening='linearized' needs lag=True: a run with lag=False is the check that "
                          "SG-Gamma/W without its lag equals SG-I/L, which the linearized screening would break")
+    if (hartree == 'linearized' or screening == 'linearized') and cycles > 2:
+        raise ValueError("hartree='linearized' and screening='linearized' run up to cycle 2: from cycle 3 on the "
+                         "cycles differentiate cycle 2's linearized line or polarizability, whose tangents are not "
+                         "written")
 
 
 def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line'):
@@ -150,8 +154,10 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     lag=False takes SG-Gamma/W's vertex with respect to the Hartree term of G^(n-1) itself
     (Sigma_H[G^(n-1)] in place of Sigma_H[G^(n-2)] in both Lambda pieces). That cycle is SG-I/L
     exactly (the test of the lag), and lag=False is refused for the other schemes. A backend built on
-    a start line (one with start_name, the Matsubara backend) refuses any other start, and a backend with
-    check_memory (the Matsubara backend) refuses, before any work, a run that would not fit this job's memory.
+    a start line (one with start_name, the Matsubara backend) refuses any other start, a backend with check_cycles
+    (the Matsubara backend) refuses, before any work, the cycles whose tangents it does not have (the SG schemes run
+    up to cycle 3, the cycle-based schemes up to cycle 2), and a backend with check_memory (the Matsubara backend)
+    a run that would not fit this job's memory.
 
     hartree='line' (the default) builds the Hartree term of cycle n on G^(n-1). hartree='linearized' builds
     it, from cycle 2 on, on the linearized density of G^(n-1): the start's density plus its first-order
@@ -163,7 +169,7 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     LinearizedLine). It differs from the line's density at second order in Sigma^(n-1) - Sigma^(0), which is
     second order in the interaction from 'H' and fourth from 'HF', so cycle 2 keeps its order of exactness.
     Cycle 1 is the same either way.
-    It needs a backend with linearized_line (not the 0-D one) and lag=True.
+    It needs a backend with linearized_line (not the 0-D one) and lag=True, and runs up to cycle 2.
 
     screening='line' (the default) builds SG-Gamma/W's screening W^(n) from P^(n) = -i G^(n-1) G^(n-1) Gamma^(n),
     the density response of the Dyson line, whose electron number is not conserved (it responds from second
@@ -171,7 +177,8 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     from the density response of the linearized line G^(0) + G^(0) (Sigma^(n-1) - Sigma^(0)) G^(0) (the backend's
     linearized_polarizability), which equals P^(n) through first order and conserves charge where Sigma^(n-1) -
     Sigma^(0) is Phi-derivable in G^(0), as cycle 2 from 'H' is. The self-energy keeps the Dyson line and the
-    vertex. SG-Gamma/W with lag=True only, and it needs a backend with linearized_polarizability.
+    vertex. SG-Gamma/W with lag=True only, up to cycle 2, and it needs a backend with
+    linearized_polarizability.
     """
     validate(scheme, start, cycles, lag, hartree, screening)
     missing = missing_operations(alg)
@@ -188,6 +195,9 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
                          f'start={built_on!r}, not {start!r} (its line already holds that start\'s '
                          f'static self-energy)')
 
+    check_cycles = getattr(alg, 'check_cycles', None)
+    if check_cycles is not None:
+        check_cycles(scheme, cycles)
     check_memory = getattr(alg, 'check_memory', None)
     if check_memory is not None:
         check_memory(cycles)
