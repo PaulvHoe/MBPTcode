@@ -90,7 +90,9 @@ class CycleHistory:
     before), and legs holds the start's G^(0) Gamma^(1) G^(0). For SG-I/L, l1 holds the start's L^(1).
     For every other scheme these stay None. numerical_flags holds the named flags raised during the run
     (`src.Base.numerical_flags`) and those the backend raised as it was built (its numerical_flags, the start
-    line's), each distinct one once. diagnostics[n] holds the backend's per-cycle
+    line's), each distinct one once. line_flags[n] and sigma_flags[n] hold the entries raised in cycle n, split as
+    other_hartree rebuilds them: line_flags[n] those of its Hartree source and its Dyson line G^(n) (empty for
+    n = 0), sigma_flags[n] the rest (for n = 0 the start's BSE). diagnostics[n] holds the backend's per-cycle
     diagnostics of cycle n (TEST_PLAN section 8: the excess charge of G^(n), the change of Sigma, the distance
     of each Dyson equation, screening and Hartree-feedback factor from singular, the charge a bubble induces), a dict
     of named numbers, empty for a backend without cycle_diagnostics (the 0-D backend). hartree_lines[n] holds
@@ -106,6 +108,8 @@ class CycleHistory:
     legs: object = None
     l1: object = None
     numerical_flags: list = field(default_factory=list)
+    line_flags: list = field(default_factory=list)
+    sigma_flags: list = field(default_factory=list)
     diagnostics: list = field(default_factory=list)
     hartree_lines: list = field(default_factory=list)
     lag: bool = True
@@ -202,7 +206,9 @@ def other_hartree(alg, hist):
     linearized density of G^(1) for a hartree='line' run, G^(1) itself for a hartree='linearized' one. At cycle 2
     nothing else sees that source (cycle 1, the vertex and its lag, the kernel, the screening and the exchange are
     the same in both runs), so this is the other run's history, at the cost of one Hartree term and one Dyson line
-    instead of a second run. Its cycle-2 diagnostics are recomputed, and the rest is shared with hist.
+    instead of a second run. Its cycle-2 diagnostics are recomputed, and so are its numerical flags: hist's, with
+    those of cycle 2's Hartree source and Dyson line (line_flags[2]) replaced by the new ones, in a list of its own.
+    The rest is shared with hist.
 
     Refused: a run of other than two cycles (from cycle 3 on the two runs build on different lines), lag=False
     (its vertex holds the Hartree term of G^(1)), and a backend without linearized_line (a TypeError)."""
@@ -215,10 +221,17 @@ def other_hartree(alg, hist):
     if not hasattr(alg, 'linearized_line'):
         raise TypeError('other_hartree needs a backend with linearized_line (the Matsubara backend)')
     line = hist.hartree == 'line'
-    source = alg.linearized_line(hist.sigmas[1] - hist.sigmas[0]) if line else hist.lines[1]
-    sigma = hist.sigmas[2] - alg.sigma_h(hist.hartree_lines[2]) + alg.sigma_h(source)
-    other = replace(hist, lines=hist.lines[:2] + [alg.dyson(sigma - hist.sigmas[0])], sigmas=hist.sigmas[:2] + [sigma],
-                    hartree_lines=hist.hartree_lines[:2] + [source], hartree='linearized' if line else 'line')
+    step = []                                     # the flags of the new Hartree source and Dyson line
+    with collecting(step):
+        source = alg.linearized_line(hist.sigmas[1] - hist.sigmas[0]) if line else hist.lines[1]
+        sigma = hist.sigmas[2] - alg.sigma_h(hist.hartree_lines[2]) + alg.sigma_h(source)
+        G2 = alg.dyson(sigma - hist.sigmas[0])
+    other = replace(hist, lines=hist.lines[:2] + [G2], sigmas=hist.sigmas[:2] + [sigma],
+                    hartree_lines=hist.hartree_lines[:2] + [source], hartree='linearized' if line else 'line',
+                    line_flags=[list(f) for f in hist.line_flags[:2]] + [step],
+                    sigma_flags=[list(f) for f in hist.sigma_flags])
+    entries = [e for part in other.sigma_flags + other.line_flags for e in part]
+    other.numerical_flags = gathered(entries + list(getattr(alg, 'numerical_flags', [])))
     report = getattr(alg, 'cycle_diagnostics', None)
     if report is not None:
         other.diagnostics = list(hist.diagnostics[:2]) + [report(other, 2)]
@@ -230,44 +243,51 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
     G0 = alg.line0
     hartrees = [alg.sigma_h(G0)]          # hartrees[n]: the Hartree term inside Sigma^(n)
     hist = CycleHistory(scheme, start, lines=[G0], sigmas=[hartrees[0] + S0(G0)],
-                        vertices=[None], screened=[None], hartree_lines=[G0])
+                        vertices=[None], screened=[None], hartree_lines=[G0], line_flags=[[]], sigma_flags=[[]])
     route = ROUTE[scheme]
     level_of = gw_level if route == 'gw' else il_level
     levels = [S0]
-    if scheme == 'sg_gw':      # the start's BSE: the vertex Gamma^(1), with a start line on each leg
-        hist.legs = alg.vertex_legs(G0, alg.solve_vertex(G0, alg.kernel(S0, G0)))
-    if scheme == 'sg_il':      # the start's BSE: L^(1)
-        hist.l1 = alg.solve_l(G0, alg.kernel(lambda g: alg.sigma_h(g) + S0(g), G0))
+    with collecting(hist.sigma_flags[0]):
+        if scheme == 'sg_gw':      # the start's BSE: the vertex Gamma^(1), with a start line on each leg
+            hist.legs = alg.vertex_legs(G0, alg.solve_vertex(G0, alg.kernel(S0, G0)))
+        if scheme == 'sg_il':      # the start's BSE: L^(1)
+            hist.l1 = alg.solve_l(G0, alg.kernel(lambda g: alg.sigma_h(g) + S0(g), G0))
 
     for n in range(1, cycles + 1):
         G = hist.lines[n - 1]
-        # the Hartree term of cycle n: on G^(n-1), or from cycle 2 on its linearized density
-        source = (alg.linearized_line(hist.sigmas[n - 1] - hist.sigmas[0])
-                  if hartree == 'linearized' and n >= 2 else G)
-        hartrees.append(alg.sigma_h(source))
+        # the flags of cycle n: those of its Hartree source and Dyson line, which other_hartree rebuilds, and the rest
+        hist.line_flags.append([])
+        hist.sigma_flags.append([])
+        with collecting(hist.line_flags[n]):
+            # the Hartree term of cycle n: on G^(n-1), or from cycle 2 on its linearized density
+            source = (alg.linearized_line(hist.sigmas[n - 1] - hist.sigmas[0])
+                      if hartree == 'linearized' and n >= 2 else G)
+            hartrees.append(alg.sigma_h(source))
         hist.hartree_lines.append(source)
         vertex = W = None
-        if n == 1 or scheme in ('cb_gw', 'cb_il'):
-            # cycle 1 (every scheme) and the cycle-based schemes: the level functional at G^(n-1)
-            levels.append(level_of(alg, levels[-1]))
-            sigma = hartrees[n] + levels[-1](G)
-        elif scheme == 'sg_il':
-            sigma = (hartrees[n] + alg.sigma_x(G)
-                     + alg.sigma_il(G, alg.along_map(hist.sigmas[n - 1], hist.l1)))
-        else:                  # sg_gw
-            # the Hartree term inside Sigma^(n-1), built from G^(n-2) (lag=False: that of cycle n, on G^(n-1))
-            hartree_v = hartrees[n - 1] if lag else hartrees[n]
-            lam = alg.along_map(hist.sigmas[n - 1] - hartree_v, hist.legs)
-            lam_h = alg.along_map(hartree_v - hartrees[0], hist.legs)
-            vertex = alg.sg_vertex(lam, lam_h)
-            if screening == 'linearized':      # the response of G^(0) + G^(0) dSigma^(n-1) G^(0), not of G^(n-1)
-                P = alg.linearized_polarizability(vertex, hist.sigmas[n - 1] - hist.sigmas[0], hist.legs)
-            else:
-                P = alg.polarizability(G, vertex)
-            W = alg.screen(P)
-            sigma = hartrees[n] + alg.sigma_gw(G, W, vertex)
+        with collecting(hist.sigma_flags[n]):
+            if n == 1 or scheme in ('cb_gw', 'cb_il'):
+                # cycle 1 (every scheme) and the cycle-based schemes: the level functional at G^(n-1)
+                levels.append(level_of(alg, levels[-1]))
+                sigma = hartrees[n] + levels[-1](G)
+            elif scheme == 'sg_il':
+                sigma = (hartrees[n] + alg.sigma_x(G)
+                         + alg.sigma_il(G, alg.along_map(hist.sigmas[n - 1], hist.l1)))
+            else:                  # sg_gw
+                # the Hartree term inside Sigma^(n-1), built from G^(n-2) (lag=False: that of cycle n, on G^(n-1))
+                hartree_v = hartrees[n - 1] if lag else hartrees[n]
+                lam = alg.along_map(hist.sigmas[n - 1] - hartree_v, hist.legs)
+                lam_h = alg.along_map(hartree_v - hartrees[0], hist.legs)
+                vertex = alg.sg_vertex(lam, lam_h)
+                if screening == 'linearized':      # the response of G^(0) + G^(0) dSigma^(n-1) G^(0), not of G^(n-1)
+                    P = alg.linearized_polarizability(vertex, hist.sigmas[n - 1] - hist.sigmas[0], hist.legs)
+                else:
+                    P = alg.polarizability(G, vertex)
+                W = alg.screen(P)
+                sigma = hartrees[n] + alg.sigma_gw(G, W, vertex)
         hist.sigmas.append(sigma)
-        hist.lines.append(alg.dyson(sigma - hist.sigmas[0]))
+        with collecting(hist.line_flags[n]):
+            hist.lines.append(alg.dyson(sigma - hist.sigmas[0]))
         hist.vertices.append(vertex)
         hist.screened.append(W)
     return hist

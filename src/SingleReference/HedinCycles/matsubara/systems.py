@@ -142,14 +142,20 @@ def from_pyscf(mf, name='', spin_adapted=False, ncore=0):
     part and the other electrons (pyscf's CASCI effective Hamiltonian, as GW.fci_vertex_split builds the active
     space of its exact references), and its Reference holds the mean field's active occupations and levels.
 
-    Refused: an mo_occ whose length differs from mo_coeff's columns (orbitals dropped without their
-    occupations), spin_adapted=True for occupations other than 0 and 2 (spin adaptation needs a closed shell),
-    and an ncore that is not an integer with 0 <= ncore and every core orbital doubly occupied below the
-    highest occupied one, that splits a degenerate level (levels closer than QP_DEGENERACY_TOL), or that comes
-    with a mean field without occupations."""
+    Refused: a density-fitted mean field (mf.with_df set), whose active space pyscf's CASCI would build on the
+    fitted integrals while ncore = 0 takes the exact ones (GW.fci_vertex_split refuses it too), an mo_occ whose
+    length differs from mo_coeff's columns (orbitals dropped without their occupations), spin_adapted=True for
+    occupations other than 0 and 2 (spin adaptation needs a closed shell), and an ncore that is not an integer
+    with 0 <= ncore and every core orbital doubly occupied below the highest occupied one, that splits a
+    degenerate level (levels closer than QP_DEGENERACY_TOL), or that comes with a mean field without
+    occupations."""
     from pyscf import ao2mo, mcscf
     from src.Base.numerics.constants import QP_DEGENERACY_TOL
     mol = mf.mol
+    if getattr(mf, 'with_df', None) is not None:
+        raise ValueError(f'mf.with_df = {type(mf.with_df).__name__}: from_pyscf builds the system on exact '
+                         f'integrals, and with a frozen core pyscf would build its active space on the fitted ones: '
+                         f'give a mean field without density fitting')
     C = np.asarray(mf.mo_coeff)
     if C.ndim != 2:
         raise ValueError('from_pyscf needs a restricted mean field (one set of orbitals)')

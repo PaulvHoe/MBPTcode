@@ -47,7 +47,8 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
    grids from the energy cutoffs (HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_BOX_GAP), explicit counts
    overriding them. beta_gap sets beta in units of one over the start's gap (an explicit beta winning), and
    box_span sets the box to box_span times the span of the start's levels (the milestone-4 benchmark's rule,
-   beta_gap = 30 and box_span = 2), refused where no span is given. A BSE of a kernel at fixed form that stops
+   beta_gap = 30 and box_span = 2), on the dimer and on He/cc-pVDZ, whose span (3.44 Ha) is not its gap (2.31 Ha), so
+   that the box follows the span (m_vertex 14) and not the gap (10), refused where no span is given. A BSE of a kernel at fixed form that stops
    short (bse_max_iter = 1) keeps its result and raises the flag 'hedin_bse_not_converged', which run_cycles
    collects into the history.
 9. The triangles at Omega != 0 on the cycle-1 line, for a complex non-Hermitian static direction and a
@@ -529,6 +530,16 @@ def check_numerics():
                                       HEDIN_BOSON_BOX_RATIO * M2),
                 "beta_gap = 30 and box_span = 2: beta = 30 / gap and a box of twice the span of the start's levels",
                 f'beta {g2.beta:.3f}, span {span:.3f} Ha, {g2}')
+    # a molecule whose span is not its gap (on the dimer above they are equal, so a box by the gap would pass too)
+    mf = scf.RHF(gto.M(atom='He 0 0 0', basis='cc-pvdz', verbose=0)).run(conv_tol=1e-12)
+    he = MatsubaraBackend(from_pyscf(mf, 'He/cc-pVDZ', spin_adapted=True), 'HF',
+                          Numerics(hedin=dict(beta_gap=30.0, box_span=2.0))).grids
+    e = mf.mo_energy
+    by_span = int(round(he.beta * 2.0 * (e[-1] - e[0]) / (2 * np.pi)))
+    by_gap = int(round(he.beta * 2.0 * (e[1] - e[0]) / (2 * np.pi)))
+    ok &= check(he.m_vertex == by_span != by_gap and abs(he.beta * (e[1] - e[0]) - 30.0) < 1e-6,
+                "He/cc-pVDZ (span of the levels 3.44 Ha, gap 2.31 Ha): box_span = 2 sets the box from the mean field's "
+                'span, not its gap', f'm_vertex {he.m_vertex}, {by_span} by the span and {by_gap} by the gap')
     first = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H', Numerics(hedin=dict(beta=5.0, beta_gap=30.0))).grids
     ok &= check(first.beta == 5.0, 'an explicit beta wins over beta_gap', f'beta {first.beta}')
     try:

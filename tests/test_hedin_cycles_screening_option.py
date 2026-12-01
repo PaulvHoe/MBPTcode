@@ -47,6 +47,8 @@ SMALL = Grids(beta=20.0, n_fermion=64, n_vertex=8, m_boson=64, m_vertex=4)
 BOX = Grids(beta=40.0, n_fermion=512, n_vertex=32, m_boson=512, m_vertex=32)
 #: the order of a scaling test: within this of its order (extrapolated slope 2 s_2 - s_1)
 SLOPE_TOL = 0.15
+#: other_hartree against the second run, Sigma^(2) at the four lowest frequencies (measured 2.2e-16)
+OTHER_HARTREE_TOL = 1e-12
 
 
 def molecule(basis):
@@ -125,7 +127,7 @@ def check_other_hartree():
     want = run_cycles(alg, 'sg_gw', 'H', 2, screening='linearized', hartree='linearized')
     low = slice(SMALL.n_fermion, SMALL.n_fermion + 4)
     diff = np.abs(made.sigmas[2].at_grid()[low] - want.sigmas[2].at_grid()[low]).max()
-    return check(diff < 1e-12 and made.screening == 'linearized' and made.hartree == 'linearized',
+    return check(diff < OTHER_HARTREE_TOL and made.screening == 'linearized' and made.hartree == 'linearized',
                  'other_hartree keeps the linearized screening', f'{diff:.1e}')
 
 

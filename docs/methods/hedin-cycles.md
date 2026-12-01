@@ -42,7 +42,9 @@ starts:
 Status: the cycle loop, its zero-dimensional (0-D) backend, which gives the diagram counts and the 0-D
 values of every scheme, and the finite-basis backend on the Matsubara axis, which runs cycles 1 and 2 of
 every scheme in spin orbitals, or for a closed shell in spatial orbitals (the Hubbard dimer, H2, He and
-one-electron systems are tested). Cycle 3 and beyond and larger molecules are the next stages.
+one-electron systems are tested), and its quasiparticle IPs are benchmarked on the FCI vertex split's
+frozen-core active spaces of up to 16 orbitals (milestone 4, the IP benchmark below). Cycle 3 and beyond, and
+active spaces beyond 16 orbitals, are the next stages.
 
 ## Running it
 
@@ -228,10 +230,14 @@ part beyond the model line one N² × N² map per transfer, kept with the line, 
 in a self-energy's tangent sums its two ends over w and the factors into one N² × N² map per ν before it meets
 the static part of the direction (`tangents._pair_operator`), which needs about N/(2 N_aux) of the products of
 the earlier form. The transfers of the vertex box are independent and run over workers (`n_workers`, each
-on a contiguous range, BLAS at one thread under them, the same numbers bitwise at every count): forked processes
-where the platform forks (`Base.utils.parallel.processes`), which share what the backend built before the fork and
-write their rows of one result in shared memory, else threads, which stop gaining at about two (Ne/6-31G: 181, 112,
-89, 114 s on 1, 2, 4, 8 threads, ADA job 1261145). Where time reversal holds (a real Hamiltonian, and a direction
+on a contiguous range, BLAS at one thread under them): forked processes where the platform forks
+(`Base.utils.parallel.processes`), which share what the backend built before the fork and write their rows of one
+result in shared memory, else threads, which stop gaining at about two (Ne/6-31G: 181, 112, 89, 114 s on 1, 2, 4, 8
+threads, ADA job 1261145). The numbers are the same bitwise at every count where a serial run also holds BLAS at one
+thread (a serial run keeps the BLAS threads it is given, whose products may split differently and move the last
+bit). A forked worker's named flags reach the run's record, a transfer that fails raises a RuntimeError that carries
+the worker's traceback and names the transfers of its range, and the workers of a parent that fails are killed and
+reaped (on Linux also when the parent itself is killed). Where time reversal holds (a real Hamiltonian, and a direction
 from it, checked to `HEDIN_TRANSFER_SYMMETRY_TOL` = 1e-12 of the largest element), the transfers −m follow from +m,
 X(ν_n; Ω_−m) = conj X(ν_{−n−1}; Ω_m), and only m ≥ 0 is computed: every SG derivative along the map, and the
 cycle-based kernels' directions where they keep the symmetry. On a line whose model has the identity for
@@ -315,7 +321,9 @@ such symmetry: H2/STO-3G, though half filled, has an asymmetric P^(2). `w_order`
 **Instabilities.** Where an eigenvalue of K χ(Ω = 0) crosses 1, with χ the pair propagator, the BSE
 matrix becomes singular (the RHF triplet instability of the dimer crosses between U = 2.0t and 2.0002t at
 β = 10/t). The density sources of the vertex and of L drive only the charge channel, so the cycles run
-through such a crossing and beyond it, finite, where they describe an unstable reference. Their
+through such a crossing and beyond it, finite, where they describe an unstable reference. The diagnostics give,
+for the start's BSEs, the smallest modulus (`start_bse_min`) and the smallest real part (`start_bse_lowest`, signed,
+negative beyond such a crossing) of the eigenvalues of 1 − K χ(0) (see the IP benchmark's MgO/6-31G). Their
 treatment by the soft-mode split is a later stage. Near a crossing in a channel the sources do drive,
 only the GMRES of a kernel at fixed form is checked: it slows and is flagged when it stops short. The
 static pair-space solves (the start's BSE, the SG cycles, the static vertex tangents) have no check, so
@@ -323,7 +331,7 @@ there they return the inverse of a nearly singular matrix, unflagged.
 
 ## Options
 
-`run_cycles(alg, scheme, start, cycles, lag=True, hartree='line')`:
+`run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line')`:
 - `scheme`: `'sg_il'`, `'sg_gw'`, `'cb_gw'` or `'cb_il'`,
 - `start`: `'H'` or `'HF'`,
 - `cycles`: a positive integer,
@@ -449,27 +457,35 @@ there they return the inverse of a nearly singular matrix, unflagged.
     its 1/Ω decay, which the tail assumes, only beyond about twice the span of the levels (H2/STO-3G, span
     1.25 Ha, converges as the box^(−2.5) from about 3 Ha). Milestone 4 measured it on the quasiparticles of
     the FCI split's frozen-core active spaces (ADA, 2026-11-30, cycle 2 of both SG schemes from `'HF'` at
-    β = 30 over the gap, against each molecule's largest box): at 1.8 times the gap cycle 2 moves by 90 to
-    165 meV on He/cc-pVDZ, 167 to 537 meV on Ne/6-31G and 17 to 172 meV on Ar/6-31G, and twice the span of
-    the start's levels brings it within about 10 meV (He within 2.5 to 4.4 meV at 8.2 Ha, span 3.4 Ha, Ne
-    within 4 to 10 meV at 8.1 Ha, span 3.9 Ha, Ar's HOMO within 4 meV at 4.1 Ha, span 2.0 Ha). Small boxes
-    also leave most quasiparticles flagged `'hedin_qp_unstable'`, converged ones rarely. The convergence is
-    not a clean power law (Ar's HOMO−1 moved more from 4 to 8 Ha than from 2 to 4), so the box is not
-    extrapolated. The benchmark runs `beta_gap=30`, `box_span=2` and `factor_cut=1e-4`: the cut moved stable
-    quasiparticles by under 2 meV against 1e-6, and β = 30 over the gap halves every count against 56 (on
-    He, Ne and Ar the benchmark also runs 56 at the same box). The default stays at 1.8 times the gap for the
-    tests: twice the span costs the panel's 16-orbital ionic active spaces 30 to 1200 node-hours each.
+    β = 30 over the gap, against each molecule's largest box, 12 Ha on He, Ne and Ar and 4 Ha on HCl and HF).
+    At the default box (1.8 times the gap, 1.88 after rounding to whole transfers) cycle 2 moves by 2 to
+    21 meV on the stable rows of He/cc-pVDZ, Ne/6-31G and Ar/6-31G (up to 179 meV on rows flagged unstable),
+    by 47 meV on HCl/6-31G's HOMO and by 136 to 153 meV on HF/6-31G's (both stable), and the scan's 2 Ha
+    boxes, 0.84 times the gap on He and Ne, move it by 90 to 165 and 167 to 537 meV. About twice the span of
+    the start's levels brings most rows within about 10 meV: He within 2.5 to 4.4 meV at 8.2 Ha (2.4 times
+    its span of 3.4 Ha), Ne within 4 to 10 meV at 8.1 Ha (2.1 times its span of 3.9 Ha) and Ar's HOMO within
+    4 meV at 4.1 Ha (2.0 times its span of 2.0 Ha), while Ar's HOMO−1 is still about 21 meV off there. Small
+    boxes also leave most quasiparticles flagged `'hedin_qp_unstable'`, converged ones rarely. The
+    convergence is not a clean power law (SG-Γ/W's Ar HOMO−1 moved by 21 meV from 4 to 8 Ha against 6 meV from
+    2 to 4, while SG-I/L's moved by 150 and then 22 meV), so the box is not extrapolated. The IP benchmark runs
+    β = 30 over the gap, a box of about twice the span and `factor_cut=1e-4` (see there for how its runs set
+    them): the cut moved stable quasiparticles by under 2 meV against 1e-6, and β = 30 over the gap halves
+    every count against 56 (on He, Ne and Ar the benchmark also runs 56 at nearly the same box). The default
+    stays at 1.8 times the gap for the tests: twice the span cost both SG schemes 2.3 to 15.2 hours on 14
+    forked workers on the panel's 16-orbital ionic active spaces (about 1 to 8 node-hours each).
 
   The counts grow with β, so a small start gap makes every cutoff expensive (H2/6-31G from
-  `'H'`: β = 166, 2111 fermionic and 396 bosonic frequencies). A `Grids` is read as a `hedin` section with
+  `'H'`: β = 166, n_fermion = 2111 and m_boson = 396). A `Grids` is read as a `hedin` section with
   those counts and every other setting at its default. The tangent engine's working set follows
   `numerics.layout.tile_gb` (0.25 GB when it is None).
 - `w_order`: `'4,1'` (the default) reads Σ_xc with W(4,1), `'1,4'` with the printed W(1,4).
 - `n_workers`: workers over the transfers of the vertex box (`MatsubaraBackend.transfer_workers`), forked
   processes where the platform forks and threads elsewhere. None takes `OMP_NUM_THREADS`, and 1 where it is unset,
   so a run that sets neither is serial. Never more than the CPUs this thread may run on or the transfers
-  (`threads.resolve_workers`), nor than the job's memory holds at one transfer per worker. Every number is the
-  same bitwise at any count. Each worker holds its own transfer's tangent arrays, one block of boson frequencies.
+  (`threads.resolve_workers`), nor than the job's memory holds at one transfer per worker (a request the memory
+  cuts warns). Every number is the same bitwise at any count where BLAS runs at one thread (the workers hold it, a
+  serial run keeps the BLAS threads it is given). Each worker holds its own transfer's tangent arrays, one block of
+  boson frequencies.
 
 The helpers:
 - `zero_d.counts(scheme, start, cycles, order=8, loop_weight=1)`: the counts at v^1 .. v^order,
@@ -495,7 +511,8 @@ without `linearized_polarizability` (a TypeError). The helpers refuse the same,
 and a non-integer ℓ or an order below 1 for the counts, before any cycle. The 0-D backend refuses a sum
 of objects that carry different powers of G^(0) and a jet too short for the derivatives asked of it. A
 `System` refuses a spin other than the integer 1 or 2, an odd electron count with spin 2, and a reference
-density or levels of the wrong shape, symmetry or trace, and `from_pyscf` refuses occupations that do not
+density or levels of the wrong shape, symmetry or trace, and `from_pyscf` refuses a density-fitted mean field (`mf.with_df`, whose active space pyscf would build on the
+fitted integrals), occupations that do not
 match the mean field's orbitals and spin adaptation of an open shell, and an `ncore` that is not a
 non-negative integer, that reaches the highest occupied orbital or a core orbital not doubly occupied, that
 splits a degenerate level (closer than `QP_DEGENERACY_TOL`), or that comes with a mean field without
@@ -508,13 +525,18 @@ degenerate and half filled), before any cycle. Before a run of two or more cycle
 `MatsubaraBackend.check_memory`, which refuses a run whose tangent engine would not fit this job's memory
 at one transfer at a time: per transfer up to `HEDIN_MEMORY_ARRAYS` = 10 arrays of one block of boson
 frequencies, N_aux² N² complex numbers per frequency (measured on Ne/6-31G, 8.3 MB a frequency of the block against
-0.86 MB an array), with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, plus three
-pair maps of N⁴ per boson frequency (the start line's, and a line with a frequency-dependent self-energy's map
-and its part beyond the model) and a tangent's part on the vertex box twice ((2 m_vertex + 1) N_aux 2 n_vertex N²
-complex numbers), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. More workers are taken only
-as far as that memory holds them. At the default tile a transfer holds at most about 2.5 GB, where the whole boson
-grid at once (before 2026-11-30) took 231 GB a transfer on MgO/6-31G at a box of twice its level span. A start
-whose SCF does not converge raises.
+0.86 MB an array), with N_aux the number of Coulomb factors (after `factor_cut`) and N of orbitals, and the
+working arrays of the self-energy tangent's sums on the vertex box (`tangents.sigma_working_bytes`: two maps of
+2 n_vertex N⁴ complex numbers, and the products of one block of boson frequencies, which the tile bounds unless one
+frequency exceeds it, 0.85 GB a transfer on MgO/6-31G at the IP benchmark's box), plus three pair maps of N⁴ per
+boson frequency (the start line's, and a line with a frequency-dependent self-energy's map and its part beyond the
+model) and a tangent's part on the vertex box twice ((2 m_vertex + 1) N_aux 2 n_vertex N² complex numbers), against
+the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. The refusal names the three parts, and suggests a smaller
+tile only where the fixed parts leave room for one transfer at blocks of one frequency. More workers are taken only
+as far as that memory holds them, and a request the memory cuts warns. At the default tile a transfer's tangent
+arrays take at most about 2.7 GB (2.5 GiB), unless one boson frequency's array alone exceeds the tile (N_aux N above
+4096, 8.3 GB a transfer at N = 40 and N_aux = 180). The whole boson grid at once (before 2026-11-30) took 231 GB a
+transfer on MgO/6-31G at a box of twice its level span. A start whose SCF does not converge raises.
 
 `CycleHistory.numerical_flags` holds the named flags raised during the run and those the backend raised as
 it was built (its `numerical_flags`): the start's `'hedin_start_off_reference'` (`HedinStartWarning`), when
@@ -526,7 +548,9 @@ cycle's line has a model level so near the chemical potential that β leaves it 
 `HEDIN_THERMAL_TOL` = 1e-6 and more than `HEDIN_THERMAL_FACTOR` = 10 times the start's nearest level: the
 cycles can bring a level nearer μ than the start has it (H2/STO-3G from `'H'`: the cycle-1 line's lowest
 empty level 0.197 Ha from μ against the start's 0.378, occupied by 0.019 at β = 20 and 4.6e-7 at the
-default 74), and a larger β removes it. The 0-D backend raises none.
+default 74), and a larger β removes it. The 0-D backend raises none. `line_flags[n]` and `sigma_flags[n]` hold
+cycle n's own entries, those of its Hartree source and Dyson line and the rest, from which `other_hartree`
+rebuilds the flags of the run it returns, with its own Dyson line's in place of the source run's.
 
 `CycleHistory.diagnostics[n]` holds the per-cycle diagnostics of TEST_PLAN section 8 for cycle n, reported
 and not asserted, from `MatsubaraBackend.cycle_diagnostics` (the 0-D backend gives empty dicts). Each is the
@@ -585,8 +609,8 @@ elements vanish by symmetry), converging as the cube of the grids, cycle 1 the s
 covariance (to 1e-16), the SG cycle-2 difference (in either reading of W) and the lag identity from both
 starts (with W(4,1), and the printed W(1,4) breaking it wherever P^(2) is not symmetric), the kernels at
 fixed form against finite differences (to 2e-9), cycle-based Γ/W equal to cycle-based I/L at cycle 2,
-`w_order` changing neither the cycle-1 tangents nor the kernels at fixed form, the `hedin` section and
-the flag, the triangles at Ω ≠ 0 on the cycle-1 line against brute-force sums (to 1e-9, limited by
+`w_order` changing neither the cycle-1 tangents nor the kernels at fixed form, the `hedin` section (`box_span`
+on He/cc-pVDZ too, whose span of 3.44 Ha is not its gap of 2.31 Ha) and the flag, the triangles at Ω ≠ 0 on the cycle-1 line against brute-force sums (to 1e-9, limited by
 the brute force's window), and the start from the reference mean field (N2/STO-3G's HF start equal to the
 RHF's levels to 8e-14 Ha in both spin forms, where the core Hamiltonian's aufbau density leads the same SCF to
 a symmetry-broken solution, and a reference with wrong levels raising `'hedin_start_off_reference'` in the
@@ -689,7 +713,8 @@ holds the electron count (1e-11 against +0.019 for the line), two H2 50 bohr apa
 without correction (2.7e-7 against 3.8e-4), cycle 2 from `'H'` stays exact through v² against exact
 diagonalization, the option changes cycle 2 at λ³ from `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
 the refusals, and `other_hartree` against the second run, both ways, for every scheme from both starts (to
-5e-15), with its refusals.
+5e-15), its numerical flags the second run's (its own Dyson line's: until 2026-12-01 the 8 cases from `'H'` kept the
+source run's), with its refusals.
 
 `tests/test_hedin_cycles_screening_option.py` (fast, 23 s): `screening='linearized'` on H2: the linearized
 line's density response against f(0) + f′(0) of the bubble on the Dyson line with εΔΣ, ε the scale of the
@@ -698,30 +723,38 @@ self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of 
 changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
 the refusals.
 
-`tests/test_hedin_cycles_speedups.py` (fast, 20 s): the contractions as matrix products against einsum, the
+`tests/test_hedin_cycles_speedups.py` (fast, 22 s): the contractions as matrix products against einsum, the
 cut keeping the leading eigen-directions of the integrals (H2O/6-31G, 77 to 53 factors at 1e-4, to 1e-15), the cut
 on the responses only (He/cc-pVDZ: the start's levels and Σ^(0) bitwise those without the cut and no flag,
 cycle 1 the same through both routes to 1e-16, and the grid-edge gap of 3.6e-7 between SG-Γ/W without its lag
-and SG-I/L moved by 1.8e-9 where the cut moves Σ^(2) by 2.9e-6), the transfers over two workers (forked
-processes) bitwise the serial runs (SG-Γ/W, SG-I/L and a cycle-based kernel at fixed form on H2/6-31G),
-`transfer_workers` (1 without `OMP_NUM_THREADS`, at most the transfers, and 1 where the memory holds one
-transfer), the refusals, the transfers −m filled from +m against the full box to 1e-13 (measured 5.6e-15: SG-Γ/W
-and SG-I/L from both starts, w_order '1,4', spin orbitals, both cycle-based schemes on the dimer), a complex random
-direction computed in full, blocks of a few boson frequencies against one block (2e-16), the memory model's block,
-and the eigenbasis transforms skipped only where a line's eigenvectors are the identity. `tests/test_processes.py`
-(fast, 1 s) holds the forked workers: the ranges, the children's rows bitwise the serial ones at 1 to 3 workers,
-and a failing child raising in the parent with its traceback.
+and SG-I/L moved by 1.8e-9 where the cut moves Σ^(2) by 2.9e-6), the transfers over two workers bitwise the serial
+runs at one BLAS thread (SG-Γ/W, SG-I/L and a cycle-based kernel at fixed form on H2/6-31G, as forked processes and,
+with fork taken away, as threads), a transfer that raises in a forked worker (a RuntimeError with the worker's
+traceback naming the transfers of its range, the BLAS threads restored), `transfer_workers` (1 without
+`OMP_NUM_THREADS`, the CPUs this process may run on or the transfers where fewer, and 1 with a warning where the
+memory holds one transfer), the refusals (`check_memory`'s naming its three parts and suggesting a smaller tile only
+where that can help), the transfers −m filled from +m against the full box to 1e-13 case by case (measured 5.6e-15:
+every tangent of SG-Γ/W and SG-I/L from both starts, with w_order '1,4' and in spin orbitals, and 8 or 9 of the 14
+or 15 kernel applications of both cycle-based schemes on the dimer), a complex random direction computed in full,
+a complex Hermitian one-body part and complex factors refused by the mirror, a transfer built in several blocks of
+boson frequencies against one block (2e-16), the memory model's block the engine's own, and the eigenbasis
+transforms skipped only where a line's eigenvectors are the identity. `tests/test_processes.py` (fast, 2 s) holds
+the forked workers: the ranges, the children's rows bitwise the serial ones at 1 to 3 workers, a child that fails in
+the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
+child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
+fork that fails partway killed and reaped.
 
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
 0 and 1.3e-15), the HF start reproducing the active levels mo_energy[1:] (7.2e-10 Ha) in both spin forms,
-cycle 1 on LiH/STO-3G with ncore = 1 against the house pole sums on the active space (4e-6 Ha), and the
-refusals.
+cycle 1 on LiH/STO-3G with ncore = 1 against the house pole sums on the active space (1.1e-5 Ha), and the
+refusals (a density-fitted mean field among them).
 
 `tests/test_hedin_cycles_spin_adapted.py` (fast, 8 s): the spatial form against the spin-orbital one,
 every scheme from both starts on H2/STO-3G and the asymmetric dimer (Σ^(n), n = 0, 1, 2, equal to both spin
-blocks to 1.3e-12 at most, asserted below 1e-11, nothing between the spins), `hartree='linearized'` the
-same, the diagnostics the same (the spin-orbital start BSE the smaller of the singlet and triplet), and the
+blocks to 3.4e-16 at most, asserted below 1e-13 with the starts converged to an SCF tolerance of 1e-14,
+nothing between the spins), `hartree='linearized'` the same, the diagnostics the same (the spin-orbital start
+BSE, its modulus and its signed lowest eigenvalue, the smaller of the singlet and triplet), and the
 refusals (an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations that
 do not match a mean field's orbitals, spin adaptation of an open shell).
 
@@ -735,12 +768,15 @@ the continuation (Thiele, greedy order, double precision) amplifies rounding, an
 apart differently on the two machines. The same amplification moves the cycle-2 quasiparticles by up to about 1 meV
 at the benchmark's grids when Σ^(2) changes by rounding (1e-16 relative), and by tens of meV on roots flagged
 unstable. `top_occupied` on
-Ne/6-31G (the 2p and 2s levels, in both spin forms) and H2/STO-3G, and cycle 2 of the SG schemes on
-H2/STO-3G against exact diagonalization, reported.
+Ne/6-31G (the 2p and 2s levels, in both spin forms), H2/STO-3G and a chain of close levels wider than
+`QP_DEGENERACY_TOL` (one level, as the FCI split groups it), a count below 1 refused, and cycle 2 of the SG
+schemes on H2/STO-3G against exact diagonalization, reported.
 
 `tests/test_hedin_cycles_diagnostics.py` (fast, 2 s): the diagnostics on H2/STO-3G against numbers built
 another way: both start BSEs from both starts (and the triplet channel in spatial orbitals) against
-min |eig(1 − K χ(0))| from the integrals and the start's levels alone, `dyson_min` against
+min |eig(1 − K χ(0))| and the smallest real eigenvalue from the integrals and the start's levels alone, the signed
+value negative on the Hubbard dimer's RHF triplet beyond its crossing at U = 2t, where the modulus is not,
+`dyson_min` against
 1 / max ‖G^(n) [G^(0)]⁻¹‖ from the lines, `screening_min` against the rebuilt P^(2), the Hartree-feedback
 factor 1 at cycle 2 with the lag and not without it, the excess charge, the bubble charge, and the thermal
 flag `'hedin_line_near_mu'` at β = 20/Ha but not at the default β.
@@ -749,8 +785,9 @@ flag `'hedin_line_near_mu'` at β = 20/Ha but not at the default β.
 
 `matsubara.quasiparticles.quasiparticles(alg, hist, n, orbitals=None)` gives the quasiparticles of cycle n
 of a run (by default the highest occupied and lowest empty start orbital, and `top_occupied(alg, count=2)`
-names one orbital for each of the highest occupied levels, degenerate orbitals and the two spins of a level
-counted once, as the FCI vertex split names the HOMO and the next lower level), each a `Quasiparticle` with its
+names one orbital for each of the highest occupied levels, neighbours closer than `QP_DEGENERACY_TOL`
+(degenerate orbitals, the two spins of a level, or a chain of such neighbours) counted as one level, as the FCI
+vertex split groups them and names the HOMO and the next lower level), each a `Quasiparticle` with its
 energy in Ha, its dimensionless weight Z, whether a finite root with Z in (`QP_WINDOW_Z_MIN`, 1] was found,
 and its flags as {'flag', 'message'} entries. In the diagonal approximation the energy of orbital p solves
 w = e_p + ΔΣ_pp(w), with e_p the start's level, ΔΣ = Σ^(n) − Σ^(0), its static part exact and its
@@ -804,13 +841,150 @@ of the error. From `'HF'` SG-I/L's cycle-2 continuations raise the negative-weig
 - The linearized density's count and the line's density both carry the cut of the fermion grid, as ν_max⁻³
   (see the `hartree` option).
 
+## The IP benchmark (milestone 4)
+
+**The panel.** The ionization energies (IPs) of the highest occupied level (HOMO) and the next lower one (HOMO−1),
+minus the quasiparticle energies of `top_occupied`, against the exact IPs of the FCI vertex split's panel
+(`GW.fci_vertex_split`) on the same frozen-core active spaces (`from_pyscf(..., spin_adapted=True, ncore)`), beside
+G0W0@HF on those spaces from the same records. 26 labels of 5 to 16 active orbitals: Ne, Ar, HF, HCl, H2O, H2S, NH3,
+PH3, CH4, SiH4, BH3, AlH3, BeH2, LiCl, NaCl, LiF, NaF, BeO and MgO in 6-31G, and He/cc-pVDZ, He/cc-pVTZ, Ne/cc-pVDZ,
+Ar/cc-pVDZ, H2/cc-pVDZ, HF/6-31G* and HCl/6-31G*. Cycles 1 and 2 from `'HF'` in spatial orbitals: both SG schemes
+with both Hartree terms (`other_hartree`) on every label, SG-Γ/W with `screening='linearized'` on the seven cheapest
+labels (He/cc-pVDZ, Ne/6-31G, Ar/6-31G, HCl/6-31G, HF/6-31G, Ar/cc-pVDZ and Ne/cc-pVDZ), and the cycle-based schemes
+on He/cc-pVDZ, Ne/6-31G and Ar/6-31G only. A row counts unless its quasiparticle is flagged `'hedin_qp_unstable'` or
+is not found. MAE and MSE are the mean absolute and mean signed error of the IP against the exact one (a positive
+error is an IP too large).
+
+**The grids.** β = 30 over the start's gap, a vertex box of about twice the span of the start's levels (its highest
+level minus its lowest) and the factor cut 1e-4. The runs passed β and the box (`box_gap`, from twice the span
+rounded to 0.1 Ha) explicitly, which puts m_vertex, the transfers on each side of zero, one off the rule
+`Numerics(hedin=dict(beta_gap=30, box_span=2, factor_cut=1e-4))` on six labels (Ar/cc-pVDZ ran 17 against the
+rule's 16, BeO 85 against 86, LiCl 50 against 51, MgO 99 against 98, NaCl 54 against 53 and PH3 35 against 36), so
+the boxes are 1.95 to 2.07 times the span. A grid scan on the eight smallest labels (ADA 2026-11-30, six of them with
+a column of boxes, up to 12 Ha on He, Ne and Ar and 4 Ha on H2, HCl and HF) set them. At the default box (1.8 times
+the gap, 1.88 after rounding to whole transfers) cycle 2 moved against each label's largest box by 2 to 21 meV on
+the stable rows of He, Ne and Ar (up to 179 meV on rows flagged unstable), by 47 meV on HCl/6-31G's HOMO and by 136
+to 153 meV on HF/6-31G's (both stable). At the panel's boxes the cycle-2 IPs lie within 5 to 8 meV of the largest
+scanned box on He's HOMO, within 5 to 15 meV on Ne's 2p and 2s and within 3 to 4 meV on Ar's 3p, and about 20 meV
+off on Ar's 3s, a row SG-Γ/W counts. Only He, Ne and Ar were scanned beyond twice the span, so the box leaves the
+panel's most box-sensitive rows an error of order 10 to 20 meV. β = 56 over the gap moves the stable quasiparticles
+of He, Ne and Ar by a median 0.5 meV over 38 rows (23 IPs, median 0.54 meV and at most 14 meV on Ar's 3s, and 15
+LUMOs) of cycle 1 and both SG schemes with both Hartree terms. Its boxes, rounded to whole transfers at that β,
+differ from the panel's by about 3 %, so this check does not separate β from the box. The cut 1e-6 moves the scan's
+stable quasiparticles by under 2 meV against 1e-4.
+
+**Accuracy, each variant on the rows it keeps** (IP errors in meV, G0W0@HF on the same rows, and in brackets after
+the rows the number of them flagged `'hedin_qp_negative_weight'`):
+
+| variant | HOMO rows | HOMO MAE (MSE) | G0W0@HF | HOMO−1 rows | HOMO−1 MAE | G0W0@HF |
+|---|---:|---|---:|---:|---:|---:|
+| cycle 1 (Σ_TDHF@L_TDHF) | 26 (10) | 169 (−65) | 181 | 22 (7) | 305 | 263 |
+| SG-I/L | 24 (13) | 52 (+24) | 161 | 18 (6) | 68 | 213 |
+| SG-Γ/W | 20 (12) | 37 (−10) | 134 | 16 (4) | 96 | 251 |
+
+The quasiparticle rule leaves out mostly hard rows (SG-Γ/W six HOMOs, SG-I/L two), which favours the variant that
+loses more of them. On the 34 rows where both SG schemes keep a quasiparticle every variant is compared on the same
+rows: MAE (MSE) cycle 1 156 (+18), SG-I/L 43 (+13), SG-Γ/W 50 (−4), G0W0@HF 161 (+47) meV, and on the 20 HOMOs among
+them 119, 37, 37 and 134 meV. The flag `'hedin_qp_negative_weight'` (non-causal weight of the continued self-energy
+near the root, which a poor fit or the vertex can give) sits on about half of these rows: on 13 (cycle 1), 15
+(SG-I/L) and 16 (SG-Γ/W) of the 34, 17 in one SG scheme or the other, and on 18 of cycle 1's 49 rows. On Ar/6-31G it
+comes and goes with β (cycle 1's two IPs are unflagged at 30 over the gap and flagged at 56), which points to the
+fit. Without the 17 rows the MAE is 192 (cycle 1), 46 (SG-I/L), 54 (SG-Γ/W) and 192 meV (G0W0@HF), and on the 13 rows
+flagged neither in an SG scheme nor in cycle 1 it is 210, 49, 56 and 202 meV. So where the continuation is stable,
+cycle 2 of the SG schemes is about three and a half times as accurate as cycle 1 and as G0W0@HF, on the flagged rows
+and on the others, with no systematic shift. The Hartree term on the linearized density (`hartree='linearized'`)
+raises the MAE on the 34 common rows by 1.7 (SG-I/L) and 2.2 meV (SG-Γ/W) and the MSE by about 9 meV, while on
+SG-I/L's own 24 HOMO rows it lowers the MAE by 3.9 meV (52 to 48). The linearized screening moves SG-Γ/W by up to
+3 meV (0.07 to 3.1 meV over its 13 IP rows).
+
+**The cycle-based schemes** on the three labels they ran on (IP errors in meV, `*` unstable):
+
+| row | SG-I/L | SG-Γ/W | cycle-based Γ/W | cycle-based I/L | G0W0@HF |
+|---|---:|---:|---:|---:|---:|
+| He/cc-pVDZ HOMO | −29 | +1 | +11 | +12 | +34 |
+| Ne/6-31G HOMO | +51 | +74 | +128 | +128 | −114 |
+| Ne/6-31G HOMO−1 | +18 | +45 | +113* | +113 | −178 |
+| Ar/6-31G HOMO | −2 | −4 | +27 | +27 | −70 |
+| Ar/6-31G HOMO−1 | −20* | −27 | +28* | +24 | −232 |
+
+They are no better than the SG schemes here (they make the IPs larger), at about 80 to 220 times the cost
+(Ar/6-31G: 10 and 14 s for the SG schemes, 2990 and 1714 s for the cycle-based ones, on 14 workers). The two have
+the same Σ^(2) at cycle 2 to the BSE's tolerance, as they must with W(4,1), and their roots agree to 1 meV where
+stable (3.7 meV on Ar's 3s, flagged in one of them), yet they take opposite stability decisions on Ne's 2s (roots
+equal to 0.01 meV) and on Ar's 3s.
+
+**Where it fails.** The six ionic labels (LiCl, NaCl, LiF, NaF, BeO, MgO, gaps of 7 to 12 eV) are where cycle 2 breaks
+down: cycle 1 and G0W0@HF make their IPs 0.1 to 0.7 eV too small, SG-I/L overcorrects (HOMO errors +31 to +233
+meV), SG-Γ/W's roots are often unstable, and only 3 of their 12 rows keep both SG schemes. NaF's SG-Γ/W HOMO (error
+−1.4 meV) is left out by the quasiparticle window, not for instability: its weight Z = 0.494 lies below
+`QP_WINDOW_Z_MIN` = 0.5, and no named flag says so. SG-Γ/W also loses every row of AlH3 and BH3 (gaps 12.4 and 15.8
+eV), all four flagged `'hedin_qp_unstable'`, 4 of its 13 left-out rows. MgO/6-31G's reference is unstable: the FCI
+split flags its singlet TDHF response (`'fci_split_rung_unstable'`, ω² = −4.0e-4 Ha² for the excitation energy ω of
+its Casida problem), and its RHF is unstable towards a complex and an unrestricted solution (lowest Hessian
+eigenvalues −0.013 and −0.20 Ha in the split's record). Cycle 1 from `'HF'` and both SG schemes build on that
+response (the start's levels equal the split's to 6e-8 eV), so there the cycles describe an unstable reference (see
+Instabilities): `start_bse_lowest` reads −0.032 for the I/L BSE and −0.66 in the triplet channel, where
+`start_bse_min` reads 0.032. Every variant fails on MgO: cycle 1's HOMO−1 has no quasiparticle, SG-Γ/W's HOMO lands
+15.9 eV off, flagged, and MgO is the only label whose SG runs raise `'hedin_line_near_mu'`. Its cycle-1 HOMO (−743
+meV, flagged only for negative weight) counts in the table above: without it cycle 1's HOMO MAE (MSE) is 146 (−37)
+meV against 169 (−65), and G0W0@HF's on the same rows 163 (+13) against 181 (−11). MgO is not among the 34 common
+rows. The largest errors that survive the rule are inner-valence HOMO−1 levels with strong satellites (Ar/cc-pVDZ's
+3s: SG-Γ/W +561 meV against +1622 for cycle 1 and +984 for G0W0@HF, and SiH4/6-31G's inner-valence a1 level below its
+t2 HOMO, a1 and t2 naming the levels by their symmetry in the tetrahedral group: SG-Γ/W +268 and SG-I/L +304 meV
+against +705 for cycle 1 and +674 for G0W0@HF), where a diagonal quasiparticle is a poor picture for every method.
+
+**Precision.** The continuation (Thiele–Padé, greedy order, double precision) amplifies rounding: on He/cc-pVDZ two
+runs whose Σ^(2) agree to 1e-16 relative give stable cycle-2 roots up to about 1 meV apart at these grids, and roots
+near the instability bar can enter or leave the rule. That happens on this panel too: the two cycle-based schemes
+decide oppositely on two rows (above), and SG-Γ/W on Ar/6-31G's grid flagged its 3s in the scan (at 4f6577b) and not
+in the panel (at b12ade0). The panel's numbers carry that much noise.
+
+**Cost.** Both SG schemes on 14 forked workers took seconds for He/cc-pVDZ, 53 minutes for CH4/6-31G and BH3/6-31G,
+and 15.2 and 12.8 hours for MgO/6-31G and BeO/6-31G (m_vertex 99 and 85, so 100 and 86 transfers computed). The
+forked processes scale to 8.0 times on 14 workers on HCl/6-31G (33 transfers, 1226 s on one) and to 5.2 times on
+Ne/6-31G (15 transfers, 46 s on one), where threads on Ne/6-31G at the default grids gave 2 (ADA 1261145, before the
+cost reduction).
+
+**How the cost scales.** Counted from the code (leading multiply-adds), with N the active orbitals, N_aux the
+Coulomb factors kept by `factor_cut` (2.8 to 4.8 times N on the panel), n_b = 2 m_boson + 1 the boson frequencies,
+n_box = 2 n_vertex the fermion frequencies of the vertex box, n_f = 2 n_fermion those of the line, T = m_vertex + 1
+the transfers computed and N_it the GMRES iterations of a BSE at fixed form:
+
+| step | multiply-adds | power of N at fixed grids |
+|---|---|---|
+| cycle 1 from `'H'` (G0W0 on h) | n_b (N_aux + n_f) N⁴ | N⁵ |
+| cycle 1 from `'HF'` (the TDHF vertex) | adds n_b N⁶, a dense N² × N² pair-space solve per boson frequency | N⁶ |
+| SG cycle 2 from `'HF'` | T n_b [2 n_box N_aux N³ (N_aux + N) + 2 N_aux² N⁴ + 1.3 N⁶] | N⁶ |
+| SG cycle 2 from `'H'` | the same without the two pair-space terms (Γ^(1) = 1) | N⁵ |
+| cycle-based cycle 2 | about N_it T n_b (8 n_f N_aux N⁴ + the SG terms), up to twice that where a direction breaks the mirror | N⁶ |
+
+In SG cycle 2 the N⁶ terms come from the tangent of the TDHF vertex (a pair-space solve with N_aux² right-hand sides,
+and its LU factorization), while the self-energy tangent's sums over the vertex box (n_box N_aux² N³ and n_box N_aux
+N⁴) dominate until N exceeds about n_box (28 to 198 on the panel). Memory grows as n_b N⁴ (the pair maps), plus a
+block per worker that the tile bounds. Counted in orbitals at fixed grids, cycle 2 from `'HF'` is O(N⁶), the power
+usually quoted for CCSD, but at the panel's sizes it behaves as N⁵ times a large frequency factor. Under the panel's
+grid rule m_vertex ≈ 9.5 span/gap, so T n_b n_box ≈ 32 m_vertex³ grows as (span/gap)³ (9.4e4 to 3.1e7 on the panel,
+a spread of 330, against 32 for N⁵ between 8 and 16 orbitals), and n_f grows as 1/gap. Measured on the 25 panel
+labels beyond He/cc-pVDZ (SG-Γ/W, one-core times estimated from the 14-worker runs as upper bounds): the log of the
+time against the log of the count has slope 0.92 over four decades of work, at 1.7 to 4.4 G multiply-adds per second
+per core, the time per transfer, boson and box frequency grows as N^4.5 between 8 and 16 orbitals, and the N⁶ terms
+are 6 to 21 % of the work. HCl/6-31G* (8 electrons in 15 active orbitals) took about 1e14 multiply-adds (about 12
+core-hours), where CCSD in the same space needs of order 1e7 and FCI of order 1e11 (estimates, not runs). The lever
+is therefore the frequency factor, not N: compact frequency bases (intermediate or discrete Lehmann
+representations), whose size grows as log(β box) per axis, would cut it by about two orders of magnitude at these
+sizes (a compression study of 2026-11-30 kept 3 to 14 functions of 225 on the boson axis, and 34 of 812 on the
+vertex box, at 1e-4).
+
 ## What it leaves out
 
 - Cycle 3 and beyond on the Matsubara axis: the tangent of a self-energy built on a frequency-dependent
   vertex, and the kernels of a kernel, are not written yet (`NotImplementedError`).
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
-  molecules beyond He/cc-pVDZ, quasiparticles beyond the diagonal approximation, excitation energies, the
+  active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, excitation energies, the
   comparison with explicit second- and third-order self-energies, and the comparison with the BSE(2) routes.
+- A continuation better conditioned than Thiele–Padé in double precision (the quasiparticles carry about 1 meV of
+  its rounding, see the IP benchmark), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
+  overcorrect or lose their roots there, and MgO/6-31G, whose reference is unstable, fails).
 - A Dyson line that holds the electron count (the options `hartree='linearized'` and `screening='linearized'`
   put the count right in the Hartree term and in SG-Γ/W's screening only), the tangent of the linearized
   density (so `lag=False` and cycle 3 refuse it), and a screening that conserves charge in the cycle-based

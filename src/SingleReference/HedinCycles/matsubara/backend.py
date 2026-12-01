@@ -32,6 +32,7 @@ functional at a leaf copy of the line (Kernel.apply), and its BSE is solved by G
 """
 import itertools
 import os
+import warnings
 
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, gmres
@@ -461,8 +462,9 @@ class MatsubaraBackend:
 
     n_workers: workers over the transfers of the vertex box, which the tangent engine computes independently
     (transfer_workers), forked processes where the platform forks and threads elsewhere: None takes
-    OMP_NUM_THREADS, and 1 where it is unset, so a run that sets neither is serial. Every number is the same at any
-    count."""
+    OMP_NUM_THREADS, and 1 where it is unset, so a run that sets neither is serial. Every number is the same bitwise
+    at any count where BLAS runs at one thread: the workers hold it, and a serial run keeps the BLAS threads it is
+    given, whose products may split differently and move the last bit."""
 
     def __init__(self, system, start, numerics=None, w_order='4,1', n_workers=None):
         if w_order not in W_ORDERS:
@@ -489,31 +491,49 @@ class MatsubaraBackend:
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
 
-    def _memory_mb(self):
-        """(per transfer, fixed, allowed), in MB: from cycle 2 on the tangent engine builds a transfer's tangents
-        one block of boson frequencies at a time (tangents.transfer_block_size: the most positions whose array of
-        N_aux^2 N^2 complex numbers per position fits Numerics.layout.tile_gb), and holds per transfer up to
-        HEDIN_MEMORY_ARRAYS such arrays of one block, the lines' pair maps hold N^4 for every boson frequency,
-        three of them (the start line's, and the map and the part beyond its model of a line with a
-        frequency-dependent self-energy), and a tangent's part on the vertex box, (2 m_vertex + 1) N_aux 2 n_vertex
-        N^2 complex numbers, is held twice (its sums and the result, 10 GB each on MgO/6-31G at a box of twice its
-        level span). The allowance is this job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
+    def _memory_parts(self):
+        """The memory model of a run of two or more cycles, in MB: (per transfer, pair maps, box, allowed). From cycle 2
+        on the tangent engine builds a transfer's tangents one block of boson frequencies at a time
+        (tangents.transfer_block_size: the most positions whose array of N_aux^2 N^2 complex numbers per position fits
+        Numerics.layout.tile_gb, one position at least) and holds per transfer up to HEDIN_MEMORY_ARRAYS such arrays of
+        one block, plus the working arrays of its self-energy sums on the vertex box (tangents.sigma_working_bytes: two
+        maps of 2 n_vertex N^4 complex numbers and the products of one block of boson frequencies). The lines' pair maps
+        hold N^4 for every boson frequency, three of them (the start line's, and the map and the part beyond its model
+        of a line with a frequency-dependent self-energy), and a tangent's part on the vertex box, (2 m_vertex + 1)
+        N_aux 2 n_vertex N^2 complex numbers, is held twice (its sums and the result, 10 GB each on MgO/6-31G at a box
+        of twice its level span). The allowance is this job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
-        from src.SingleReference.HedinCycles.matsubara.tangents import transfer_block_size
+        from src.SingleReference.HedinCycles.matsubara.tangents import sigma_working_bytes
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
         position = naux ** 2 * N ** 2 * 16                     # bytes of one tangent array per boson position
-        block = min(bosons, transfer_block_size(self.numerics, position))
-        per_transfer = HEDIN_MEMORY_ARRAYS * block * position / 1e6
-        box = (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16       # a tangent's part on the vertex box
-        fixed = (3 * bosons * N ** 4 * 16 + 2 * box) / 1e6
-        return per_transfer, fixed, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+        per_transfer = (HEDIN_MEMORY_ARRAYS * self._tangent_block() * position
+                        + sigma_working_bytes(self.numerics, N, naux, 2 * g.n_vertex, bosons)) / 1e6
+        pair_maps = 3 * bosons * N ** 4 * 16 / 1e6
+        box = 2 * (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16 / 1e6    # a tangent's box part, twice
+        return per_transfer, pair_maps, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+
+    def _tangent_block(self):
+        """The boson positions of one block of the tangent engine's arrays, as the memory model counts them: the
+        most positions whose array of N_aux^2 N^2 complex numbers per position fits Numerics.layout.tile_gb, one at
+        least and the whole boson grid at most (the engine's own blocks, Tangents._chain_blocks, for a seed of one
+        source per factor, the derivative along the map's)."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import transfer_block_size
+        position = self.ctx.naux ** 2 * self.ctx.N ** 2 * 16
+        return min(2 * self.grids.m_boson + 1, transfer_block_size(self.numerics, position))
+
+    def _memory_mb(self):
+        """(per transfer, fixed, allowed), in MB: _memory_parts with the pair maps and the box held twice as the
+        fixed part."""
+        per_transfer, pair_maps, box, allowed = self._memory_parts()
+        return per_transfer, pair_maps + box, allowed
 
     @property
     def transfer_workers(self):
         """Workers over the transfers of the vertex box (Tangents._each_transfer, forked processes where the
         platform forks): n_workers, else OMP_NUM_THREADS, else 1, never more than this thread's CPUs or the
-        transfers (threads.resolve_workers), nor than the memory holds at one transfer per worker (_memory_mb)."""
+        transfers (threads.resolve_workers), nor than the memory holds at one transfer per worker (_memory_mb). A
+        count that the memory lowers below the request warns (RuntimeWarning)."""
         if self._transfer_workers is None:
             requested = self.n_workers
             if requested is None:
@@ -523,24 +543,38 @@ class MatsubaraBackend:
             per_transfer, fixed, allowed = self._memory_mb()
             fit = int((allowed - fixed) // per_transfer) if per_transfer > 0 else workers
             self._transfer_workers = max(1, min(workers, fit))
+            if self._transfer_workers < workers:
+                warnings.warn(f'{workers} workers asked for over the transfers of the vertex box, but this job\'s '
+                              f'memory ({allowed / 1e3:.3g} GB, {fixed / 1e3:.3g} GB of it fixed) holds '
+                              f'{self._transfer_workers} at {per_transfer / 1e3:.3g} GB a transfer: using '
+                              f'{self._transfer_workers}', RuntimeWarning, stacklevel=2)
         return self._transfer_workers
 
     def check_memory(self, cycles):
         """Refuse, before any work, a run of `cycles` cycles whose tangent engine would not fit this job's memory
-        at one transfer at a time (_memory_mb). More threads (transfer_workers) are taken only as far as the memory
-        holds them."""
+        at one transfer at a time (_memory_parts), naming the three parts. A smaller Numerics.layout.tile_gb is
+        suggested only where it can bring the run under the allowance (the fixed parts below it, and one transfer at
+        blocks of one boson frequency fitting beside them). More workers (transfer_workers) are taken only as far as
+        the memory holds them."""
         if cycles < 2:
             return
+        from src.SingleReference.HedinCycles.matsubara.tangents import sigma_working_bytes
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
-        tangents, pair_maps, allowed = self._memory_mb()
-        if tangents + pair_maps > allowed:
-            raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {(tangents + pair_maps) / 1e3:.3g} '
-                             f'GB ({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
-                             f'Coulomb factors x {N}^2 orbitals, and the pair maps of {bosons} boson frequencies), '
-                             f'above the {allowed / 1e3:.3g} GB this job may use: use smaller grids (a lower beta or '
-                             f'smaller cutoffs), fewer Coulomb factors, a smaller Numerics.layout.tile_gb, or more '
-                             f'memory')
+        per_transfer, pair_maps, box, allowed = self._memory_parts()
+        total = per_transfer + pair_maps + box
+        if total > allowed:
+            smallest = (HEDIN_MEMORY_ARRAYS * naux ** 2 * N ** 2 * 16
+                        + sigma_working_bytes(Numerics(layout=dict(tile_gb=1e-12)), N, naux, 2 * g.n_vertex, 1)) / 1e6
+            tile = ' a smaller Numerics.layout.tile_gb,' if pair_maps + box + smallest <= allowed else ''
+            raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {total / 1e3:.3g} GB, above the '
+                             f'{allowed / 1e3:.3g} GB this job may use: {per_transfer / 1e3:.3g} GB for one transfer '
+                             f'({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
+                             f'Coulomb factors x {N}^2 orbitals, and its sums on the vertex box), {pair_maps / 1e3:.3g} '
+                             f'GB of the lines\' pair maps ({bosons} boson frequencies x {N}^4) and {box / 1e3:.3g} GB '
+                             f'of the vertex-box result held twice ({2 * g.m_vertex + 1} transfers x {naux} factors x '
+                             f'{2 * g.n_vertex} frequencies x {N}^2): use smaller grids (a lower beta, smaller cutoffs '
+                             f'or a smaller vertex box), fewer Coulomb factors,{tile} or more memory')
 
     # ------------------------------------------------------------------ one-particle
     def zero_self_energy(self):
@@ -889,6 +923,14 @@ class MatsubaraBackend:
                         it holds every spin channel, for a closed shell in spatial orbitals the singlet.
         start_bse_min_triplet  (n = 0, spatial orbitals) the same in the triplet channel, where the Hartree
                         term drops out: the minimum of the two is the spin-orbital start_bse_min.
+        start_bse_lowest, start_bse_lowest_triplet  (n = 0) the smallest real part of the same eigenvalues, as the
+                        pair: 1 without interaction, and negative where the start's static response has passed an
+                        instability (the eigenvalue crossed 0), which start_bse_min, a modulus, cannot show. The
+                        Hubbard dimer's RHF triplet: +0.50 at U = t and -0.50 at U = 3t (beta = 10/t), where
+                        start_bse_min_triplet reads 0.50 both times. MgO/6-31G from 'HF' (the IP benchmark's
+                        active space, whose singlet TDHF Casida problem has omega^2 = -4.0e-4 Ha^2 in the FCI
+                        split): -0.032 for the I/L BSE and -0.66 in the triplet channel, against +0.30 to +0.48 on
+                        NaCl and H2O in 6-31G.
 
         The BSE of a kernel at fixed form (the cycle-based schemes) is solved by GMRES, and its spectrum is not
         formed."""
@@ -899,9 +941,10 @@ class MatsubaraBackend:
         out = {'excess_charge': float(s * np.trace(G.density()).real - self.system.nelec),
                'mu_distance': float(np.abs(G.x).min())}
         if n == 0:
-            out['start_bse_min'] = self._start_bse_min(start_level(self, self.start_name))
+            S0 = start_level(self, self.start_name)
+            out['start_bse_min'], out['start_bse_lowest'] = self._start_bse_spectrum(S0)
             if s == 2:
-                out['start_bse_min_triplet'] = self._start_bse_min(start_level(self, self.start_name), triplet=True)
+                out['start_bse_min_triplet'], out['start_bse_lowest_triplet'] = self._start_bse_spectrum(S0, True)
             return out
         out['sigma_change'] = float(np.abs(hist.sigmas[n].at_grid() - hist.sigmas[n - 1].at_grid()).max())
         if n < len(hist.hartree_lines):
@@ -930,21 +973,25 @@ class MatsubaraBackend:
                                              for m in ms))
         return out
 
-    def _start_bse_min(self, S0, triplet=False):
-        """The smallest |eigenvalue| of 1 - K chi(0) for the start's I/L and Gamma/W BSEs (None, None above
-        HEDIN_DIAGNOSTICS_MAX_N orbitals), in the triplet channel with triplet=True."""
+    def _start_bse_spectrum(self, S0, triplet=False):
+        """For the start's I/L and Gamma/W BSEs, as two pairs: the smallest |eigenvalue| of 1 - K chi(0), and the
+        smallest real part of its eigenvalues ((None, None) twice above HEDIN_DIAGNOSTICS_MAX_N orbitals), in the
+        triplet channel with triplet=True."""
         N = self.ctx.N
         if N > HEDIN_DIAGNOSTICS_MAX_N:
-            return (None, None)
+            return (None, None), (None, None)
         chi = self.line0.pair_map(0).reshape(N * N, N * N)
-        out = []
+        smallest, lowest = [], []
         for S in (lambda G: self.sigma_h(G) + S0(G), S0):
             K = self.kernel(S, self.line0)
             if K.coefficients == (0.0, 0.0) or (triplet and K.coefficients[1] == 0.0):
-                out.append(1.0)
+                smallest.append(1.0)
+                lowest.append(1.0)
                 continue
-            out.append(float(np.abs(np.linalg.eigvals(np.eye(N * N) - K.static_matrix(triplet) @ chi)).min()))
-        return tuple(out)
+            eig = np.linalg.eigvals(np.eye(N * N) - K.static_matrix(triplet) @ chi)
+            smallest.append(float(np.abs(eig).min()))
+            lowest.append(float(eig.real.min()))
+        return tuple(smallest), tuple(lowest)
 
     def sg_vertex(self, lam, lam_h):
         """Gamma^Q = B^Q + sum_R Lambda^R [(1 + D)^-1]_RQ, with D_PR the Hartree coefficients of Lambda_H

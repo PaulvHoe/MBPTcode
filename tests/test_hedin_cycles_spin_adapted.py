@@ -14,7 +14,8 @@ tangent) and the polarizability (and its tangent). The checks:
    dimer from 'H' agreed to 1.3e-12 on the workstation and to 3e-11 on ADA, the full fast tier of 2026-11-30).
 2. The same with hartree='linearized' (SG-I/L and SG-Gamma/W, both starts).
 3. The diagnostics: the excess charge, the Hartree term's charge and the bubble charge are the same, and the
-   spin-orbital start_bse_min (every spin channel) is the smaller of the spatial singlet and triplet ones.
+   spin-orbital start_bse_min and start_bse_lowest (every spin channel) are the smaller of the spatial singlet and
+   triplet ones.
 4. The refusals: an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations
    that do not match a mean field's orbitals, and spin adaptation of an open shell.
 
@@ -46,8 +47,10 @@ GRIDS = Grids(beta=10.0, n_fermion=16, n_vertex=4, m_boson=16, m_vertex=2)
 #: the grids with the starts' SCF converged past the default, so that the spatial and spin-orbital starts of a
 #: system without a reference mean field (the dimer) stop at the same density
 NUMERICS = Numerics(hedin=dict(**GRIDS.section(), scf_tol=1e-14))
-#: spatial against the spin blocks (measured 3.4e-16 at most), and between the spins (measured 2e-17)
-BLOCK_TOL, CROSS_TOL = 1e-11, 1e-14
+#: spatial against the spin blocks (measured 3.4e-16 at most on the workstation, and on ADA not logged at this
+#: scf_tol: 1e-11 was sized for the default scf_tol, where the two starts stopped 1.3e-12 apart on the workstation and
+#: 3e-11 on ADA), and between the spins (measured 2e-17)
+BLOCK_TOL, CROSS_TOL = 1e-13, 1e-14
 
 
 def cases():
@@ -110,6 +113,8 @@ def check_diagnostics():
         same = max(same, abs(d_so[2]['bubble_charge'] - d_sp[2]['bubble_charge']))
         channels = [min(s, t) for s, t in zip(d_sp[0]['start_bse_min'], d_sp[0]['start_bse_min_triplet'])]
         bse = max(abs(a - b) for a, b in zip(d_so[0]['start_bse_min'], channels))
+        lowest = [min(s, t) for s, t in zip(d_sp[0]['start_bse_lowest'], d_sp[0]['start_bse_lowest_triplet'])]
+        bse = max(bse, *(abs(a - b) for a, b in zip(d_so[0]['start_bse_lowest'], lowest)))
         ok &= check(same < 1e-12 and bse < 1e-12,
                     f'{name} ({start}): the charges agree, and the spin-orbital start BSE is the smaller of the '
                     'singlet and triplet', f"charges {same:.0e}, BSE {bse:.0e} (singlet {d_sp[0]['start_bse_min'][0]:.4f}, "

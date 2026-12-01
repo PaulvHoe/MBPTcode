@@ -9,9 +9,11 @@ copies into its record. Outside any block the warning alone is left.
 One block per result: the function that returns a result or record opens it and
 writes `gathered(flags)` into what it returns. A block opened inside another
 hands its entries on to the outer one as it closes, the worker threads of
-`threads.row_map` raise into the block of the thread that started them, and
-`gathered` joins every rank's entries, so a flag raised on any thread or rank of
-the computation reaches the one record.
+`threads.row_map` raise into the block of the thread that started them, the
+forked children of `processes.fork_ranges` hand theirs back to the block of the
+process that forked them (`record`), and `gathered` joins every rank's entries,
+so a flag raised on any thread, child or rank of the computation reaches the one
+record.
 """
 import contextlib
 import contextvars
@@ -64,6 +66,15 @@ def flag(name, text, category, stacklevel=2, into=None):
         flags.append(entry)
     if into is not None and into is not flags:
         into.append(entry)
+
+
+def record(entries):
+    """Append entries {'flag': name, 'message': text} raised elsewhere, by a process
+    that has already warned (the forked children of `processes.fork_ranges`), to
+    the list of the `collecting` block in flight, if any, without warning again."""
+    flags = _FLAGS.get()
+    if flags is not None:
+        flags.extend(dict(entry) for entry in entries)
 
 
 def flags_into_out(fn):

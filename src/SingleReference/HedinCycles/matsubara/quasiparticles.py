@@ -36,6 +36,7 @@ from src.Base.numerical_flags import collecting, flag, gathered
 from src.Base.numerics.constants import (HEDIN_QP_CAUSAL_TOL, HEDIN_QP_ETA, HEDIN_QP_STABILITY_TOL, HEDIN_QP_WINDOW,
                                          QP_DEGENERACY_TOL, QP_WINDOW_Z_MIN)
 from src.Base.utils.grids.analytic_continuation import PadeFit
+from src.SingleReference.GW.qp_selection import degenerate_blocks
 from src.Solvers.qp_equation import pole_strength, solve_qp_equation_pole_strength
 
 
@@ -122,17 +123,16 @@ def quasiparticle(alg, hist, n, p):
 
 def top_occupied(alg, count=2):
     """One start orbital for each of the `count` highest occupied levels, highest first, as the FCI vertex split
-    names them (the HOMO and the next lower level): orbitals whose levels lie closer than QP_DEGENERACY_TOL are one
-    level (a degenerate level, or the two spins of a level in spin orbitals), and its highest orbital stands for
-    it. Fewer when there are fewer occupied levels."""
-    e = alg.e[:alg.start.nocc]
-    picked = [alg.start.nocc - 1]
-    for p in range(alg.start.nocc - 2, -1, -1):
-        if len(picked) == count:
-            break
-        if e[picked[-1]] - e[p] >= QP_DEGENERACY_TOL and all(e[q] - e[p] >= QP_DEGENERACY_TOL for q in picked):
-            picked.append(p)
-    return picked
+    names them (GW.fci_vertex_split.default_orbitals: the HOMO and the next lower level): the occupied orbitals are
+    grouped into levels by qp_selection.degenerate_blocks, neighbours closer than QP_DEGENERACY_TOL being one level (a
+    degenerate level, the two spins of a level in spin orbitals, or a chain of such neighbours wider than the
+    tolerance), and each level's highest orbital stands for it. Fewer when there are fewer occupied levels. Refused:
+    a count that is not a positive integer."""
+    if isinstance(count, (bool, np.bool_)) or not isinstance(count, (int, np.integer)) or count < 1:
+        raise ValueError(f'count = {count!r}: a positive integer')
+    nocc = alg.start.nocc
+    levels = degenerate_blocks(alg.e[:nocc], range(nocc), QP_DEGENERACY_TOL)
+    return [max(level) for level in reversed(levels)][:count]
 
 
 def quasiparticles(alg, hist, n, orbitals=None):

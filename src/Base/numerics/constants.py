@@ -3453,7 +3453,7 @@ HEDIN_START_REFERENCE_TOL = 1e-4
 # HEDIN_BSE_TOL, HEDIN_BSE_MAX_ITER: the vertex (or L) BSE of a kernel that depends on frequency (the
 # cycle-based schemes' kernel at fixed form) is solved by GMRES on the vertex's static part and its part on
 # the vertex box, every source and transfer at once, to the relative residual HEDIN_BSE_TOL in at most
-# HEDIN_BSE_MAX_ITER iterations; a solve that stops short keeps its result and raises the flag
+# HEDIN_BSE_MAX_ITER iterations. A solve that stops short keeps its result and raises the flag
 # 'hedin_bse_not_converged'.
 HEDIN_BSE_TOL = 1e-10
 HEDIN_BSE_MAX_ITER = 300
@@ -3493,13 +3493,19 @@ HEDIN_BSE_MAX_ITER = 300
 #   user kept 1.8 (2026-11-27), and milestone 4 started with the box.
 #   Measured in milestone 4 on the quasiparticles of the FCI split's frozen-core active spaces (ADA 1261144,
 #   2026-11-30, cycle 2 of SG-I/L and SG-Gamma/W from (HF) at beta = 30 over the gap, against each label's largest
-#   box): at 1.8 times the gap cycle 2 moves by 90 to 165 meV on He/cc-pVDZ, 167 to 537 meV on Ne/6-31G and 17 to
-#   172 meV on Ar/6-31G, and twice the span of the start's levels brings it within about 10 meV (He 2.5 to 4.4 meV
-#   at 8.2 Ha with a span of 3.4 Ha, Ne 4 to 10 meV at 8.1 Ha with 3.9, Ar's HOMO 4 meV at 4.1 Ha with 2.0). Small
-#   boxes also leave most quasiparticles flagged 'hedin_qp_unstable'. Numerics.hedin.box_span sets the box in units
-#   of that span, and the benchmark runs box_span = 2 with beta_gap = 30 and factor_cut = 1e-4. The default stays
-#   1.8 times the gap for the tests (the user's choice of 2026-11-27): twice the span costs the panel's 16-orbital
-#   ionic active spaces 30 to 1200 node-hours each.
+#   box, 12 Ha on He, Ne and Ar and 4 Ha on HCl and HF): at the default box (m_vertex 9, 1.88 times the gap after
+#   rounding) cycle 2 moves by 2 to 21 meV on the stable rows of He/cc-pVDZ, Ne/6-31G and Ar/6-31G (up to 179 meV
+#   on rows flagged unstable), by 47 meV on HCl/6-31G's HOMO and by 136 to 153 meV on HF/6-31G's (both stable), and
+#   the scan's 2 Ha boxes, 0.84 times the gap on He and Ne, move it by 90 to 165 and 167 to 537 meV (until the M4
+#   review of 2026-12-01 this reason quoted those as the default box's). About twice the span of the start's levels
+#   brings most rows within about 10 meV (He 2.5 to 4.4 meV at 8.2 Ha, 2.4 times its span of 3.4 Ha, Ne 4 to 10 meV
+#   at 8.1 Ha, 2.1 times its 3.9, Ar's HOMO 4 meV at 4.1 Ha, 2.0 times its 2.0), while Ar's HOMO-1 is still about
+#   21 meV off at 4.1 Ha, and the IP benchmark's own boxes leave up to 15 meV on Ne's 2s and about 20 meV on Ar's
+#   3s. Small boxes also leave most quasiparticles flagged 'hedin_qp_unstable'. Numerics.hedin.box_span sets the
+#   box in units of that span. The benchmark ran beta = 30 over the gap and box_gap from twice the span rounded to
+#   0.1 Ha (one transfer off box_span = 2 on six of its 26 labels) with factor_cut = 1e-4. The default stays 1.8
+#   times the gap for the tests (the user's choice of 2026-11-27): twice the span cost both SG schemes 2.3 to 15.2
+#   hours on 14 forked workers on the panel's 16-orbital ionic active spaces (about 1 to 8 node-hours each).
 # The counts grow with beta, so a small start gap makes every cutoff expensive (H2/6-31G from (H): beta 166).
 HEDIN_BETA_GAP = 56.0
 HEDIN_NU_CUTOFF = 80.0
@@ -3517,7 +3523,7 @@ HEDIN_THERMAL_FACTOR = 10.0
 # HEDIN_DIAGNOSTICS_MAX_N: the largest number of orbitals of the run (spin orbitals, or spatial orbitals for a closed
 # shell in spatial form) for which MatsubaraBackend.cycle_diagnostics forms
 # the start's BSEs densely in pair space (an (N^2, N^2) eigenvalue problem, 2.6e6 elements at 40), for the
-# smallest eigenvalue of 1 - K chi(0). Above it start_bse_min is (None, None).
+# smallest eigenvalue of 1 - K chi(0). Above it start_bse_min and start_bse_lowest are (None, None).
 HEDIN_DIAGNOSTICS_MAX_N = 40
 # HEDIN_QP_PADE_POINTS: the default of Numerics.hedin.qp_pade_points, the Matsubara points with nu > 0, lowest
 # first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles) fits
@@ -3527,8 +3533,11 @@ HEDIN_DIAGNOSTICS_MAX_N = 40
 # HEDIN_QP_CAUSAL_TOL: the continued dSigma_pp is read on w + i HEDIN_QP_ETA at 4001 points within HEDIN_QP_WINDOW
 # of the root (5e-4 Ha apart, so that eta spans 20 of them and a pole near the axis is resolved, and a window about
 # a valence gap wide, which holds the satellites near the root), and a positive Im whose integral is above
-# HEDIN_QP_CAUSAL_TOL of the integral of |Im| raises 'hedin_qp_negative_weight': clean fits give 0 (every cycle 1,
-# cycle 2 of H2/6-31G from (HF)) and flagged ones 0.07 to 0.93 (cycle 2 on H2/STO-3G). HEDIN_QP_STABILITY_TOL (Ha):
+# HEDIN_QP_CAUSAL_TOL of the integral of |Im| raises 'hedin_qp_negative_weight': clean fits gave 0 on the small
+# systems it was set on (cycle 1 of H2/STO-3G and He/cc-pVDZ, cycle 2 of H2/6-31G from (HF)) and flagged ones 0.07
+# to 0.93 (cycle 2 on H2/STO-3G). On the IP benchmark's panel (2026-12-01) it fires on about half the rows the
+# quasiparticle rule keeps, cycle 1's included (18 of its 49 rows), and on Ar/6-31G it comes and goes with beta, so it
+# marks the fit as much as the vertex. It is reported, not used to leave rows out. HEDIN_QP_STABILITY_TOL (Ha):
 # a root that moves by more when the fit keeps the lowest half of its points, or a fit without a root, raises
 # 'hedin_qp_unstable': stable roots move by 0 (cycle 1) to 5e-6 Ha (cycle 2 on H2/STO-3G and H2/6-31G), an
 # unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27.
@@ -3553,7 +3562,9 @@ HEDIN_TILE_GB = 0.25
 # conjugate of their mirror to this fraction of their largest element (Tangents._mirrored). Measured (2026-11-30,
 # the cost-reduction plan): the cycle-2 vertex box of SG-Gamma/W obeys the relation to 1.2e-15 to 4.0e-15 relative on
 # H2/6-31G and H2O/STO-3G from both starts, and the static vertex on the boson grid exactly, so 1e-12 admits every
-# real Hamiltonian's direction with room for rounding and refuses a complex one, which fails by order one.
+# real Hamiltonian's direction with room for rounding and refuses a complex one, which fails by order one (the checks
+# that the factors and the one-body part are real compare each with its conjugate since 2026-12-01: until then they
+# compared the conjugate with itself and could not fail).
 HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
 # (MatsubaraBackend.check_memory, called by run_cycles before any work) and the threads it allows
@@ -3567,8 +3578,13 @@ HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # positions and 0.54 GB with blocks of 6, 8.3 MB a position, about ten arrays. Before the blocks (one array per
 # boson frequency of the whole grid) SG-Gamma/W on Ne/6-31G at the default grids (33 factors, 145 boson frequencies)
 # held 1.32 GB a transfer, eight arrays, and with three in the model the scan on ADA (job 1261144) let two
-# 12-orbital lanes take more threads than their memory held, and both were killed. At the default tile a transfer now holds at most about 2.5 GB, whatever the system (MgO/6-31G at a box of
-# twice its level span: 231 GB a transfer with the whole grid).
+# 12-orbital lanes take more threads than their memory held, and both were killed. At the default tile a transfer's
+# tangent arrays take at most about 2.7 GB (2.5 GiB), HEDIN_MEMORY_ARRAYS times the larger of the tile and one boson
+# position's array, which exceeds the tile once N_aux N > 4096 (8.3 GB a transfer at N = 40 and N_aux = 180), where
+# the whole grid at once took 231 GB a transfer on MgO/6-31G at a box of twice its level span. The model adds the
+# working arrays of the self-energy sums on the vertex box, which these ten do not count (tangents.sigma_working_bytes,
+# since the M4 review of 2026-12-01: two maps of 2 n_vertex N^4 complex numbers and the products of one block of boson
+# frequencies, 0.85 GB a transfer on MgO/6-31G at that box).
 # Above this job's share of a SLURM allocation (allocation_max_memory_mb), and off SLURM above HEDIN_MAX_MEMORY_MB
 # (MB of 1e6 bytes, the workstation's budget), the run is refused.
 HEDIN_MEMORY_ARRAYS = 10

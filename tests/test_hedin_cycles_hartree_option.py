@@ -26,9 +26,11 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
 6. Both Hartree terms from one run: at cycle 2 the two runs differ only in the static Hartree term, so
    other_hartree turns a two-cycle run into the other one. Against the second run, both ways, for every scheme
    from both starts on H2/STO-3G in spatial orbitals (beta = 20 / Ha): Sigma^(2) and G^(2) at the four lowest
-   frequencies and the
-   cycle-2 Hartree charge to 1e-12. Refused: a one-cycle run, and lag=False, whose vertex holds the Hartree term
-   of G^(1).
+   frequencies and the cycle-2 Hartree charge to 1e-12 (measured 5.1e-15), and the numerical flags, names and
+   messages, equal to the second run's (its own Dyson line raises 'hedin_line_near_mu' from 'H' at this beta, with
+   its own message) in a list that is not the source run's. Before other_hartree rebuilt them (2026-12-01) it
+   returned the source run's list itself, and the 8 cases from 'H' differed. Refused: a one-cycle run, and
+   lag=False, whose vertex holds the Hartree term of G^(1).
 
 Run: python tests/test_hedin_cycles_hartree_option.py (16 s), or under pytest.
 """
@@ -56,6 +58,9 @@ EXACT = Grids(beta=72.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=16)
 SMALL = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
 #: the extrapolated slope may miss its power by this much (measured within 0.06)
 SLOPE_TOL = 0.15
+#: other_hartree against the second run: Sigma^(2) and G^(2) at the four lowest frequencies and the cycle-2 Hartree
+#: charge (measured 5.1e-15 over the 16 cases)
+OTHER_HARTREE_TOL = 1e-12
 NN = np.arange(4)
 
 
@@ -148,10 +153,17 @@ def check_refusals():
     return ok
 
 
+def flag_list(hist):
+    """The run's numerical flags as (name, message) pairs, in their order."""
+    return [(f['flag'], f['message']) for f in hist.numerical_flags]
+
+
 def check_other_hartree():
     """other_hartree turns a two-cycle run into the run with the other Hartree source, both ways, for every
-    scheme from both starts: Sigma^(2) at the four lowest frequencies and the static parts, and G^(2) there."""
+    scheme from both starts: Sigma^(2) at the four lowest frequencies and the static parts, and G^(2) there, and
+    the numerical flags (those of its own Dyson line, in a list of its own)."""
     worst, n_cases, low = 0.0, 0, slice(SMALL.n_fermion, SMALL.n_fermion + 4)
+    differ, aliased, thermal = [], 0, 0
     mf = scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12)
     spatial = from_pyscf(mf, 'H2/STO-3G', spin_adapted=True)
     for start in ('H', 'HF'):
@@ -165,9 +177,17 @@ def check_other_hartree():
                             np.abs(made.lines[2].at(NN) - want.lines[2].at(NN)).max())
                 worst = max(worst, abs(made.diagnostics[2]['hartree_charge'] - want.diagnostics[2]['hartree_charge']))
                 n_cases += made.hartree == other
-    ok = check(worst < 1e-12 and n_cases == 16,
+                if flag_list(made) != flag_list(want):
+                    differ.append(f'{scheme} from {start!r}, {h} -> {other}')
+                aliased += made.numerical_flags is runs[h].numerical_flags
+                thermal += any(f['flag'] == 'hedin_line_near_mu' for f in want.numerical_flags)
+    ok = check(worst < OTHER_HARTREE_TOL and n_cases == 16,
                'other_hartree gives the run with the other Hartree source, both ways, every scheme and start',
                f'{worst:.1e} at most over {n_cases} cases')
+    ok &= check(not differ and not aliased and thermal > 0,
+                "other_hartree's numerical flags are the second run's (its own Dyson line's), in a list of its own",
+                f'{len(differ)} of 16 cases differ{": " + "; ".join(differ) if differ else ""}, {aliased} share the '
+                f"source run's list, {thermal} second runs carry 'hedin_line_near_mu'")
     alg = MatsubaraBackend(spatial, 'HF', SMALL)
     one = run_cycles(alg, 'sg_il', 'HF', 1)
     unlagged = run_cycles(alg, 'sg_gw', 'HF', 2, lag=False)

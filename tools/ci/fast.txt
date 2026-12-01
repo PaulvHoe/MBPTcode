@@ -23,7 +23,7 @@ pytest test_auxiliary_bosons.py
 pytest test_auxiliary_bosons_move.py
 script test_base.py
 pytest test_blas_single_threaded.py
-# processes over ranges of tasks by fork (Base.utils.parallel.processes): the ranges, children's rows in shared memory bitwise the serial ones, a failing child raising in the parent
+# processes over ranges of tasks by fork (Base.utils.parallel.processes): the ranges, children's rows in shared memory bitwise the serial ones, a failing child raising in the parent after the others end, a child killed by a signal, the children's named flags, a fork that fails partway leaving no child behind
 pytest test_processes.py  # 1 s
 pytest test_block_action_trims.py
 script test_block_cyclic_transfer.py
@@ -563,23 +563,23 @@ pytest test_hedin_cycles_h2.py  # 14 s on one thread
 pytest test_hedin_cycles_explicit_bse.py  # 11 s on one thread
 # the Hedin cycles on the Hubbard dimer (exactness of cycles 1 and 2 against exact diagonalization, at and off half filling, cycle 2 past the RHF instability and at large U)
 pytest test_hedin_cycles_dimer.py  # 21 s on one thread
-# the Hedin cycles' per-cycle diagnostics (TEST_PLAN section 8) against numbers built another way on H2/STO-3G, and the thermal flag
+# the Hedin cycles' per-cycle diagnostics (TEST_PLAN section 8) against numbers built another way on H2/STO-3G, the signed start BSE on the dimer's RHF triplet, and the thermal flag
 pytest test_hedin_cycles_diagnostics.py  # 2 s on one thread
-# the Hedin cycles' Hartree term on the linearized density (hartree='linearized'): the electron count, size consistency, exactness, the refusals, other_hartree
-pytest test_hedin_cycles_hartree_option.py  # 16 s on one thread
+# the Hedin cycles' Hartree term on the linearized density (hartree='linearized'): the electron count, size consistency, exactness, the refusals, other_hartree and its flags
+pytest test_hedin_cycles_hartree_option.py  # 12 to 16 s on one thread
 # the Hedin cycles in spatial orbitals (spin adaptation) against the spin-orbital runs, every scheme from both starts
 pytest test_hedin_cycles_spin_adapted.py  # 8 s on one thread
-# the Hedin cycles' quasiparticles by Pade continuation: cycle 1 against the house pole sums, the flags on known self-energies
+# the Hedin cycles' quasiparticles by Pade continuation: cycle 1 against the house pole sums, the flags on known self-energies, top_occupied as the FCI split groups levels
 pytest test_hedin_cycles_quasiparticles.py  # 12 s on one thread
-# the Hedin cycles on a frozen-core active space (from_pyscf ncore) against the FCI vertex split's, cycle 1 there, the refusals
+# the Hedin cycles on a frozen-core active space (from_pyscf ncore) against the FCI vertex split's, cycle 1 there, the refusals (density fitting among them)
 pytest test_hedin_cycles_active_space.py  # 2 s on one thread
 # the Hedin cycles' screening on the linearized line (screening='linearized'): against the Dyson bubble, the charge it conserves, exactness, the refusals
 pytest test_hedin_cycles_screening_option.py  # 23 s on one thread
-# the Hedin cycles' speed-ups: the tangent engine's contractions as products, the Coulomb factors cut on the responses only, the transfers over threads bitwise, the refusals
-pytest test_hedin_cycles_speedups.py  # 20 s on one thread (two forked workers for a few seconds)
+# the Hedin cycles' speed-ups: the tangent engine's contractions as products, the Coulomb factors cut on the responses only, the transfers over workers bitwise (forked and threaded) and a failing transfer, transfer_workers, the refusals, the transfers -m filled from +m case by case, the blocks of boson frequencies
+pytest test_hedin_cycles_speedups.py  # 22 to 27 s on one thread (two forked workers for a few seconds), 36 s under the tier on ADA at b12ade0 (two BLAS threads, where its backends without n_workers fork two workers too)
 # the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
 pytest test_hedin_cycles_tier2.py  # 19 s on one thread
 # the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)
-pytest test_hedin_cycles_one_electron.py  # 44 s on one thread
+pytest test_hedin_cycles_one_electron.py  # 26 to 44 s on one thread, 43 s under the tier on ADA at b12ade0 (job 1261608)
 # the Hedin cycles' size consistency (two H2/STO-3G 50 and 100 bohr apart), moved from the slow tier (about a minute before the speed-ups)
 pytest test_hedin_cycles_size_consistency.py  # 11 s on one thread

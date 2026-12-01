@@ -8,19 +8,28 @@ because its threads stop gaining at about two. What the module must hold, checke
 2. fork_ranges with shared_zeros: children that write their rows of a shared array (each row a few matrix products
    of its own) give the parent exactly the rows a serial loop makes, bitwise, at 1, 2 and 3 workers, with BLAS at
    one thread in both (threads.blas_single_threaded, as the engine holds it).
-3. A child that raises: fork_ranges raises RuntimeError naming how many children failed and carrying the child's
-   traceback, after every child has ended, and the other children's rows are written.
-4. fork_available is True on POSIX.
+3. A child that raises, in the first of three ranges: fork_ranges raises RuntimeError naming how many children
+   failed, carrying the child's traceback and naming the tasks of its range (by `name`), and only after every child
+   has ended: the later ranges' rows are written. A child killed by a signal is reported as such ('killed by signal
+   9'), not by its raw wait status.
+4. Named numerical flags raised in a child (numerical_flags.flag) reach the caller's collecting block, one entry per
+   child that raised it, as a worker thread's do.
+5. A parent that fails while its children run (here a fork that fails at the second child) kills and reaps the
+   children it started before the error goes on: the first child, which would sleep 60 s, is reaped within seconds.
 
-Skipped where the platform does not fork. Run: python tests/test_processes.py (1 s), or under pytest.
+Skipped where the platform does not fork. Run: python tests/test_processes.py (2 s), or under pytest.
 """
 import os
 import sys
+import time
+import warnings
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 import numpy as np
 
+from src.Base.numerical_flags import collecting, flag
+from src.Base.utils.parallel import processes
 from src.Base.utils.parallel.processes import contiguous_ranges, fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
 
@@ -71,18 +80,75 @@ def check_failure():
 
     def fill(i0, i1):
         for i in range(i0, i1):
-            if i == 4:
-                raise ValueError('task four refuses')
+            if i == 0:
+                raise ValueError('task zero refuses')
+            time.sleep(0.2)                            # the later children end after the failed one
             out[i] = i + 1.0
     try:
-        fork_ranges(fill, count, 3)
+        fork_ranges(fill, count, 3, name=lambda i: f'item {i}')
         raised = ''
     except RuntimeError as err:
         raised = str(err)
-    return check('1 of 3 forked workers failed' in raised and 'task four refuses' in raised
-                 and list(out[:4]) == [1.0, 2.0, 3.0, 4.0],
-                 "a child that raises makes fork_ranges raise with its traceback, the others' rows written",
-                 f'{list(out)}')
+    ok = check('1 of 3 forked workers failed' in raised and 'task zero refuses' in raised and 'item 0 to item 1' in raised
+               and list(out) == [0.0, 0.0, 3.0, 4.0, 5.0, 6.0],
+               "a child that raises in the first range makes fork_ranges raise with its traceback and its tasks' names, "
+               "after the later ranges' rows are written", f'{list(out)}')
+
+    def killed(i0, i1):
+        if i0 == 0:
+            os.kill(os.getpid(), 9)
+    try:
+        fork_ranges(killed, 4, 2)
+        raised = ''
+    except RuntimeError as err:
+        raised = str(err)
+    return ok & check('task 0 to task 1: killed by signal 9' in raised, 'a child killed by a signal is reported so',
+                      raised.splitlines()[-1] if raised else 'nothing raised')
+
+
+def check_flags():
+    def raising(i0, i1):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            flag('test_child_flag', f'raised in the child of tasks {i0} to {i1 - 1}', UserWarning)
+    entries = []
+    with collecting(entries):
+        fork_ranges(raising, 4, 2)
+    names = sorted((e['flag'], e['message']) for e in entries)
+    want = [('test_child_flag', 'raised in the child of tasks 0 to 1'),
+            ('test_child_flag', 'raised in the child of tasks 2 to 3')]
+    return check(names == want, "the children's named flags reach the caller's collecting block", f'{names}')
+
+
+def check_cleanup():
+    """A fork that fails at the second child: the first child (asleep for 60 s) is killed and reaped."""
+    real_fork, started = os.fork, []
+
+    def failing_fork():
+        if started:
+            raise OSError(11, 'no second child (the test)')
+        pid = real_fork()
+        if pid:
+            started.append(pid)
+        return pid
+    t0 = time.time()
+    try:
+        os.fork = failing_fork
+        fork_ranges(lambda i0, i1: time.sleep(60), 2, 2)
+        raised = ''
+    except OSError as err:
+        raised = str(err)
+    finally:
+        os.fork = real_fork
+    seconds = time.time() - t0
+    try:
+        os.waitpid(started[0], os.WNOHANG)
+        reaped = False
+    except ChildProcessError:
+        reaped = True
+    return check('no second child' in raised and reaped and seconds < 30,
+                 'a fork that fails partway: the error goes on, and the child already started is killed and reaped',
+                 f'{seconds:.1f} s, reaped {reaped}')
 
 
 def run():
@@ -95,13 +161,18 @@ def run():
     ok &= check_shared_rows()
     print('\n-- 3. a failing child')
     ok &= check_failure()
-    print('\n-- 4. fork_available')
-    ok &= check(fork_available() == hasattr(os, 'fork'), 'fork_available is True on POSIX')
+    print('\n-- 4. flags from the children')
+    ok &= check_flags()
+    print('\n-- 5. a parent that fails while its children run')
+    ok &= check_cleanup()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 
 
 def test_processes():
+    if not processes.fork_available():
+        import pytest
+        pytest.skip('the platform does not fork')
     assert run()
 
 

@@ -20,7 +20,9 @@ milestone 3, fast).
    job 1261608): the Thiele fit's greedy order breaks near-ties apart differently on the two machines, so what a
    dense set of weak poles does is the machine's.
    top_occupied names one orbital per distinct occupied level, highest first, as the FCI vertex split does:
-   the 2p and 2s levels of Ne/6-31G in both spin forms, and the one level of H2/STO-3G.
+   the 2p and 2s levels of Ne/6-31G in both spin forms, the one level of H2/STO-3G, and the levels -1.0, -0.50015,
+   -0.50008 and -0.5 Ha as the split's default_orbitals names them (the three close ones chain into one level, which
+   top_occupied split until 2026-12-01). A count that is not a positive integer is refused.
 3. Reported: the quasiparticles of cycle 2 of the SG schemes on H2/STO-3G against exact diagonalization (exact
    HOMO -0.599078, LUMO 0.691668 Ha), from 'H' with both Hartree terms and from 'HF', as errors of the
    quasiparticle energy (a positive HOMO error is an ionization energy that is too small). Measured from 'H' (line):
@@ -54,6 +56,7 @@ from src.SingleReference.HedinCycles.matsubara import quasiparticles as qp_modul
 from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle, quasiparticles, top_occupied
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 from src.Solvers.qp_equation import solve_qp_equation_poles
+from src.SingleReference.GW.fci_vertex_split import default_orbitals
 
 #: cycle 1 against the house (measured 3.6e-5 at most), the weight (measured 1e-4)
 HOUSE_TOL, WEIGHT_TOL = 1e-4, 1e-3
@@ -143,8 +146,7 @@ def check_flags():
         spread = 0.4 * (2 * ((np.arange(1, 33) * GOLDEN) % 1.0) - 1)
         poles = a + spread[np.abs(spread) > 0.02]
         q = quasiparticle(alg, synthetic(alg, p, 0.002, poles), 1, p)
-        print(f'  [report] {len(poles)} weak poles within 0.4 Ha: flags {names(q)} (flagged on the workstation, not on '
-              f'ADA)')
+        print(f'  [report] {len(poles)} weak poles within 0.4 Ha: flags {names(q) or "none"} on this machine')
         q = quasiparticle(alg, synthetic(alg, p, -1.0, a), 1, p)
         ok &= check(not np.isfinite(q.energy) and not q.quasiparticle and {'no_root', 'hedin_qp_unstable'} <= set(names(q)),
                     'a self-energy without a quasiparticle root: no energy, no quasiparticle, both flags recorded',
@@ -166,7 +168,24 @@ def check_top_occupied():
                     'levels, one orbital each', f'orbitals {top_occupied(alg, 2)}, levels {np.round(levels, 6)}')
     alg = MatsubaraBackend(molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G'), 'HF', small)
     ok &= check(top_occupied(alg, 2) == [0], 'H2/STO-3G has one occupied level', f'{top_occupied(alg, 2)}')
+    # a chain of close neighbours wider than QP_DEGENERACY_TOL is one level, as the split groups it
+    e = np.array([-1.0, -0.50015, -0.50008, -0.5])
+    chain = SimpleNamespace(e=e, start=SimpleNamespace(nocc=4))
+    split = default_orbitals(e, 4, 0)
+    ok &= check(top_occupied(chain, 2) == split == [3, 0],
+                'levels -1.0, -0.50015, -0.50008, -0.5 Ha: the three close ones are one level, as in the FCI split',
+                f'top_occupied {top_occupied(chain, 2)}, default_orbitals {split}')
+    bad = [c for c in (0, -1, 1.5, True) if not refused(lambda c=c: top_occupied(chain, c))]
+    ok &= check(not bad, 'a count that is not a positive integer is refused', f'accepted: {bad}' if bad else '4 cases')
     return ok
+
+
+def refused(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
 
 
 def report_cycle_two():

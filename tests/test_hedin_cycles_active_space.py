@@ -11,10 +11,11 @@ Hamiltonian:
    mean field's own Fock miss is 1.5e-9) without a flag, in spatial and in spin orbitals.
 2. Cycle 1 from 'HF' on LiH/STO-3G with ncore = 1 (one active pair in 5 orbitals) against the house pole sums
    of Sigma_TDHF@L_TDHF on the same active space, the HOMO and LUMO quasiparticles to 1e-4 Ha (beta = 80 / Ha,
-   n_fermion = m_boson = 256, a box of 8, measured 4e-6 at most).
+   n_fermion = m_boson = 256, a box of 8, measured 1.1e-5 at most).
 3. The refusals: an ncore that is negative, not an integer or True, one at or above the occupied orbitals, one
-   that splits a degenerate level (Ne/6-31G with ncore = 3 cuts its 2p level), and a frozen core for a mean field
-   without occupations.
+   that splits a degenerate level (Ne/6-31G with ncore = 3 cuts its 2p level), a frozen core for a mean field
+   without occupations, and a density-fitted mean field with ncore = 0 and 1 (pyscf's CASCI would build the active
+   space on the fitted integrals, while ncore = 0 took the exact ones until 2026-12-01).
 
 Run: python tests/test_hedin_cycles_active_space.py (2 s), or under pytest.
 """
@@ -105,6 +106,10 @@ def check_refusals():
     unrun.mo_coeff = mf.mo_coeff
     ok &= check(refused(lambda: from_pyscf(unrun, ncore=1), 'needs the mean field\'s occupations'),
                 'a frozen core for a mean field without occupations is refused')
+    fitted = scf.RHF(mf.mol).density_fit().run(conv_tol=1e-10)
+    ok &= check(all(refused(lambda k=k: from_pyscf(fitted, ncore=k), 'with_df') for k in (0, 1)),
+                'a density-fitted mean field is refused, with a frozen core and without (pyscf would build the '
+                'active space on the fitted integrals)')
     return ok
 
 

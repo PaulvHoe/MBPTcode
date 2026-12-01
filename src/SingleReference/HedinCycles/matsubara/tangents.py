@@ -71,6 +71,21 @@ def transfer_block_size(numerics, bytes_per_position):
     return max(1, int(cap * 2 ** 30 // max(1, bytes_per_position)))
 
 
+#: the arrays per boson frequency, each of 2 n_vertex N_aux N^2 complex numbers, for which the self-energy tangent's
+#: sums on the vertex box (Tangents._sigma_terms) size their blocks of boson frequencies
+SIGMA_PRODUCT_ARRAYS = 8
+
+
+def sigma_working_bytes(numerics, N, naux, n_box, bosons):
+    """The bytes one transfer of the self-energy tangent (Tangents._sigma_terms) holds beside its tangent blocks: the
+    static direction's map and one pair operator being added to it, n_box N^4 complex numbers each (n_box = 2 n_vertex
+    the fermion frequencies of the vertex box), and the products of one block of boson frequencies, SIGMA_PRODUCT_ARRAYS
+    arrays of n_box N_aux N^2 complex numbers per frequency in blocks that fit Numerics.layout.tile_gb (one frequency at
+    least, all `bosons` at most). The backend's memory model adds it to each transfer (MatsubaraBackend._memory_mb)."""
+    per_w = 16 * N * N * n_box * naux * SIGMA_PRODUCT_ARRAYS
+    return 2 * 16 * n_box * N ** 4 + per_w * min(bosons, transfer_block_size(numerics, per_w))
+
+
 class LineTangent:
     """delta G(nu; Omega) = G(nu + Omega) Y G(nu); Y None for a line the seed does not reach."""
 
@@ -90,7 +105,8 @@ class PerTransfer:
         self._last = threading.local()
 
     def at(self, k, pos=None):
-        key = (k, None if pos is None else np.asarray(pos).tobytes())
+        # the positions as int64, so that the same positions give the same key whatever their integer type
+        key = (k, None if pos is None else np.asarray(pos, dtype=np.int64).tobytes())
         last = self._last
         if getattr(last, 'key', None) != key:
             last.key, last.value = None, None        # the previous block goes before the next one is made
@@ -342,13 +358,14 @@ class Tangents:
         dynamic = line.dyn is not None
         span = nf + g.m_boson + abs(m) + 1
         last = self._triangle_parts
-        if getattr(last, 'key', None) != (id(t), m):
-            last.key, last.value = None, None
+        # the parts of the last (t, m), kept with t itself, so that a later tangent cannot pass for it
+        if getattr(last, 't', None) is not t or last.m != m:
+            last.t, last.m, last.value = None, None, None
             # the perturbed line minus its model, where they differ
             Dd = self._perturbed(line, Ys, Yd, m, nD) - self._perturbed(line, Ys, Yd, m, nD, model=True)
             # the model's perturbed line wherever it meets a line that differs from its model
             Dm = self._perturbed(line, Ys, None, m, np.arange(-span, span), model=True) if dynamic else None
-            last.value, last.key = (Dd, Dm), (id(t), m)
+            last.value, last.t, last.m = (Dd, Dm), t, m
         Dd, Dm = last.value
         if dynamic:
             dG = line.G - line.model(g.fermion_n)                                          # (ng, N, N)
@@ -561,7 +578,7 @@ class Tangents:
         result = (shared_zeros if self._forking(len(self.transfers)) else np.zeros)(
             (len(self.transfers), R, nn, N, N), dtype=complex)
         mb = g.m_boson
-        per_w = 16 * N * N * nn * Q * 8                     # the products' arrays per boson frequency
+        per_w = 16 * N * N * nn * Q * SIGMA_PRODUCT_ARRAYS  # the products' arrays per boson frequency
         blocks = self._wblocks(per_w)
         chain = self._chain_blocks() if (dcoupling is not None or t_vertex is not None) else []
         seeded = tG is not None and tG.Y is not None
@@ -682,7 +699,8 @@ class Tangents:
             return top == 0 or np.abs(mirror(X) - X.conj()).max() <= HEDIN_TRANSFER_SYMMETRY_TOL * top
 
         Y = tG.Y
-        return bool(even(self.ctx.B, np.conj) and even(np.asarray(G.h), np.conj)
+        # the factors and the one-body part are real: each its own conjugate (their mirror is the identity)
+        return bool(even(self.ctx.B, lambda X: X) and even(np.asarray(G.h), lambda X: X)
                 and even(G.dyn, lambda X: X[::-1]) and even(C, lambda X: X[::-1]) and even(gam, lambda X: X[::-1])
                 and even(Y.static, lambda X: X[::-1]) and even(Y.dyn, lambda X: X[::-1][:, :, ::-1]))
 
@@ -696,10 +714,13 @@ class Tangents:
         """fn(k) for the transfers ks of the vertex box (all of them for None): in order on this thread, or, with
         transfer_workers > 1 on the main thread, over that many workers, each on a contiguous range in order, with
         BLAS at one thread under them (blas_single_threaded): forked processes where the platform forks
-        (processes.fork_ranges, fn writing into an array from shared_zeros), else threads (threads.row_map). The
+        (processes.fork_ranges, fn writing into an array from shared_zeros, a failure raised as a RuntimeError that
+        carries the child's traceback and names the transfers of its range), else threads (threads.row_map). The
         threads stop gaining at about two (Ne/6-31G: 181, 112, 89, 114 s on 1, 2, 4, 8, ADA job 1261145), the
         processes share nothing but what the parent built and scale with the cores. Each fn(k) is the same
-        arithmetic either way."""
+        arithmetic either way, so the workers give the serial numbers bitwise where the serial loop, which runs at
+        whatever BLAS threads it is given, also runs BLAS at one thread (a run at more BLAS threads may split its
+        products differently and move the last bit)."""
         ks = list(range(len(self.transfers))) if ks is None else list(ks)
         count = len(ks)
         workers = min(self.backend.transfer_workers, count)
@@ -707,7 +728,7 @@ class Tangents:
             run = (lambda i0, i1: [fn(ks[i]) for i in range(i0, i1)])
             with blas_single_threaded(min_threads=1):
                 if fork_available():
-                    fork_ranges(run, count, workers)
+                    fork_ranges(run, count, workers, name=lambda i: f'transfer m = {self.transfers[ks[i]]}')
                 else:
                     row_map(run, count, workers)
             return

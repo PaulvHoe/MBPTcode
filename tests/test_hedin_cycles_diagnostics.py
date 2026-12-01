@@ -14,7 +14,10 @@ orbitals, and in spatial orbitals for the triplet channel:
    alone: chi_ab = (f_a - f_b) / (e_a - e_b), f the Fermi occupation at beta (-beta f (1 - f) for a degenerate
    pair), and K_(pq),(rs) = a_H s (pq|sr) - a_x (pr|sq) in the start's orbitals, a_H and a_x the kernel's
    Hartree and exchange weights and s the spin factor (I/L: a_H = 1 and a_x = 1 from 'HF', Gamma/W: the
-   exchange alone, 1 from 'H'). To 1e-12.
+   exchange alone, 1 from 'H'). start_bse_lowest (and its triplet) against the smallest real part of the same
+   eigenvalues. To 1e-12. The signed value shows what the modulus hides: on the Hubbard dimer from 'HF' (spatial
+   orbitals, beta = 10/t) the RHF triplet's eigenvalue is +0.50 at U = t and -0.50 at U = 3t, beyond its crossing
+   at U = 2t, where start_bse_min_triplet reads 0.50 both times.
 4. dyson_min against 1 / max over nu of ||G^(n)(i nu) [G^(0)(i nu)]^-1||_2, since (1 - G^(0) dSigma)^-1 =
    G^(n) [G^(0)]^-1, from the lines themselves (to 1e-10, measured to rounding), and screening_min against
    min |eig(1 - P^(2))| of SG-Gamma/W's polarizability rebuilt from G^(1) and Gamma^(2) (to 1e-10).
@@ -43,11 +46,11 @@ from test_hedin_cycles_matsubara import check, h2
 from src.SingleReference.HedinCycles import zero_d
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
+from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
 from src.SingleReference.HedinCycles.schemes import run_cycles
 
 GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
-KEYS = {0: {'excess_charge', 'mu_distance', 'start_bse_min'},
+KEYS = {0: {'excess_charge', 'mu_distance', 'start_bse_min', 'start_bse_lowest'},
         1: {'excess_charge', 'mu_distance', 'hartree_charge', 'sigma_change', 'dyson_min'}}
 SG_GW_KEYS = KEYS[1] | {'screening_min', 'hartree_feedback_min', 'bubble_charge'}
 
@@ -64,10 +67,11 @@ def check_keys(runs):
     return ok
 
 
-def start_bse_reference(alg, triplet=False):
-    """min |eig(1 - K chi(0))| of the start's I/L and Gamma/W BSEs from the integrals and the start's levels
-    alone (no Kernel or Line code): chi_ab = (f_a - f_b) / (e_a - e_b), -beta f_a (1 - f_a) for a degenerate
-    pair, and K_(pq),(rs) = a_H s (pq|sr) - a_x (pr|sq) in the start's orbitals."""
+def start_bse_reference(alg, triplet=False, signed=False):
+    """min |eig(1 - K chi(0))| of the start's I/L and Gamma/W BSEs (with signed=True the smallest real part of the
+    eigenvalues) from the integrals and the start's levels alone (no Kernel or Line code): chi_ab = (f_a - f_b) /
+    (e_a - e_b), -beta f_a (1 - f_a) for a degenerate pair, and K_(pq),(rs) = a_H s (pq|sr) - a_x (pr|sq) in the
+    start's orbitals."""
     C, e, mu, beta = alg.start.C, alg.e, alg.start.mu, alg.grids.beta
     s, N = alg.system.spin, len(alg.e)
     eri = np.einsum('ip,jq,kr,ls,ijkl->pqrs', C, C, C, C, alg.system.eri())
@@ -83,8 +87,28 @@ def start_bse_reference(alg, triplet=False):
         if not np.any(K):
             out.append(1.0)
             continue
-        out.append(float(np.abs(np.linalg.eigvals(np.eye(N * N) - K * chi.reshape(-1)[None, :])).min()))
+        eig = np.linalg.eigvals(np.eye(N * N) - K * chi.reshape(-1)[None, :])
+        out.append(float(eig.real.min() if signed else np.abs(eig).min()))
     return tuple(out)
+
+
+def check_unstable_start():
+    """The signed start_bse_lowest shows an instability that the modulus start_bse_min hides: the Hubbard dimer's
+    RHF triplet (spatial orbitals from 'HF', beta = 10/t) has its eigenvalue at +0.50 for U = t and at -0.50 for
+    U = 3t, beyond its crossing at U = 2t, where start_bse_min_triplet reads 0.50 both times. Against the reference
+    from the integrals and levels."""
+    grids = Grids(beta=10.0, n_fermion=32, n_vertex=4, m_boson=32, m_vertex=4)
+    got, worst = {}, 0.0
+    for U in (1.0, 3.0):
+        alg = MatsubaraBackend(hubbard_dimer(1.0, U, spin_adapted=True), 'HF', grids)
+        d = alg.cycle_diagnostics(run_cycles(alg, 'sg_il', 'HF', 1), 0)
+        got[U] = (d['start_bse_min_triplet'][1], d['start_bse_lowest_triplet'][1])
+        worst = max(worst, *(abs(a - b) for a, b in zip(d['start_bse_lowest_triplet'],
+                                                         start_bse_reference(alg, triplet=True, signed=True))))
+    return check(got[1.0][1] > 0.4 and got[3.0][1] < -0.4 and min(got[1.0][0], got[3.0][0]) > 0.4 and worst < 1e-12,
+                 "the dimer's RHF triplet beyond U = 2t: start_bse_lowest negative where start_bse_min is not",
+                 f'(min, lowest) at U = t {got[1.0][0]:.4f}, {got[1.0][1]:+.4f}, at U = 3t {got[3.0][0]:.4f}, '
+                 f'{got[3.0][1]:+.4f}, against the reference {worst:.1e}')
 
 
 def dyson_reference(alg, hist, n):
@@ -103,18 +127,22 @@ def check_values(runs, algs):
                 f"{hf[1]['excess_charge']:+.1e} and {h[1]['excess_charge']:+.4f}")
     worst, shown = 0.0, []
     for start in ('H', 'HF'):
-        got, ref = runs[start, 'sg_gw'].diagnostics[0]['start_bse_min'], start_bse_reference(algs[start])
-        worst = max(worst, *(abs(a - b) for a, b in zip(got, ref)))
-        shown.append(f'{start}: ' + ', '.join(f'{x:.6f}' for x in got))
+        for key, signed in (('start_bse_min', False), ('start_bse_lowest', True)):
+            got = runs[start, 'sg_gw'].diagnostics[0][key]
+            worst = max(worst, *(abs(a - b) for a, b in zip(got, start_bse_reference(algs[start], signed=signed))))
+        shown.append(f'{start}: ' + ', '.join(f'{x:.6f}' for x in runs[start, 'sg_gw'].diagnostics[0]['start_bse_min']))
     spatial = from_pyscf(scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='sto-3g', verbose=0)).run(conv_tol=1e-12),
                          'H2/STO-3G', spin_adapted=True)
     for start in ('H', 'HF'):
         d = run_cycles(MatsubaraBackend(spatial, start, GRIDS), 'sg_il', start, 1).diagnostics[0]
-        for key, triplet in (('start_bse_min', False), ('start_bse_min_triplet', True)):
-            ref = start_bse_reference(MatsubaraBackend(spatial, start, GRIDS), triplet)
+        for key, triplet, signed in (('start_bse_min', False, False), ('start_bse_min_triplet', True, False),
+                                     ('start_bse_lowest', False, True), ('start_bse_lowest_triplet', True, True)):
+            ref = start_bse_reference(MatsubaraBackend(spatial, start, GRIDS), triplet, signed)
             worst = max(worst, *(abs(a - b) for a, b in zip(d[key], ref)))
     ok &= check(worst < 1e-12, "the start's I/L and Gamma/W BSEs (spin orbitals, and singlet and triplet in spatial "
-                'orbitals) equal min |eig(1 - K chi(0))| from the integrals and levels', f'{worst:.1e}, ' + '; '.join(shown))
+                'orbitals) equal min |eig(1 - K chi(0))| and the smallest real eigenvalue from the integrals and levels',
+                f'{worst:.1e}, ' + '; '.join(shown))
+    ok &= check_unstable_start()
     dyson = max(abs(d['dyson_min'] - dyson_reference(algs[start], hist, n)) / d['dyson_min']
                 for (start, _), hist in runs.items() for n, d in enumerate(hist.diagnostics) if n >= 1)
     hist = runs['HF', 'sg_gw']
