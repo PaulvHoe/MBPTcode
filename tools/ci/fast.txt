@@ -587,3 +587,5 @@ pytest test_hedin_cycles_size_consistency.py  # 11 s on one thread
 pytest test_hedin_cycles_cycle3.py  # 43 s on one thread
 # the Hedin cycles' cycle 3 of the cycle-based schemes (milestone 5, stage D): the general second-order engine against finite differences at O = 0 and its symmetry at O != 0, the cycle-3 kernel (inner GMRES) against finite differences, the mirrored transfers, forked workers bitwise, the two cycle-based routes at cycle 3 and the shift w + O
 pytest test_hedin_cycles_cycle3_kernels.py  # 40 s on one thread (two forked workers for a few seconds)
+# the Hedin cycles against BSE(2)@HF at kernel level (milestone 6): the particle-hole projection of the second-order kernel from (HF) against SecondOrderKernel's A(2)(+-i Omega_m) and B(2) (singlet, triplet, H2/6-31G and H2O/STO-3G, extrapolated in the grids), its TDHF part, and the cycle-based schemes' cycle-2 kernels through lambda^2
+pytest test_hedin_cycles_bse2.py  # 50 s on one thread

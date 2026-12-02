@@ -45,8 +45,9 @@ every scheme in spin orbitals, or for a closed shell in spatial orbitals (the Hu
 one-electron systems are tested). Its quasiparticle IPs at cycles 1 and 2 are benchmarked on the FCI vertex split's
 frozen-core active spaces of up to 16 orbitals (milestone 4, the IP benchmark below). Cycle 3 (milestone 5) is
 checked on the dimer and H2 and timed on He/cc-pVDZ for the SG schemes, and checked on the dimer's small grids for the
-cycle-based schemes. Cycle 4 and beyond, refused before any work, and active spaces beyond 16 orbitals are the next
-stages.
+cycle-based schemes. Milestone 6 starts with BSE(2)@HF, whose kernel the cycle-based schemes' cycle-2 kernel from
+`'HF'` holds through second order (checked at the level of the kernel, below). Cycle 4 and beyond, refused before any
+work, and active spaces beyond 16 orbitals are the next stages.
 
 ## Running it
 
@@ -1013,6 +1014,23 @@ cycles 2 and 3 on the smallest grids (n_fermion = 4, m_boson = 8, a box of 4 fer
 1e-4 and 1e-3 relative to Σ^(n) − Σ^(0), measured 3.2e-5 and 2.8e-4), which reads R4 and R5 at every outer transfer,
 and `Tangents._shifted_apply` at O = 1 against K1.apply on the direction placed at w + O (equal bitwise).
 
+`tests/test_hedin_cycles_bse2.py` (fast, 50 s, milestone 6): the cycle-2 kernel from `'HF'` against BSE(2)@HF at the
+level of the kernel (the section on BSE(2)@HF below). The particle-hole projection of the TDHF part,
+δ(Σ_H + Σ_x)/δG, at m = 0, 1, 2 against A(1) − Δ and B(1) (Δ the diagonal of the level differences) on H2/6-31G in
+spatial and spin orbitals, singlet and triplet (to 1e-11 of the largest entry, measured 8.0e-13, the HF line
+off-diagonal by 5.9e-13 in the system's orbitals, where the pairs are labelled). The projection of δΣ_c^(2)/δG against
+`SecondOrderKernel`'s A(2)(±iΩ_m) and B(2) (rule `'v'`) at m = 0, 1, 2, with n_vertex = n_fermion = M and
+m_boson = 2M: its largest error falls as M⁻³ (exponent within 0.3 of 3, measured 2.87 to 2.98), and the Richardson
+step from the last two boxes leaves 1.4e-6 and 1.9e-6 of the largest entry on H2/6-31G (singlet, β = 60/Ha,
+M = 64, 128, 256) on the HF line and on a line with its levels moved apart (occupied down 0.05 Ha, empty up 0.1 Ha),
+2.2e-6 on H2O/STO-3G with the O 1s frozen (β = 40/Ha, M = 32, 64, 128) and 1.0e-4 for the triplet (H2/6-31G in spin
+orbitals, β = 60/Ha, M = 32, 64, 128), against bars of 1e-5, 1e-5 and 5e-4, and the spin-orbital singlet equals the
+spatial one at M = 64 and 128 (6.8e-17). Both cycle-based schemes' cycle-2 kernels from `'HF'`, δ(Σ_H + S_1)/δG on
+the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ_c^(2))/δG on H2/6-31G at λ = 0.1, 0.05 and
+0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12). The two routes differ at λ² by
+their cut, 5.1e-4 of the second-order part at λ = 0.1 and M = 32, which falls with the grid (1.3e-7 at M = 32, 1.9e-8
+at M = 64).
+
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
 0 and 1.3e-15), the HF start reproducing the active levels mo_energy[1:] (7.2e-10 Ha) in both spin forms,
@@ -1244,6 +1262,50 @@ representations), whose size grows as log(β box) per axis, would cut it by abou
 sizes (a compression study of 2026-11-30 kept 3 to 14 functions of 225 on the boson axis, and 34 of 812 on the
 vertex box, at 1e-4).
 
+## BSE(2)@HF as the cycle-2 kernel (milestone 6)
+
+BSE(2)@HF (`BSE.second_order_bse`, van Hoegaerden and Foerster) adds to the TDHF blocks A(1) and B(1) the
+second-order kernel of `LinearResponse.second_order_kernel.SecondOrderKernel` with rule `'v'`: A(2)(ω), twelve terms
+over the particle-hole, particle-particle and hole-hole channels, each over a denominator D − ω (D a sum of empty
+levels minus occupied ones), and B(2), independent of ω. In the cycles the same kernel is the second-order part of
+the cycle-based schemes' kernel at cycle 2 from `'HF'`, K = δ(Σ_H + S_1)/δG, with S_1 = Σ_x − vG(K_HF L_1) the level
+functional of cycle 1 from `'HF'` (K_HF the TDHF kernel, L_1 = L_0 + L_0 K_HF L_1 the TDHF legs, L_0 the bare ones). To
+second order in v, L_1 is L_0 and S_1 is Σ_x + Σ_c^(2), with Σ_c^(2) = −vG(K_HF L_0) the second-order self-energy, direct
+and exchange.
+
+The correspondence is exact under a particle-hole projection. For a line G, diagonal with levels e_p, apply K to
+G(ν + Ω_m) e_rs G(ν) at the transfer Ω_m, with e_rs the matrix with a single 1 at (r, s), and project its output
+X^(rs) back with the pair weights χ0_pq(Ω_m) = (1/β) Σ_ν G_p(ν + Ω_m) G_q(ν):
+
+    K̃_pq,rs(Ω_m) = (1/β) Σ_ν [G(ν + Ω_m) X^(rs)(ν; Ω_m) G(ν)]_pq / (χ0_pq(Ω_m) χ0_rs(Ω_m))
+
+so that the pair density's response to a perturbation Z is χ0 Z + χ0 K̃ χ0 Z to first order in K, and K̃ = K for a
+static kernel. At T = 0, with i, j occupied and a, b empty, partial fractions in the two fermionic sums give for the
+second-order part
+
+    K̃_(ai),(bj)(Ω_m) = A(2)(iΩ_m)_(ia),(jb),    K̃_(ia),(jb)(Ω_m) = A(2)(−iΩ_m)_(ia),(jb),
+    K̃_(ai),(jb)(Ω_m) = K̃_(ia),(bj)(Ω_m) = B(2)_(ia),(jb),
+
+the pair (pq) holding p at ν + Ω_m and q at ν. In the screened-exchange term, −v χ0(ν − ν′) v with ν′ the second
+fermionic frequency, each of the two poles of χ0's (k, c) pair (k occupied, c empty) leaves one of BSE(2)'s two
+particle-hole resolvents, 1/(e_b − e_i + e_c − e_k − iΩ_m) and 1/(e_a − e_j + e_c − e_k − iΩ_m). The
+particle-particle and hole-hole terms leave 1/(e_a + e_b − e_k − e_l) and 1/(e_c + e_d − e_i − e_j) at Ω = 0 (k, l
+occupied, c, d empty). BSE(2)'s dynamical kernel, continued to ω = ±iΩ_m, is thus the first-order particle-hole
+content of δΣ_c^(2)/δG. The sign of ω follows the order of the pair, as in dBSE(2), where A(2)(+Ω) meets X and
+A(2)(−Ω) meets Y, and B(2)'s independence of ω holds for the projection too. The identity holds at any diagonal line,
+the HF line or the quasiparticle energies BSE(2)@HF takes its kernel at.
+
+It is an identity of kernels, not of excitation energies. L^(2) of the cycles solves a BSE with the kernel's full
+dependence on two fermionic frequencies, while BSE(2) solves a particle-hole problem with A(2)(ω), and the two agree
+through second order in v, not beyond. BSE(2)@GW (rule `'2sosex'`, W0 in the kernel's slots) has no counterpart
+checked here.
+
+Checked in `tests/test_hedin_cycles_bse2.py`, with Σ_c^(2) built from the backend's own pieces (cycle 1 from `'HF'`
+with the legs of a kernel of S = 0, which are the bare ones): the projection converges to A(2)(±iΩ_m) and B(2) as M⁻³
+in the grids (n_vertex = n_fermion = M, m_boson = 2M), to 1e-6 of the kernel after one Richardson step for the
+singlet and 1e-4 for the triplet, and both cycle-based schemes' cycle-2 kernels from `'HF'` differ from the
+second-order kernel at λ³. The numbers are under "Checked in the Matsubara tests".
+
 ## What it leaves out
 
 - Cycle 3's Tier 4 from `'HF'` as a test: at the dimer test's grids the boson grid's cut of the second-order
@@ -1264,7 +1326,8 @@ vertex box, at 1e-4).
   complex errors per frequency, m_vertex = 64 at m_boson = 256 at half filling, a lag row at m_vertex = 64).
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
   active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, excitation energies, the
-  comparison with explicit second- and third-order self-energies, and the comparison with the BSE(2) routes.
+  comparison with explicit second- and third-order self-energies, and the comparison with BSE(2) beyond its kernel
+  (its excitation energies, and BSE(2)@GW).
 - A continuation better conditioned than Thiele–Padé in double precision (the quasiparticles carry about 1 meV of
   its rounding, see the IP benchmark), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
   overcorrect or lose their roots there, and MgO/6-31G, whose reference is unstable, fails).
