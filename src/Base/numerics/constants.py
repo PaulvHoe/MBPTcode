@@ -3559,10 +3559,10 @@ HEDIN_BSE_RESTART = 60
 HEDIN_CONFLUENT = 1e-9
 # HEDIN_CONFLUENT_BETA: two Matsubara poles with the same shift whose levels lie closer than HEDIN_CONFLUENT_BETA / beta
 # (in Hartree, at least HEDIN_CONFLUENT) are one cluster in the divided differences f[x_0, ..., x_k] (k = 1 to 3) of the
-# Fermi function f (tangents._dd2 and _dd3, second_order._dd4), three or four points when all lie within that width of
-# the first (so they can span twice the width). Over the points of one cluster a difference is the Taylor series of f
+# Fermi function f (tangents.fermi_dd2 and _dd3, second_order._dd4), three or four points when all lie within that width
+# of the first (so they can span twice the width). Over the points of one cluster a difference is the Taylor series of f
 # about their mean m through the seventh derivative, sum_j f^(k+j)(m) / (k+j)! h_j(x - m), with h_j the complete
-# homogeneous symmetric polynomials of the offsets (tangents._cluster_dd). Over points farther apart it is the
+# homogeneous symmetric polynomials of the offsets (tangents.fermi_cluster_dd). Over points farther apart it is the
 # recursion, its differences of f formed from the side where f is small (1 - f = expit(beta x) for two occupied levels,
 # tangents._fdiff). Measured (2026-12-01) against 60-digit differences over 3000 configurations (pairs, triples and
 # quadruples, spacings from 1e-10 / beta to 1 / beta around deep occupied levels, mu and virtual levels, some points at

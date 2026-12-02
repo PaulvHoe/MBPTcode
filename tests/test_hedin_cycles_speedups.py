@@ -75,7 +75,7 @@ from src.SingleReference.HedinCycles.matsubara.backend import (Line, MatsubaraBa
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara import tangents
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
-from src.SingleReference.HedinCycles.matsubara.tangents import (Seed, Tangents, _apply_pair_operator, _identity_basis,
+from src.SingleReference.HedinCycles.matsubara.tangents import (Seed, Tangents, _apply_pair_operator, identity_basis,
                                                                 _pair_operator)
 from src.SingleReference.HedinCycles.schemes import gw_level, start_level
 
@@ -393,7 +393,7 @@ def check_blocks():
                 f'at a tile below one frequency')
     _, _, alg, hist = _cycle2(h2, 'HF', 'sg_gw')
     _, _, _, from_h = _cycle2(h2, 'H', 'sg_gw')
-    return ok & check(_identity_basis(alg.line0) and _identity_basis(hist.lines[1]) and not _identity_basis(from_h.lines[1]),
+    return ok & check(identity_basis(alg.line0) and identity_basis(hist.lines[1]) and not identity_basis(from_h.lines[1]),
                       "the transforms to a line's eigenbasis are skipped where it is the identity (the start line, and "
                       "G^(1) from 'HF', whose static part is the start's) and kept for G^(1) from 'H' (its exchange term "
                       "moves the levels)")

@@ -48,7 +48,7 @@ from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
 
 
-def _trigamma(z):
+def trigamma(z):
     """psi_1(z) = sum_k 1/(z + k)^2 for complex z off the poles: the recurrence up to Re z >= 20, then the
     asymptotic series 1/z + 1/(2 z^2) + sum_k B_2k / z^(2k+1), whose terms beyond z^-11 are below 1e-16."""
     z = np.asarray(z, dtype=complex)
@@ -840,7 +840,7 @@ class MatsubaraBackend:
             (1/beta) sum_{m > M} 1 / ((i Omega_m + z) i Omega_m) = [psi(M + 1 + c) - psi(M + 1)] / (2 pi i z),
             (1/beta) sum_{m < -M'} 1 / ((i Omega_m + z) i Omega_m) = [psi(M' + 1) - psi(M' + 1 - c)] / (2 pi i z).
 
-        sides (upper, lower) keeps the sum over m > M, the sum over m < -M_lo, or both (tangents._end_tails)."""
+        sides (upper, lower) keeps the sum over m > M, the sum over m < -M_lo, or both (tangents.end_tails)."""
         g = self.ctx.grids
         M_lo = M if M_lo is None else M_lo
         z = 1j * g.nu(np.asarray(n))[:, None] - G.x[None, :]
@@ -869,7 +869,7 @@ class MatsubaraBackend:
 
         def dt(z):
             c = g.beta * z / (2j * np.pi)
-            dpsi = (_trigamma(M + 1 + c) + _trigamma(M + 1 - c)) * g.beta / (2j * np.pi)
+            dpsi = (trigamma(M + 1 + c) + trigamma(M + 1 - c)) * g.beta / (2j * np.pi)
             return dpsi / (2j * np.pi * z) - t(z) / z
 
         za, zb = np.broadcast_arrays(za, zb)

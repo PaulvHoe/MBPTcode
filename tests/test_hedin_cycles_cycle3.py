@@ -32,7 +32,7 @@ tails of the first-order rules differentiated.
    (measured 3.2e-13 and 8.1e-13). The square and triangle weights of two occupied levels 1e-6 Ha apart at beta = 5
    (one cluster, HEDIN_CONFLUENT_BETA) against a brute-force sum over 400000 frequencies, to 3e-6 (measured 5.8e-7,
    the brute force's own rounding), where differences of f taken near 1 gave weights of order 1e2. The divided
-   differences of f of orders k = 1 to 3 themselves (tangents._dd2 and _dd3, second_order._dd4) against 60-digit
+   differences of f of orders k = 1 to 3 themselves (tangents.fermi_dd2 and _dd3, second_order._dd4) against 60-digit
    decimal ones over 3000 configurations at beta = 5 and 60 (points around deep occupied levels, mu and virtual
    levels, spaced from 1e-10 / beta to 1 / beta, some moved far or to another shift), to 1e-11 beta^k (measured
    1.1e-15 beta, 3.9e-14 beta^2 and 5.8e-13 beta^3, where the code before milestone 5's review missed by up to
@@ -80,7 +80,7 @@ and a vertex tangent's part on the vertex box in the self-energy and the polariz
    three cycle-based cycles), check_memory refuses three cycles by them with a message that names the second-order
    part, and a refusal leaves the model at two cycles.
 11. The tails where a perturbed coupling's known range ends at w = 0 (the transfer box over the whole boson grid,
-   m_vertex = m_boson): tangents._end_tails' cases (both ends sharing the two-sided tail where the range holds w = 0,
+   m_vertex = m_boson): tangents.end_tails' cases (both ends sharing the two-sided tail where the range holds w = 0,
    the far side alone with its end's full share where an end lies at w = 0), the one-sided tail weights
    (backend.tail_weights and tail_divided, sides) adding up to the two-sided ones and each side's difference between
    two ranges equal to the finite sum between them, to 1e-10 (measured 9.6e-15), and SG-Gamma/W from (HF) (4 and 4)
@@ -293,7 +293,7 @@ def check_weights():
     ok &= check(worst < WEIGHT_NEAR_TOL, 'square and triangle weights of two occupied levels 1e-6 Ha apart '
                 '(beta x = -25) against a brute-force sum', f'{worst:.1e} relative')
     # the divided differences themselves against 60-digit ones, clusters and the recursion across their border
-    differences = {1: tangents._dd2, 2: tangents._dd3, 3: _dd4}
+    differences = {1: tangents.fermi_dd2, 2: tangents._dd3, 3: _dd4}
     worst = {1: 0.0, 2: 0.0, 3: 0.0}
     for b in (5.0, 60.0):
         for xs, shifts in divided_configurations(b, np.random.default_rng(7), 1500):
@@ -595,9 +595,9 @@ def check_memory_three_cycles():
 def check_full_transfer_box():
     """Cycle 3 with the transfer box over the whole boson grid (m_vertex = m_boson), where |Omega| + |O| exceeds the
     grid and a perturbed coupling's known range can end at w = 0 (SecondTangents._cyz_range clamped to hold it, and
-    the first-order ranges at |O| = m_boson). There tangents._end_tails gives the side whose end is w = 0 no tail and
+    the first-order ranges at |O| = m_boson). There tangents.end_tails gives the side whose end is w = 0 no tail and
     the other side its own tail with its end's full share, where both ends share one two-sided tail elsewhere. Checked:
-    _end_tails' three cases, the one-sided tail weights (backend.tail_weights and tail_divided, sides) adding up to the
+    end_tails' three cases, the one-sided tail weights (backend.tail_weights and tail_divided, sides) adding up to the
     two-sided ones and each side's difference between two ranges equal to the finite sum between them, and SG-Gamma/W
     from (HF) and cycle-based Gamma/W from (H) on the asymmetric dimer completing three cycles at m_vertex = m_boson,
     run_cycles' diagnostics included, with Sigma^(3) finite. Before the clamp the tail weights hit psi's poles:
@@ -611,8 +611,8 @@ def check_full_transfer_box():
         return (up, down)
     cases = {(4, -2): [(4, (True, True), 0.5), (-2, (True, True), 0.5)], (5, 0): [(5, (True, False), 1.0)],
              (0, -3): [(-3, (False, True), 1.0)], (0, 0): []}
-    shapes = all(tangents._end_tails(hi, lo, weights) == want for (hi, lo), want in cases.items())
-    ok &= check(shapes, '_end_tails: both ends sharing the two-sided tail where the range holds w = 0, the far side '
+    shapes = all(tangents.end_tails(hi, lo, weights) == want for (hi, lo), want in cases.items())
+    ok &= check(shapes, 'end_tails: both ends sharing the two-sided tail where the range holds w = 0, the far side '
                 'alone with its full share where an end lies at w = 0', f'{len(cases)} cases')
     # one-sided tail weights: the two sides add up to the two-sided weights, and each side's difference between
     # the ranges (M, L) and (M2, L2) is the finite sum between them

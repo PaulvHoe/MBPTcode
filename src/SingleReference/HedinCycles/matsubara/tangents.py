@@ -212,20 +212,21 @@ def _fn(n, q, s, beta):
     return (-beta) ** n * value
 
 
-def _cluster(beta):
+def cluster_width(beta):
     """The distance below which two poles are one cluster in a divided difference: HEDIN_CONFLUENT_BETA / beta (poles
     with the same shift and nearly equal levels, as poles of different shifts lie at least 2 pi / beta apart), at
     least HEDIN_CONFLUENT."""
     return max(_CONFLUENT, HEDIN_CONFLUENT_BETA / beta)
 
 
-def _cluster_dd(xs, beta):
+def fermi_cluster_dd(xs, beta):
     """f[x_0, ..., x_k] (k = len(xs) - 1, at most 3, arrays broadcast) as if the levels xs formed one cluster: the
     Taylor series about their mean m through the seventh derivative, sum_{j=0}^{7-k} f^(k+j)(m) / (k+j)! h_j(x - m),
     with h_j the complete homogeneous symmetric polynomial of degree j of the offsets x_i - m (from their power sums
     by Newton's identities). It depends on the levels alone, so the callers take it on the level arrays, before they
-    are broadcast over the shifts, and keep it where the poles lie within _cluster's width (three or four points when
-    all lie within the width of the first, so they can span twice the width). There it misses the 60-digit
+    are broadcast over the shifts, and keep it where the poles lie within the cluster width (cluster_width: three or
+    four points when all lie within the width of the first, so they can span twice the width). There it misses the
+    60-digit
     differences by at most 1.1e-15 beta (pairs), 3.9e-14 beta^2 (three points) and 5.8e-13 beta^3 (four points) over
     3000 sampled configurations, and its truncation reaches 2.4e-13 beta^2 and 6.2e-12 beta^3 at its worst geometry
     (the first point in the middle, the others near the width on either side, beta m near +-0.5), see
@@ -254,52 +255,52 @@ def _fdiff(xa, xb, beta):
     return np.where(occupied, expit(beta * xb) - expit(beta * xa), _f(xa, beta) - _f(xb, beta))
 
 
-def _dd2(xa, za, xb, zb, beta):
-    """f[za, zb], arrays broadcast: the cluster's Taylor series (_cluster_dd) where the two poles lie within _cluster's
-    width, the difference (_fdiff) over the gap otherwise."""
+def fermi_dd2(xa, za, xb, zb, beta):
+    """f[za, zb], arrays broadcast: the cluster's Taylor series (fermi_cluster_dd) where the two poles lie within the
+    cluster width (cluster_width), the difference (_fdiff) over the gap otherwise."""
     d = za - zb
-    near = np.abs(d) < _cluster(beta)
+    near = np.abs(d) < cluster_width(beta)
     with np.errstate(divide='ignore', invalid='ignore'):
         regular = _fdiff(xa, xb, beta) / d
     if not np.any(near):
         return regular
-    return np.where(near, _cluster_dd([xa, xb], beta), regular)
+    return np.where(near, fermi_cluster_dd([xa, xb], beta), regular)
 
 
-def _pairs(points, beta):
-    """pair(u, v) = f[z_u, z_v] of points (a list of (x, z), arrays broadcast) by _dd2, each pair computed once: the
-    recursions of _dd3_points and second_order._dd4 meet every pair several times, and f[z_u, z_v] = f[z_v, z_u] holds
-    to the bit (numerator and denominator both change sign)."""
+def fermi_pair_dds(points, beta):
+    """pair(u, v) = f[z_u, z_v] of points (a list of (x, z), arrays broadcast) by fermi_dd2, each pair computed
+    once: the recursions of fermi_dd3_points and second_order._dd4 meet every pair several times, and
+    f[z_u, z_v] = f[z_v, z_u] holds to the bit (numerator and denominator both change sign)."""
     memo = {}
 
     def pair(u, v):
         key = (u, v) if u < v else (v, u)
         if key not in memo:
             (xu, zu), (xv, zv) = points[key[0]], points[key[1]]
-            memo[key] = _dd2(xu, zu, xv, zv, beta)
+            memo[key] = fermi_dd2(xu, zu, xv, zv, beta)
         return memo[key]
     return pair
 
 
-def _dd3_points(points, i, j, k, pair, beta):
+def fermi_dd3_points(points, i, j, k, pair, beta):
     """f[z_i, z_j, z_k] of points (a list of (x, z), arrays broadcast): the recursion over the first pair, (i, k) or
-    else (i, j), that lies _cluster's width apart, its two-point differences from pair (_pairs), and the cluster's
-    Taylor series (_cluster_dd) where all three lie within the width of i."""
+    else (i, j), that lies the cluster width (cluster_width) apart, its two-point differences from pair
+    (fermi_pair_dds), and the cluster's Taylor series (fermi_cluster_dd) where all three lie within the width of i."""
     (xa, za), (xb, zb), (xc, zc) = points[i], points[j], points[k]
     ac, ab = np.abs(za - zc), np.abs(za - zb)
-    width = _cluster(beta)
+    width = cluster_width(beta)
     with np.errstate(divide='ignore', invalid='ignore'):
         r1 = (pair(i, j) - pair(j, k)) / (za - zc)
         r2 = (pair(i, k) - pair(k, j)) / (za - zb)
     inside = (ac < width) & (ab < width)
-    r3 = _cluster_dd([xa, xb, xc], beta) if np.any(inside) else 0.0
+    r3 = fermi_cluster_dd([xa, xb, xc], beta) if np.any(inside) else 0.0
     return np.where(ac >= width, r1, np.where(ab >= width, r2, r3))
 
 
 def _dd3(xa, za, xb, zb, xc, zc, beta):
-    """f[za, zb, zc], arrays broadcast (_dd3_points)."""
+    """f[za, zb, zc], arrays broadcast (fermi_dd3_points)."""
     points = [(xa, za), (xb, zb), (xc, zc)]
-    return _dd3_points(points, 0, 1, 2, _pairs(points, beta), beta)
+    return fermi_dd3_points(points, 0, 1, 2, fermi_pair_dds(points, beta), beta)
 
 
 def triangle_weights(line, shifts):
@@ -321,10 +322,10 @@ def pair_weights(line, ms):
     x = line.x
     om = g.omega(np.asarray(ms))[:, None, None]
     xa, xb = x[None, :, None], x[None, None, :]
-    return _dd2(xa, xa - 1j * om, xb, xb + 0j * om, g.beta)
+    return fermi_dd2(xa, xa - 1j * om, xb, xb + 0j * om, g.beta)
 
 
-def _end_tails(hi, lo, weights):
+def end_tails(hi, lo, weights):
     """The tails of a perturbed coupling C beyond its known range [lo, hi], as (end e, tail weights, share) for
     tail -= share i Omega_e C(e) (weights) Gamma(e) at each end: C continued as A / (i Omega_w) beyond the range.
     Where the range holds w = 0 inside, both ends with the tail weights of both sides (weights(True, True)) and share
@@ -344,7 +345,7 @@ def _end_tails(hi, lo, weights):
     return out
 
 
-def _identity_basis(line):
+def identity_basis(line):
     """True where the eigenvectors of the line's model are exactly the identity: the start line in the start's
     orbitals, the basis the backend works in. Kept on the line once known."""
     flag = getattr(line, '_identity_basis', None)
@@ -355,16 +356,16 @@ def _identity_basis(line):
     return flag
 
 
-def _to_eig(line, X):
+def to_eig(line, X):
     """X in the eigenbasis of the line's model, or X itself where that basis is the identity (the callers only
     read it): every tangent of the SG schemes sits on the start line, where these products were 11 % of a run."""
-    if _identity_basis(line):
+    if identity_basis(line):
         return X
     return line.V.conj().T @ X @ line.V
 
 
-def _from_eig(line, X):
-    if _identity_basis(line):
+def from_eig(line, X):
+    if identity_basis(line):
         return X
     return line.V @ X @ line.V.conj().T
 
@@ -550,13 +551,13 @@ class Tangents:
             b = len(ww)
             # E[w][(R a b), (c d)] = sum_nu (D - D_m)(nu)_{R ab} G(nu - w)_{cd}, and for a line that differs from its
             # model sum_ng D_m(ng + w)_{R ab} dG(ng)_{cd}
-            E = Dd_left[None] @ _at2(line, nD[None, :] - ww[:, None]).reshape(b, len(nD), NN)   # (b, R N^2, N^2)
+            E = Dd_left[None] @ line_at(line, nD[None, :] - ww[:, None]).reshape(b, len(nD), NN)   # (b, R N^2, N^2)
             if dynamic:
                 Dl = np.stack([Dm[span + x - nf:span + x + nf] for x in ww])                # (b, ng, R, N, N)
                 E += np.moveaxis(Dl, 1, -1).reshape(b, RNN, -1) @ dG_pairs[None]
             # the mirror, [(a b), (R c d)]: sum_nu G(nu + w + O)_{ab} (D - D_m)(nu)_{R cd} and sum_ng dG(ng)_{ab}
             # D_m(ng - w - O)_{R cd}
-            Gr = _at2(line, nD[None, :] + ww[:, None] + m).reshape(b, len(nD), NN)
+            Gr = line_at(line, nD[None, :] + ww[:, None] + m).reshape(b, len(nD), NN)
             F = np.swapaxes(Gr, 1, 2) @ Dd_right[None]                                     # (b, N^2, R N^2)
             if dynamic:
                 Dr = np.stack([Dm[span - x - m - nf:span - x - m + nf] for x in ww]).reshape(b, -1, RNN)
@@ -589,8 +590,8 @@ class Tangents:
         boson frequencies w (vertex_static there), in blocks of w: sum_b DA[w, a, b, c] Y[R, a, b] Gam[w, Q, b, c]
         as one product over b for each a, and sum_b DB[w, a, b, c] Gam[w, Q, a, b] Y[R, b, c] as one product over b
         for each c."""
-        Y = _to_eig(line, Ys)                                                       # (R, N, N)
-        Gam = _to_eig(line, vertex_static)                                          # (w, Q, N, N)
+        Y = to_eig(line, Ys)                                                       # (R, N, N)
+        Gam = to_eig(line, vertex_static)                                          # (w, Q, N, N)
         N, R, Q = self.ctx.N, Y.shape[0], Gam.shape[1]
         DA = triangle_weights(line, (w + m, w, np.zeros_like(w)))                    # (w, a, b, c)
         DB = triangle_weights(line, (w + m, np.full_like(w, m), np.zeros_like(w)))
@@ -603,7 +604,7 @@ class Tangents:
             H = DB[sl, None] * Gam[sl, ..., None]                                     # (b, Q, a, b', c)
             part = H.transpose(4, 0, 1, 2, 3).reshape(N, -1, N) @ Y.transpose(2, 1, 0)  # (c, b Q a, R)
             out[sl] += part.reshape(N, nb, Q, N, R).transpose(1, 4, 2, 3, 0)
-        return _from_eig(line, out)
+        return from_eig(line, out)
 
     def _vertex_static_all(self, vertex):
         return np.stack([vertex.static_at(m) for m in self.bosons])                 # (w, Q, N, N)
@@ -642,8 +643,8 @@ class Tangents:
             return np.stack([(X[i].reshape(-1, N * N) @ line.pair_map(wi + m).reshape(N * N, N * N).T).reshape(X[i].shape)
                              for i, wi in enumerate(w)])
         F = pair_weights(line, w + m)                                               # (w, N, N)
-        Xt = _to_eig(line, X)
-        return _from_eig(line, Xt * F[:, None, None])
+        Xt = to_eig(line, X)
+        return from_eig(line, Xt * F[:, None, None])
 
     def _box_chi_shifted(self, line, Xd, m, pos):
         """(1/beta) sum_{nu in the box} G(nu + w + O) X_d(nu; w) G(nu) for a vertex tangent's part on the vertex box,
@@ -810,7 +811,7 @@ class Tangents:
 
         def lines(pos, shift=0):
             """G(nu + w + shift) for the box's nu and the boson positions pos: (len(pos), n, N, N)."""
-            return _at2(G, n[None, :] + self.bosons[pos][:, None] + shift)
+            return line_at(G, n[None, :] + self.bosons[pos][:, None] + shift)
 
         if seeded:
             # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
@@ -845,9 +846,9 @@ class Tangents:
                         rhs = Yd[:, j + g.n_vertex].reshape(R, -1).T                                # (j b c, R)
                         out[:, i] -= (lhs @ rhs).reshape(N, N, R).transpose(2, 0, 1)
                 # beyond the grid the perturbed line carries the static direction alone
-                Yt = _to_eig(G, Ys)                                                     # (R, N, N)
+                Yt = to_eig(G, Ys)                                                     # (R, N, N)
                 D = self.backend.tail_pair_weights(G, n, m, mb)                         # (n, N, N)
-                T2 = _from_eig(G, Yt[:, None] * D[None])                                # (R, n, N, N)
+                T2 = from_eig(G, Yt[:, None] * D[None])                                # (R, n, N, N)
                 for e in (mb, -mb):
                     tail -= 0.5j * g.omega(e) * apply_sandwich(edges[e], T2)
                 if Xd is not None:
@@ -857,7 +858,7 @@ class Tangents:
                         part = (Cd[j][:, None, None] @ Dl[n + w - nd[0]][None]) @ Xd[j][:, :, None]   # (Q, n, R, N, N)
                         out -= np.swapaxes(part.sum(axis=0), 0, 1)
                     # and its tail beyond the box, where the line carries the static direction alone
-                    T2d = _from_eig(G, Yt[:, None] * self.backend.tail_pair_weights(G, n, m, g.m_vertex)[None])
+                    T2d = from_eig(G, Yt[:, None] * self.backend.tail_pair_weights(G, n, m, g.m_vertex)[None])
                     for e, j in ends.items():
                         part = (Cd[j][:, None, None] @ T2d[None]) @ Xd[j][:, None]           # (Q, R, n, N, N)
                         tail -= 0.5j * g.omega(e) * part.sum(axis=0)
@@ -899,7 +900,7 @@ class Tangents:
                         rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * N)       # (w Q s, R q)
                         out -= (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
             if dcoupling is not None:
-                for e, T, share in _end_tails(hi, lo, lambda up, down: self.backend.tail_weights(
+                for e, T, share in end_tails(hi, lo, lambda up, down: self.backend.tail_weights(
                         G, n, hi, -lo, sides=(up, down))):
                     i = g.boson_index(e)
                     Z = T[None] @ gam[i][:, None]                                       # (Q, n, N, N): T Gam^Q
@@ -1315,7 +1316,7 @@ def _pair_contract(L, R):
     return np.moveaxis(out, -2, -3)
 
 
-def _at2(line, n):
+def line_at(line, n):
     """line.at for a 2-D array of fermionic indices: (*n.shape, N, N)."""
     return line.at(n.ravel()).reshape(n.shape + (line.ctx.N, line.ctx.N))
 

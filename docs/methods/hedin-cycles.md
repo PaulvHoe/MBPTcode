@@ -309,47 +309,44 @@ on the vertex box (cycle 2's vertices, met from cycle 3 on) adds the terms where
 coupling meet that part, and the tangents of its tail beyond the box (milestone 5, stage A).
 
 **Second-order tangents (milestone 5, stage B).** At cycle 3 the SG schemes differentiate X2 = along_map(X, legs), the
-tangent of a cycle-1 quantity X along the legs' vertex Y, along an outer direction Z of the start line G0 at the
-outer transfer O. `matsubara.second_order.SecondTangents` gives
-D²X[G0 Y G0, G0 Z G0] + DX[G0 (Z G0 Y + Y G0 Z + D_Z Y) G0]: the second-order Dyson response of X to the two
-directions read as one-body perturbations of G0, plus the legs' own response D_Z Y (the start's BSE differentiated).
-Every object it differentiates is a cycle-1 object on G0, a model line with static vertices, so each rule is the
-first-order rule with one more factor perturbed, the sums over ν are exact (up to four propagators of G0, the third
-divided difference of the Fermi function f, `second_order.square_weights`), and the sums over the boson grid are those
-of the first-order rules differentiated term by term, their tails with them (a line perturbed twice beyond the grid is
-a second divided difference of the one-line tail weight, `second_order.tail_divided`). Poles with the same shift
-whose levels lie closer than `HEDIN_CONFLUENT_BETA`/β = 0.04/β are one cluster, and a divided difference over the
-points of one cluster is the Taylor series of f about their mean through the seventh derivative
-(`tangents._cluster_dd`). Over points farther apart it is the recursion, whose differences of two occupied levels are
-formed from 1 − f. Against 60-digit differences over 3000 configurations of two to four points, spaced from 1e-10/β to
-1/β, the first to third differences then miss by at most 1.1e-15 β, 3.9e-14 β² and 5.8e-13 β³ over those samples.
-Three or four points count as one cluster when all lie within the width of the first, so they can span twice the
-width, and at that worst geometry (the first point in the middle, βm near ±0.5) the series' truncation reaches 2.4e-13
-β² and 6.2e-12 β³ (milestone 5's second review, now in the check). Until milestone 5's
-review they missed by up to 2.0e-8 β, 4.1 β² and 6.2e8 β³, for nearly degenerate occupied levels, as the differences
-of f were taken near 1 and only points 1e-9 Ha apart counted as one. The second differences are the triangle weights
-of cycles 1 and 2. Degenerate levels split by rounding alone (1e-15 Ha on Ne, CH4 and HF/6-31G) were treated as one
-point and are unaffected, while a slightly distorted NH3/6-31G, whose levels lie 4e-6 to 4e-4 Ha apart, had its
-triangle weights off by 1.1e-7 of the largest at β = 20, far below what the quasiparticles resolve. Inner
-transfers run over the boson grid for the static part and over the vertex box for the rest, outer transfers over the
-vertex box. At O = 0 it
-is the derivative of cycle 2's along-map tangent rerun on a shifted start line, to 3e-10. At O ≠ 0 the second
-derivative alone is symmetric in its two directions and transfers, to rounding for both SG schemes: each perturbed
-coupling (the screened coupling's tangent along Z, along Y, and along both) is summed over the boson frequencies where
-it is known, its source on the grid, with its tail beyond that range, as the first-order rule does. Until milestone
-5's review the tails of SG-Γ/W read the coupling at the grid's ends, where it is not known at O ≠ 0, and the symmetry
-missed by 4e-4 at m_boson = 32. Where |Ω| + |O| exceeds m_boson (a transfer box beyond half the boson grid) the
-second-order coupling's known range can leave out w = 0, and it is clamped to hold it
-(`SecondTangents._cyz_range`), so that its tail, the coupling continued as C(e) Ω_e / Ω_w from the range's end e,
-never divides by Ω_0 = 0. A perturbed coupling's tail continues it as A / (i Ω_w) beyond its known range, with both
-ends sharing one two-sided tail and A averaged over the ends' i Ω_e C(e). Where an end lies at w = 0 (the clamp, or a
-first-order range at a transfer on the boson grid's edge) that end is no estimate of A, so that side gets no tail and
-the other side its own tail with its end's full A (`tangents._end_tails`). Before the clamp SG-Γ/W's cycle 3 had
-non-finite entries from m_vertex > m_boson/2 on (ADA job 1264174's m_vertex = m_boson = 128 runs failed on them) and
-cycle-based Γ/W's inner solves did not finish, and before the split (milestone 5's second review) the clamped side
-still got half the far end's continuation over all its frequencies. Below half the boson grid neither changes
-anything. Its einsums of three or more factors take a contraction path
-(`optimize=True`), which cut its time two to three times on H2/STO-3G.
+tangent of a cycle-1 quantity X along the legs' vertex Y, along an outer direction Z of the start line G0 at the outer
+transfer O. `matsubara.second_order.SecondTangents` gives D²X[G0 Y G0, G0 Z G0] + DX[G0 (Z G0 Y + Y G0 Z + D_Z Y) G0]:
+the second-order Dyson response of X to the two directions read as one-body perturbations of G0, plus the legs' own
+response D_Z Y (the start's BSE differentiated). Every object it differentiates is a cycle-1 object on G0, a model line
+with static vertices, so each rule is the first-order rule with one more factor perturbed, the sums over ν are exact (up
+to four propagators of G0, the third divided difference of the Fermi function f, `second_order.square_weights`), and the
+sums over the boson grid are those of the first-order rules differentiated term by term, their tails with them (a line
+perturbed twice beyond the grid is a second divided difference of the one-line tail weight,
+`second_order.tail_divided`). Poles with the same shift whose levels lie closer than `HEDIN_CONFLUENT_BETA`/β = 0.04/β
+are one cluster, and a divided difference over the points of one cluster is the Taylor series of f about their mean
+through the seventh derivative (`tangents.fermi_cluster_dd`). Over points farther apart it is the recursion, whose
+differences of two occupied levels are formed from 1 − f. Against 60-digit differences over 3000 configurations of two
+to four points, spaced from 1e-10/β to 1/β, the first to third differences then miss by at most 1.1e-15 β, 3.9e-14 β²
+and 5.8e-13 β³ over those samples. Three or four points count as one cluster when all lie within the width of the first,
+so they can span twice the width, and at that worst geometry (the first point in the middle, βm near ±0.5) the series'
+truncation reaches 2.4e-13 β² and 6.2e-12 β³ (milestone 5's second review, now in the check). Until milestone 5's review
+they missed by up to 2.0e-8 β, 4.1 β² and 6.2e8 β³, for nearly degenerate occupied levels, as the differences of f were
+taken near 1 and only points 1e-9 Ha apart counted as one. The second differences are the triangle weights of cycles 1
+and 2. Degenerate levels split by rounding alone (1e-15 Ha on Ne, CH4 and HF/6-31G) were treated as one point and are
+unaffected, while a slightly distorted NH3/6-31G, whose levels lie 4e-6 to 4e-4 Ha apart, had its triangle weights off
+by 1.1e-7 of the largest at β = 20, far below what the quasiparticles resolve. Inner transfers run over the boson grid
+for the static part and over the vertex box for the rest, outer transfers over the vertex box. At O = 0 it is the
+derivative of cycle 2's along-map tangent rerun on a shifted start line, to 3e-10. At O ≠ 0 the second derivative alone
+is symmetric in its two directions and transfers, to rounding for both SG schemes: each perturbed coupling (the screened
+coupling's tangent along Z, along Y, and along both) is summed over the boson frequencies where it is known, its source
+on the grid, with its tail beyond that range, as the first-order rule does. Until milestone 5's review the tails of
+SG-Γ/W read the coupling at the grid's ends, where it is not known at O ≠ 0, and the symmetry missed by 4e-4 at
+m_boson = 32. Where |Ω| + |O| exceeds m_boson (a transfer box beyond half the boson grid) the second-order coupling's
+known range can leave out w = 0, and it is clamped to hold it (`SecondTangents._cyz_range`), so that its tail, the
+coupling continued as C(e) Ω_e / Ω_w from the range's end e, never divides by Ω_0 = 0. A perturbed coupling's tail
+continues it as A / (i Ω_w) beyond its known range, with both ends sharing one two-sided tail and A averaged over the
+ends' i Ω_e C(e). Where an end lies at w = 0 (the clamp, or a first-order range at a transfer on the boson grid's edge)
+that end is no estimate of A, so that side gets no tail and the other side its own tail with its end's full A
+(`tangents.end_tails`). Before the clamp SG-Γ/W's cycle 3 had non-finite entries from m_vertex > m_boson/2 on (ADA job
+1264174's m_vertex = m_boson = 128 runs failed on them) and cycle-based Γ/W's inner solves did not finish, and before
+the split (milestone 5's second review) the clamped side still got half the far end's continuation over all its
+frequencies. Below half the boson grid neither changes anything. Its einsums of three or more factors take a contraction
+path (`optimize=True`), which cut its time two to three times on H2/STO-3G.
 
 **Cycle 3 of the SG schemes (milestone 5, stage C).** Every scheme runs three cycles (`MatsubaraBackend.check_cycles`
 refuses a fourth before any work). Cycle 3 of the SG schemes differentiates cycle 2 along the map,
@@ -988,7 +985,7 @@ each by its own message, and `hartree='linearized'` allowed at cycle 3 of the cy
 three cycles on H2/6-31G at the Tier 2 grids: `second_order_bytes` 0.72 GB and the inner BSE's term 0.49 GB (61
 Krylov vectors, 0.33 GB, and the nested blocks), the model's totals 40, 755 and 1248 MB for two cycles, three SG cycles
 and three cycle-based cycles, `check_memory` refusing three cycles by them and naming the second-order part, and a
-refused run leaving the model at two cycles. The tails where a known range ends at w = 0: `_end_tails`' cases, the
+refused run leaving the model at two cycles. The tails where a known range ends at w = 0: `end_tails`' cases, the
 one-sided tail weights adding up to the two-sided ones and matching the finite sums between two ranges (to 1e-10,
 measured 9.6e-15), and SG-Γ/W from `'HF'` and cycle-based Γ/W from `'H'` at cycle 3 with the transfer box over the
 whole boson grid (m_vertex = m_boson = 4 and 2), completing with their diagnostics and a finite Σ^(3) (they did not
