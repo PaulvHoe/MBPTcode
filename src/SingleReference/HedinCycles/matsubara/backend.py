@@ -832,18 +832,24 @@ class MatsubaraBackend:
         return Boson(self.ctx, 'M', data, ('screen', P))
 
     # -------------------------------------------------------------------- self-energies
-    def tail_weights(self, G, n, M, M_lo=None):
+    def tail_weights(self, G, n, M, M_lo=None, sides=(True, True)):
         """T(nu)_rs = (1/beta) sum over m > M and m < -M_lo (M_lo = M by default) of
         G(nu + Omega_m)_rs / (i Omega_m) at the fermionic indices n, with G replaced by its model line and
         the sums done exactly: for a model level x, z = i nu - x and c = beta z / (2 pi i),
 
             (1/beta) sum_{m > M} 1 / ((i Omega_m + z) i Omega_m) = [psi(M + 1 + c) - psi(M + 1)] / (2 pi i z),
-            (1/beta) sum_{m < -M'} 1 / ((i Omega_m + z) i Omega_m) = [psi(M' + 1) - psi(M' + 1 - c)] / (2 pi i z)."""
+            (1/beta) sum_{m < -M'} 1 / ((i Omega_m + z) i Omega_m) = [psi(M' + 1) - psi(M' + 1 - c)] / (2 pi i z).
+
+        sides (upper, lower) keeps the sum over m > M, the sum over m < -M_lo, or both (tangents._end_tails)."""
         g = self.ctx.grids
         M_lo = M if M_lo is None else M_lo
         z = 1j * g.nu(np.asarray(n))[:, None] - G.x[None, :]
         c = g.beta * z / (2j * np.pi)
-        t = (psi(M + 1 + c) - psi(M + 1) + psi(M_lo + 1) - psi(M_lo + 1 - c)) / (2j * np.pi * z)
+        if sides == (True, True):
+            t = (psi(M + 1 + c) - psi(M + 1) + psi(M_lo + 1) - psi(M_lo + 1 - c)) / (2j * np.pi * z)
+        else:
+            t = (((psi(M + 1 + c) - psi(M + 1)) if sides[0] else 0)
+                 + ((psi(M_lo + 1) - psi(M_lo + 1 - c)) if sides[1] else 0)) / (2j * np.pi * z)
         return (G.V[None] * t[:, None, :]) @ G.V.conj().T
 
     def tail_pair_weights(self, G, n, m, M):

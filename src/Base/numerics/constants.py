@@ -3547,33 +3547,37 @@ HEDIN_QP_WINDOW = 1.0
 HEDIN_QP_CAUSAL_TOL = 1e-2
 HEDIN_QP_STABILITY_TOL = 1e-4
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
-# bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle,
-# and 60 keeps the Krylov basis (60 vectors of the vertex's size) small next to the tangents' own arrays. That no
-# longer holds for the inner BSE of the cycle-based schemes' cycle 3 (Tangents._kernel_solve), whose vectors have N_aux
-# times the vertex's sources: its basis of 61 vectors takes 0.33 GB a worker on H2/6-31G at test_hedin_cycles_tier2's
-# grids, beside the second-order arrays' 0.72 GB, and the memory model counts it (MatsubaraBackend._inner_gmres_bytes,
-# since milestone 5's review).
+# bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle, and 60
+# keeps the Krylov basis (61 vectors of the vertex's size, scipy keeping restart + 1) small next to the tangents' own
+# arrays. That no longer holds for the inner BSE of the cycle-based schemes' cycle 3 (Tangents._kernel_solve), whose
+# vectors have N_aux times the vertex's sources: its basis of 61 vectors takes 0.33 GB a worker on H2/6-31G at
+# test_hedin_cycles_tier2's grids, beside the second-order arrays' 0.72 GB, and the memory model counts it
+# (MatsubaraBackend._inner_gmres_bytes, since milestone 5's review).
 HEDIN_BSE_RESTART = 60
 # HEDIN_CONFLUENT: two Matsubara poles of the Hedin backend closer than this (in Hartree) are treated as one
 # in a divided difference (the triangle weights of tangents.py and the tail of two lines of backend.py).
 HEDIN_CONFLUENT = 1e-9
-# HEDIN_CONFLUENT_BETA: two Matsubara poles with the same shift whose levels lie closer than HEDIN_CONFLUENT_BETA /
-# beta (in Hartree, at least HEDIN_CONFLUENT) are one cluster in the divided differences f[x_0, ..., x_k] (k = 1 to 3)
-# of the Fermi function f (tangents._dd2 and _dd3, second_order._dd4). Over the points of one cluster a difference is
-# the Taylor series of f about their mean m through the seventh derivative, sum_j f^(k+j)(m) / (k+j)! h_j(x - m), with
-# h_j the complete homogeneous symmetric polynomials of the offsets (tangents._cluster_dd). Over points farther apart
-# it is the recursion, its differences of f formed from the side where f is small (1 - f = expit(beta x) for two
-# occupied levels, tangents._fdiff). Measured (2026-12-01) against 60-digit differences over 3000 configurations
-# (pairs, triples and quadruples, spacings from 1e-10 / beta to 1 / beta around deep occupied levels, mu and virtual
-# levels, some points at another shift, 1500 at beta = 5 and 1500 at 60, test_hedin_cycles_cycle3): the worst errors
-# at 4e-2 are 1.1e-15 beta, 3.9e-14 beta^2 and 5.8e-13 beta^3 for k = 1, 2, 3, and a scan of the width found them
-# within a factor of five from 2e-2 to 5e-2. A larger width lets the series'
-# truncation grow, a smaller one the recursion's rounding, which divides by the gaps k times. Milestone 5's review
-# (issue 3) found third differences of two occupied levels 1e-6 Ha apart off by order 1e2. Over the same configurations
-# at beta = 5 the code before it (HEDIN_CONFLUENT alone, the differences of f taken near 1) misses by up to 2.0e-8
-# beta, 4.1 beta^2 and 6.2e8 beta^3 (levels near beta x = -8 about 1e-8 / beta apart), and a first fix (a cluster's
-# leading term alone, at 1e-3) by up to 4.4e-9 beta, 1.1e-6 beta^2 and 9.1e-4 beta^3, where that term meets a
-# recursion that divides by a gap just above the width.
+# HEDIN_CONFLUENT_BETA: two Matsubara poles with the same shift whose levels lie closer than HEDIN_CONFLUENT_BETA / beta
+# (in Hartree, at least HEDIN_CONFLUENT) are one cluster in the divided differences f[x_0, ..., x_k] (k = 1 to 3) of the
+# Fermi function f (tangents._dd2 and _dd3, second_order._dd4), three or four points when all lie within that width of
+# the first (so they can span twice the width). Over the points of one cluster a difference is the Taylor series of f
+# about their mean m through the seventh derivative, sum_j f^(k+j)(m) / (k+j)! h_j(x - m), with h_j the complete
+# homogeneous symmetric polynomials of the offsets (tangents._cluster_dd). Over points farther apart it is the
+# recursion, its differences of f formed from the side where f is small (1 - f = expit(beta x) for two occupied levels,
+# tangents._fdiff). Measured (2026-12-01) against 60-digit differences over 3000 configurations (pairs, triples and
+# quadruples, spacings from 1e-10 / beta to 1 / beta around deep occupied levels, mu and virtual levels, some points at
+# another shift, 1500 at beta = 5 and 1500 at 60, test_hedin_cycles_cycle3): the worst errors at 4e-2 are 1.1e-15 beta,
+# 3.9e-14 beta^2 and 5.8e-13 beta^3 for k = 1, 2, 3, and a scan of the width found these sample maxima within a factor
+# of five from 2e-2 to 5e-2. The samples miss the series' worst geometry (the first point in the middle, the others near
+# the width on either side, beta m near +-0.5), where its truncation reaches 2.4e-13 beta^2 and 6.2e-12 beta^3 at 4e-2
+# (the check measures that geometry too) and would reach 1.9e-11 beta^3 at 5e-2. A larger width lets the series'
+# truncation grow (as the width to the fifth power for four points), a smaller one the recursion's rounding, which
+# divides by the gaps k times, and milestone 5's second review put their balance at the worst geometry near 3.3e-2 to
+# 3.6e-2, so 4e-2 is close to it. Milestone 5's review (issue 3) found third differences of two occupied levels 1e-6 Ha
+# apart off by order 1e2. Over the same configurations at beta = 5 the code before it (HEDIN_CONFLUENT alone, the
+# differences of f taken near 1) misses by up to 2.0e-8 beta, 4.1 beta^2 and 6.2e8 beta^3 (levels near beta x = -8 about
+# 1e-8 / beta apart), and a first fix (a cluster's leading term alone, at 1e-3) by up to 4.4e-9 beta, 1.1e-6 beta^2 and
+# 9.1e-4 beta^3, where that term meets a recursion that divides by a gap just above the width.
 HEDIN_CONFLUENT_BETA = 4e-2
 # HEDIN_TILE_GB: the working set, in GB, of one block of the tangent engine's sums over internal bosonic
 # frequencies when Numerics.layout.tile_gb is None (the sums run in blocks of frequencies that fit it).

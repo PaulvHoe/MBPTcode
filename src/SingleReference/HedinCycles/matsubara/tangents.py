@@ -224,9 +224,12 @@ def _cluster_dd(xs, beta):
     Taylor series about their mean m through the seventh derivative, sum_{j=0}^{7-k} f^(k+j)(m) / (k+j)! h_j(x - m),
     with h_j the complete homogeneous symmetric polynomial of degree j of the offsets x_i - m (from their power sums
     by Newton's identities). It depends on the levels alone, so the callers take it on the level arrays, before they
-    are broadcast over the shifts, and keep it where the poles lie within _cluster's width. There it misses the
-    60-digit differences by at most 1.1e-15 beta (pairs), 3.9e-14 beta^2 (three points) and 5.8e-13 beta^3 (four
-    points), see HEDIN_CONFLUENT_BETA."""
+    are broadcast over the shifts, and keep it where the poles lie within _cluster's width (three or four points when
+    all lie within the width of the first, so they can span twice the width). There it misses the 60-digit
+    differences by at most 1.1e-15 beta (pairs), 3.9e-14 beta^2 (three points) and 5.8e-13 beta^3 (four points) over
+    3000 sampled configurations, and its truncation reaches 2.4e-13 beta^2 and 6.2e-12 beta^3 at its worst geometry
+    (the first point in the middle, the others near the width on either side, beta m near +-0.5), see
+    HEDIN_CONFLUENT_BETA."""
     k = len(xs) - 1
     m = sum(xs) / len(xs)
     f, g = _f(m, beta), expit(beta * m)
@@ -319,6 +322,26 @@ def pair_weights(line, ms):
     om = g.omega(np.asarray(ms))[:, None, None]
     xa, xb = x[None, :, None], x[None, None, :]
     return _dd2(xa, xa - 1j * om, xb, xb + 0j * om, g.beta)
+
+
+def _end_tails(hi, lo, weights):
+    """The tails of a perturbed coupling C beyond its known range [lo, hi], as (end e, tail weights, share) for
+    tail -= share i Omega_e C(e) (weights) Gamma(e) at each end: C continued as A / (i Omega_w) beyond the range.
+    Where the range holds w = 0 inside, both ends with the tail weights of both sides (weights(True, True)) and share
+    1/2, A averaged over the two ends' i Omega_e C(e). Where an end lies at w = 0 (a transfer at the boson grid's edge,
+    or SecondTangents._cyz_range clamped there) that end is no estimate of A (Omega_0 = 0): its side gets no tail, and
+    the other side its own tail (that side's weights alone) with its own end's full share. weights(upper, lower) gives
+    the weights over m > hi (upper) and m < lo (lower). Within the box's half of the boson grid both ends stay away
+    from w = 0, and the result is bitwise the shared form."""
+    if lo < 0 < hi:
+        T = weights(True, True)
+        return [(hi, T, 0.5), (lo, T, 0.5)]
+    out = []
+    if hi > 0:
+        out.append((hi, weights(True, False), 1.0))
+    if lo < 0:
+        out.append((lo, weights(False, True), 1.0))
+    return out
 
 
 def _identity_basis(line):
@@ -876,13 +899,13 @@ class Tangents:
                         rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * N)       # (w Q s, R q)
                         out -= (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
             if dcoupling is not None:
-                T = self.backend.tail_weights(G, n, hi, -lo)
-                for e in (hi, lo):
+                for e, T, share in _end_tails(hi, lo, lambda up, down: self.backend.tail_weights(
+                        G, n, hi, -lo, sides=(up, down))):
                     i = g.boson_index(e)
                     Z = T[None] @ gam[i][:, None]                                       # (Q, n, N, N): T Gam^Q
                     lhs = edge_c[e].transpose(0, 2, 1, 3).reshape(R * N, -1)            # (R p, Q r)
                     rhs = Z.transpose(0, 2, 1, 3).reshape(-1, nn * N)                   # (Q r, n q)
-                    tail -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(R, N, nn, N).transpose(0, 2, 1, 3)
+                    tail -= share * 1j * g.omega(e) * (lhs @ rhs).reshape(R, N, nn, N).transpose(0, 2, 1, 3)
             if Xd is not None:
                 for e, j in ends.items():
                     if e in edge_d:                          # the perturbed coupling's tail beyond the box

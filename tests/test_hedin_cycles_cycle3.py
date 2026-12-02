@@ -37,7 +37,8 @@ tails of the first-order rules differentiated.
    levels, spaced from 1e-10 / beta to 1 / beta, some moved far or to another shift), to 1e-11 beta^k (measured
    1.1e-15 beta, 3.9e-14 beta^2 and 5.8e-13 beta^3, where the code before milestone 5's review missed by up to
    2.0e-8 beta, 4.1 beta^2 and 6.2e8 beta^3, and a cluster's leading term alone at a width of 1e-3 / beta by 9.1e-4
-   beta^3).
+   beta^3), and at the cluster series' worst geometry, three and four points 0.0399 / beta either side of the first
+   near beta m = +-0.5 and 0.7, which the samples miss (measured 2.4e-13 beta^2 and 6.2e-12 beta^3).
 4. D_Z along_map(X, legs) at the outer transfer O = 0 against fourth-order central differences of along_map(X, legs)
    rerun on the start line with h shifted by eps Z (step 2.5e-4, a complex Hermitian Z = A + A^dagger, A complex,
    which a transposed or conjugated contraction would not survive), the legs and X rebuilt there: SG-I/L
@@ -74,11 +75,21 @@ and a vertex tangent's part on the vertex box in the self-energy and the polariz
    D's, tests/test_hedin_cycles_cycle3_kernels.py).
 10. The memory model of three cycles on H2/6-31G (N = 4, N_aux = 10) at test_hedin_cycles_tier2's grids: the
    second-order arrays (second_order_bytes, 0.72 GB) and, for a cycle-based scheme, the inner BSE's Krylov basis and
-   nested blocks (MatsubaraBackend._inner_gmres_bytes) are counted (measured 40, 755 and 1248 MB for two cycles, three
-   SG cycles and three cycle-based cycles), check_memory refuses three cycles by them with a message that names the
-   second-order part, and a refusal leaves the model at two cycles.
+   nested blocks (MatsubaraBackend._inner_gmres_bytes, 0.49 GB: 61 vectors, 0.33 GB, and 0.17 GB of blocks) are
+   counted, each asserted at its size (the model's totals are 40, 755 and 1248 MB for two cycles, three SG cycles and
+   three cycle-based cycles), check_memory refuses three cycles by them with a message that names the second-order
+   part, and a refusal leaves the model at two cycles.
+11. The tails where a perturbed coupling's known range ends at w = 0 (the transfer box over the whole boson grid,
+   m_vertex = m_boson): tangents._end_tails' cases (both ends sharing the two-sided tail where the range holds w = 0,
+   the far side alone with its end's full share where an end lies at w = 0), the one-sided tail weights
+   (backend.tail_weights and tail_divided, sides) adding up to the two-sided ones and each side's difference between
+   two ranges equal to the finite sum between them, to 1e-10 (measured 9.6e-15), and SG-Gamma/W from (HF) (4 and 4)
+   and cycle-based Gamma/W from (H) (2 and 2) completing three cycles, run_cycles' diagnostics included, with
+   Sigma^(3) finite, where the second-order coupling's tail ran into psi's poles until its known range was clamped
+   to hold w = 0 (ADA job 1264174's m_vertex = m_boson = 128 runs failed on it) and the clamped side still got half
+   the far end's continuation until milestone 5's second review split the tail.
 
-Run: python tests/test_hedin_cycles_cycle3.py (37 s on one thread), or under pytest.
+Run: python tests/test_hedin_cycles_cycle3.py (43 s on one thread), or under pytest.
 """
 import os
 import sys
@@ -120,8 +131,9 @@ SYMMETRY_TOL = 1e-14
 #: the weights of two occupied levels 1e-6 Ha apart (beta x = -25) against a brute-force sum, relative: the brute
 #: force's own rounding (terms of 1e-3 cancelling to 1e-10) limits it (measured up to 5.8e-7)
 WEIGHT_NEAR_TOL = 3e-6
-#: the Fermi divided differences of order k = 1 to 3 against 60-digit ones, relative to beta^k (measured up to 1.2e-15,
-#: 3.9e-14 and 5.8e-13 for k = 1, 2, 3, HEDIN_CONFLUENT_BETA)
+#: the Fermi divided differences of order k = 1 to 3 against 60-digit ones, relative to beta^k (measured up to 1.1e-15,
+#: 3.9e-14 and 5.8e-13 for k = 1, 2, 3 over the samples, and 2.4e-13 and 6.2e-12 for k = 2, 3 at the cluster series'
+#: worst geometry, HEDIN_CONFLUENT_BETA)
 DIVIDED_TOL = 1e-11
 #: cycle 3: the tangent of Sigma^(2) at O = 0 against fourth-order central differences (step 2.5e-4), relative, with
 #: the vertex box covering the fermion grid (measured 1.4e-12 to 2.0e-12)
@@ -290,9 +302,26 @@ def check_weights():
             args = [v for x, z in zip(xs, zs) for v in (np.array(x), np.array(z))]
             err = abs(complex(differences[k](*args, b)) - fermi_divided_reference(xs, shifts, b)) / b ** k
             worst[k] = max(worst[k], err if np.isfinite(err) else np.inf)
-    return ok & check(max(worst.values()) < DIVIDED_TOL, 'the Fermi divided differences of orders 1 to 3 against '
-                      '60-digit ones (3000 configurations at beta = 5 and 60, spacings 1e-10 to 1 over beta)',
-                      f'{worst[1]:.1e} beta, {worst[2]:.1e} beta^2, {worst[3]:.1e} beta^3')
+    ok &= check(max(worst.values()) < DIVIDED_TOL, 'the Fermi divided differences of orders 1 to 3 against 60-digit '
+                'ones (3000 configurations at beta = 5 and 60, spacings 1e-10 to 1 over beta)',
+                f'{worst[1]:.1e} beta, {worst[2]:.1e} beta^2, {worst[3]:.1e} beta^3')
+    # the cluster series' worst geometry: three or four points are one cluster when all lie within the width of the
+    # first, so they can span twice the width, the first point in the middle, near beta m = +-0.5 where f's eighth
+    # derivative (the first one the series leaves out) is largest
+    edge = {}
+    for b in (5.0, 60.0):
+        w = 0.0399 / b
+        for centre in (-0.5, 0.5, 0.7):
+            m0 = centre / b
+            for xs in (np.array([m0, m0 + w, m0 - w]), np.array([m0, m0 + w, m0 - w, m0 + 0.999 * w])):
+                k = len(xs) - 1
+                shifts = np.zeros(k + 1, dtype=int)
+                args = [v for x in xs for v in (np.array(x), np.array(x + 0j))]
+                err = abs(complex(differences[k](*args, b)) - fermi_divided_reference(xs, shifts, b)) / b ** k
+                edge[k] = max(edge.get(k, 0.0), err if np.isfinite(err) else np.inf)
+    return ok & check(max(edge.values()) < DIVIDED_TOL, 'the same at the cluster series\' worst geometry (points '
+                      '0.0399 / beta either side of the first, near beta m = +-0.5)',
+                      f'{edge[2]:.1e} beta^2, {edge[3]:.1e} beta^3')
 
 
 def fermi_divided_reference(xs, shifts, beta, digits=60):
@@ -317,8 +346,8 @@ def fermi_divided_reference(xs, shifts, beta, digits=60):
 
 def divided_configurations(beta, rng, count):
     """(levels, shifts) of `count` divided differences of order 1 to 3: points around deep occupied levels, mu and
-    virtual levels, spaced from 1e-10 / beta to 1 / beta, a third of them with one point moved about 3 / beta away and
-    a third with one point at another shift."""
+    virtual levels, spaced from 1e-10 / beta to 1 / beta, about 30 % of them with one point moved by a normal of width
+    3 / beta and about 30 % with one point at another shift."""
     out = []
     for _ in range(count):
         k = int(rng.integers(1, 4))
@@ -553,12 +582,74 @@ def check_memory_three_cycles():
         kept = alg2._cycles == 2
     finally:
         memory.allocation_max_memory_mb = saved
-    ok = check(abs(second - 0.72) < 0.04 and sizes[0] < sizes[1] < sizes[2], 'the three-cycle memory model adds the '
-               'second-order arrays (0.72 GB on H2/6-31G) and, at fixed form, the inner BSE',
-               f'{second:.2f} GB, {sizes[0]:.0f}, {sizes[1]:.0f}, {sizes[2]:.0f} MB in all')
+    inner = alg._inner_gmres_bytes(3, True) / 1e9     # 61 Krylov vectors (0.33 GB) and the nested blocks (0.17 GB)
+    ok = check(abs(second - 0.72) < 0.04 and abs(inner - 0.49) < 0.03 and sizes[0] < sizes[1] < sizes[2],
+               'the three-cycle memory model adds the second-order arrays (0.72 GB on H2/6-31G) and, at fixed form, '
+               'the inner BSE (0.49 GB)', f'{second:.2f} and {inner:.2f} GB, the model {sizes[0]:.0f}, {sizes[1]:.0f}, '
+               f'{sizes[2]:.0f} MB in all')
     return ok & check(outcome == ['refused, second order named', 'refused, second order named', 'passed'] and kept,
                       'check_memory refuses three cycles by those arrays (the cycle-based schemes by their inner BSE '
                       'too) and a refusal leaves the model at two cycles', f'{outcome}, model kept: {kept}')
+
+
+def check_full_transfer_box():
+    """Cycle 3 with the transfer box over the whole boson grid (m_vertex = m_boson), where |Omega| + |O| exceeds the
+    grid and a perturbed coupling's known range can end at w = 0 (SecondTangents._cyz_range clamped to hold it, and
+    the first-order ranges at |O| = m_boson). There tangents._end_tails gives the side whose end is w = 0 no tail and
+    the other side its own tail with its end's full share, where both ends share one two-sided tail elsewhere. Checked:
+    _end_tails' three cases, the one-sided tail weights (backend.tail_weights and tail_divided, sides) adding up to the
+    two-sided ones and each side's difference between two ranges equal to the finite sum between them, and SG-Gamma/W
+    from (HF) and cycle-based Gamma/W from (H) on the asymmetric dimer completing three cycles at m_vertex = m_boson,
+    run_cycles' diagnostics included, with Sigma^(3) finite. Before the clamp the tail weights hit psi's poles:
+    SG-Gamma/W failed in the diagnostics' SVD (ADA job 1264174 at m_vertex = m_boson = 128) and cycle-based Gamma/W
+    did not finish within 60 s at m_vertex = m_boson = 2."""
+    ok = True
+    calls = []
+
+    def weights(up, down):
+        calls.append((up, down))
+        return (up, down)
+    cases = {(4, -2): [(4, (True, True), 0.5), (-2, (True, True), 0.5)], (5, 0): [(5, (True, False), 1.0)],
+             (0, -3): [(-3, (False, True), 1.0)], (0, 0): []}
+    shapes = all(tangents._end_tails(hi, lo, weights) == want for (hi, lo), want in cases.items())
+    ok &= check(shapes, '_end_tails: both ends sharing the two-sided tail where the range holds w = 0, the far side '
+                'alone with its full share where an end lies at w = 0', f'{len(cases)} cases')
+    # one-sided tail weights: the two sides add up to the two-sided weights, and each side's difference between
+    # the ranges (M, L) and (M2, L2) is the finite sum between them
+    alg = MatsubaraBackend(dimer(), 'HF', GRIDS)
+    line, beta, n = alg.line0, GRIDS.beta, np.arange(-3, 3)
+    (M, L), (M2, L2) = (5, 7), (900, 700)
+    full = alg.tail_weights(line, n, M, L)
+    up = alg.tail_weights(line, n, M, L, sides=(True, False))
+    down = alg.tail_weights(line, n, M, L, sides=(False, True))
+    err = np.abs(up + down - full).max() / np.abs(full).max()
+    nu = (2 * n + 1) * np.pi / beta
+    for (lo_m, hi_m), T, T2 in (((M + 1, M2), up, alg.tail_weights(line, n, M2, L2, sides=(True, False))),
+                                ((-L2, -L - 1), down, alg.tail_weights(line, n, M2, L2, sides=(False, True)))):
+        m = np.arange(lo_m, hi_m + 1)
+        om = 2 * np.pi * m / beta
+        X = line.V @ np.diag(line.x) @ line.V.conj().T                           # the model's levels, from mu
+        Gs = np.linalg.inv(1j * (nu[:, None, None, None] + om[None, :, None, None]) * np.eye(len(line.x))
+                           - X[None, None])                                       # the model line G(nu + Omega_m)
+        finite = (Gs / (1j * om)[None, :, None, None]).sum(axis=1) / beta
+        err = max(err, np.abs((T - T2) - finite).max() / np.abs(finite).max())
+    zs = [np.array(0.3 - 0.7j), np.array(1.1 + 0.2j)]
+    two = tail_divided(zs, beta, M, L)
+    sum_sides = tail_divided(zs, beta, M, L, sides=(True, False)) + tail_divided(zs, beta, M, L, sides=(False, True))
+    err = max(err, abs(complex(two - sum_sides)) / abs(complex(two)))
+    ok &= check(err < WEIGHT_TOL, 'the one-sided tail weights add up to the two-sided ones and each side matches the '
+                'finite sum between two ranges', f'{err:.1e} relative')
+    for scheme, start, size in (('sg_gw', 'HF', 4), ('cb_gw', 'H', 2)):
+        g = Grids(beta=5.0, n_fermion=size, n_vertex=size, m_boson=size, m_vertex=size)
+        alg = MatsubaraBackend(hubbard_dimer(1.0, 0.5, eps=(0.0, 0.4)), start, g)
+        try:
+            finite = bool(np.isfinite(run_cycles(alg, scheme, start, 3).sigmas[3].at_grid()).all())
+            detail = f'Sigma^(3) finite: {finite}'
+        except np.linalg.LinAlgError as err:
+            finite, detail = False, f'{type(err).__name__}: {err}'
+        ok &= check(finite, f'({start}) {NAMES.get(scheme, "cycle-based Gamma/W")}: cycle 3 with m_vertex = m_boson = '
+                    f'{size} completes with its diagnostics', detail)
+    return ok
 
 
 def run():
@@ -583,6 +674,8 @@ def run():
     ok &= check_cycle_limits()
     print('\n-- 10. the memory model of three cycles')
     ok &= check_memory_three_cycles()
+    print('\n-- 11. the transfer box over the whole boson grid')
+    ok &= check_full_transfer_box()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 
