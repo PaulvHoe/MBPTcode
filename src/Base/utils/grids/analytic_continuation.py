@@ -175,7 +175,10 @@ class AAAFit:
     with the support points z_j taken from the samples and the weights w shared by every column, so that the columns
     have the same poles, the zeros of Q. With q support points each r_k is a ratio of two polynomials of degree
     q - 1, and r_k(z_j) = F_jk wherever w_j != 0. Each column is scaled by its largest |F_ik| (a column of zeros
-    stays zero). A step adds the sample where the largest scaled error over the columns is largest, then takes w
+    stays zero), so the fit takes data whose rounding is relative to each column: a weak column carrying absolute
+    rounding, as W - 1 does for a screened response W, has a relative error above rtol that the fit chases to
+    max_terms (hence MatsubaraBackend.density_response gives the Gamma/W route's response as M P, not M - 1). A
+    step adds the sample where the largest scaled error over the columns is largest, then takes w
     (of unit norm) as the right singular vector of the smallest singular value of the stacked Loewner matrices
     (F_ik - F_jk) / (Z_i - z_j) over the samples left, which minimizes sum_ik |F_ik Q(Z_i) - N_k(Z_i)|^2 there. The
     fit stops once every sample left is within rtol of its scaled column, at max_terms support points (by default

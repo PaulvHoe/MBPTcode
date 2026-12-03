@@ -47,8 +47,11 @@ frozen-core active spaces of up to 16 orbitals (milestone 4, the IP benchmark be
 checked on the dimer and H2 and timed on He/cc-pVDZ for the SG schemes, and checked on the dimer's small grids for the
 cycle-based schemes. Milestone 6 starts with BSE(2)@HF, whose kernel the cycle-based schemes' cycle-2 kernel from
 `'HF'` holds through second order (checked at the level of the kernel, below), and with each cycle's density response
-χ^(n)(iΩ_m), whose poles are its neutral excitations (stage A, below), and with the excitation energies, those poles
-continued by a set-valued AAA fit (stage B, below). Cycle 4 and beyond, refused before any work, and active spaces
+χ^(n)(iΩ_m), whose poles are its neutral excitations (stage A, below), the excitation energies, those poles
+continued by a set-valued AAA fit (stage B, below), the spin-density responses, which give the triplets, with Tier 4
+of the excitations on the Hubbard dimer against a full CI (stage C, below), and the D(0) proxy (stage D, below). Stage
+D's benchmark, the neutral excitations of cycles 1 and 2 against FCI excited states in the FCI panel's active spaces
+and cycle 3 on its smallest labels, has not run. Cycle 4 and beyond, refused before any work, and active spaces
 beyond 16 orbitals are the next stages.
 
 ## Running it
@@ -226,8 +229,9 @@ and their tangents (`backend.py`, `tangents.py`). Everything lives in the start 
 inverse temperature β, with the chemical potential μ in the middle of the start's gap. ν_n = (2n + 1)π/β
 is a fermionic and Ω_m = 2mπ/β a bosonic Matsubara frequency. The Coulomb interaction is factorized,
 v = Σ_P B^P B^P over N_aux factors (an exact eigendecomposition of the (ij|kl) matrix), so a polarizability
-or a screened interaction is an N_aux × N_aux matrix at each Ω_m, and W = Σ_PQ B^P M_PQ B^Q with
-M = (1 − P)^(−1). `Numerics.hedin.factor_cut` cuts the factors of every response (see the options).
+or a screened interaction is an N_aux × N_aux matrix at each Ω_m in the whitened factors (the basis of the B^P, in
+which v is the identity), and W = Σ_PQ B^P M_PQ B^Q with M = (1 − P)^(−1), the screening. `Numerics.hedin.factor_cut`
+cuts the factors of every response (see the options).
 
 **Speed.** Every sum of the backend and the tangent engine is a matrix product with a long inner dimension.
 A sum over the factors of L^Q T R^Q is one four-index map (`backend.sandwich`, `apply_sandwich`), a pair sum's
@@ -389,7 +393,9 @@ anyway. From `'HF'` it is not what keeps cycle 3 from its order. The dimer's Tie
 3.3 to 4.4 from `'HF'` where 5 is due, and 3.5 to 3.8 from `'H'` (U⁴ leading, with a large U⁵ term of the other sign).
 With the box over more of the fermion grid, up to all of it (ADA job 1263876 at 7972ca7, n_vertex = 16, 32 and 64 of
 64), the slopes from `'HF'` stay at 3.5 to 4.4, and the U⁴ coefficient a of a fit a U⁴ + b U⁵ through the two points
-does not shrink: from 1.0e-3 at n_vertex = 8 to 1.1e-3 at 64 for SG-Γ/W off half filling, 1.2e-3 to 1.3e-3 for
+does not shrink: from 1.0e-3 at n_vertex = 8 to 1.1e-3 at 64 for SG-Γ/W off half filling (here and in the
+milestone 3 to 5 sections the asymmetric dimer, site energies 0 and 0.4t, which holds two electrons as the symmetric
+one does: the site energies break the particle-hole symmetry, not the filling), 1.2e-3 to 1.3e-3 for
 SG-I/L, and 1.0e-3 to 1.4e-3 and 0.9e-3 to 1.3e-3 at half filling. That is a quarter of cycle 2's a for SG-I/L off
 half filling, and 0.03 to 0.10 of it in the other three cases. The 0-D counts make cycle 3 exact through v⁴ from
 `'HF'` (above), so another truncation keeps it from its order, and a scan of the grids (ADA job 1264174 at 8105465,
@@ -494,9 +500,10 @@ box's truncation (from `'H'` it falls only 1.5 and 2.5 times per doubling and is
 `'HF'` at half filling it grows instead, from 2.2e-5 to 5.4e-5, while the routes' cycle-2 difference there grows 22
 times (1.2e-8 to 2.6e-7). A truncation that grows with the number of transfers is not the transfer box's own. With
 the vertex box over the whole fermion grid (n_vertex = n_fermion = 16, m_vertex = 8, ADA job 1264980 at 18325a8) the
-difference is 1.8e-5 at cycle 3 and 9.1e-8 at cycle 2, 2.9 and 2.8 times below its values at n_vertex = 8 and below
-its m_vertex = 2 value, so most of that growth is the fermion box's. Rows with the full fermion box at m_vertex = 2
-and 4 have not run.
+difference is 1.8e-5 at cycle 3, 2.9 times below its value at n_vertex = 8 and below its m_vertex = 2 value, so cycle
+3's growth is the fermion box's. At cycle 2 it is 9.1e-8, 2.8 times below its value at n_vertex = 8 but still 7.8
+times its m_vertex = 2 value (1.18e-8), so the fermion box explains only part of cycle 2's growth. Rows with the full
+fermion box at m_vertex = 2 and 4 have not run.
 Two thirds of the time go to the general engine's chains over the window, which are many small matrix products.
 
 **The BSEs.** A static kernel (Hartree and exchange, the start's) makes the BSE a pair-space solve at
@@ -1028,20 +1035,20 @@ level of the kernel (the section on BSE(2)@HF below). The particle-hole projecti
 δ(Σ_H + Σ_x)/δG, at m = 0, 1, 2 against A(1) − Δ and B(1) (Δ the diagonal of the level differences) on H2/6-31G in
 spatial and spin orbitals, singlet and triplet (to 1e-11 of the largest entry, measured 8.0e-13, the HF line
 off-diagonal by 5.9e-13 in the system's orbitals, where the pairs are labelled). The projection of δΣ_c^(2)/δG against
-`SecondOrderKernel`'s A(2)(±iΩ_m) and B(2) (rule `'v'`) at m = 0, 1, 2, with n_vertex = n_fermion = M and
-m_boson = 2M: its largest error falls as M⁻³ (exponent within 0.3 of 3, measured 2.87 to 2.98), and the Richardson
-step from the last two boxes leaves 1.4e-6 and 1.9e-6 of the largest entry on H2/6-31G (singlet, β = 60/Ha,
-M = 64, 128, 256) on the HF line and on a line with its levels moved apart (occupied down 0.05 Ha, empty up 0.1 Ha),
-2.2e-6 on H2O/STO-3G with the O 1s frozen (β = 40/Ha, M = 32, 64, 128) and 1.0e-4 for the triplet (H2/6-31G in spin
-orbitals, β = 60/Ha, M = 32, 64, 128), against bars of 1e-5, 1e-5 and 5e-4, and the spin-orbital singlet equals the
-spatial one at M = 64 and 128 (6.8e-17). Every system the file builds on a molecule comes from one RHF run, as the
-pairs are labelled in its orbitals, whose signs two RHF runs need not share: ADA job 1266733, on two threads, returned
-one of H2/6-31G's two orbitals that are odd under inversion with the other sign in a second run, and this comparison
-missed by 2.8e-2, twice the largest entry. Both cycle-based schemes' cycle-2 kernels from `'HF'`, δ(Σ_H + S_1)/δG on
-the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ_c^(2))/δG on H2/6-31G at λ = 0.1, 0.05 and
-0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12). The two routes differ at λ² by
-their cut, 5.1e-4 of the second-order part at λ = 0.1 and M = 32, which falls with the grid (1.3e-7 at M = 32, 1.9e-8
-at M = 64).
+`SecondOrderKernel`'s A(2)(±iΩ_m) and B(2) (rule `'v'`) at m = 0, 1, 2, on grids with n_vertex = n_fermion and
+m_boson = 2 n_fermion: its largest error falls as n_fermion⁻³ (exponent within 0.3 of 3, measured 2.87 to 2.98), and the
+Richardson step from the last two boxes leaves 1.4e-6 and 1.9e-6 of the largest entry on H2/6-31G (singlet, β = 60/Ha,
+n_fermion = 64, 128, 256) on the HF line and on a line with its levels moved apart (occupied down 0.05 Ha, empty up
+0.1 Ha), 2.2e-6 on H2O/STO-3G with the O 1s frozen (β = 40/Ha, n_fermion = 32, 64, 128) and 1.0e-4 for the triplet
+(H2/6-31G in spin orbitals, β = 60/Ha, n_fermion = 32, 64, 128), against bars of 1e-5, 1e-5 and 5e-4, and the
+spin-orbital singlet equals the spatial one at n_fermion = 64 and 128 (6.8e-17). Every system the file builds on a
+molecule comes from one RHF run, as the pairs are labelled in its orbitals, whose signs two RHF runs need not share: ADA
+job 1266733, on two threads, returned one of H2/6-31G's two orbitals that are odd under inversion with the other sign in
+a second run, and this comparison missed by 2.8e-2, twice the largest entry. Both cycle-based schemes' cycle-2 kernels
+from `'HF'`, δ(Σ_H + S_1)/δG on the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ_c^(2))/δG
+on H2/6-31G at λ = 0.1, 0.05 and 0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12).
+The two routes differ at λ² by their cut, 5.1e-4 of the second-order part at λ = 0.1 and n_fermion = 32, which falls
+with the grid (1.3e-7 at n_fermion = 32, 1.9e-8 at n_fermion = 64).
 
 `tests/test_hedin_cycles_responses.py` (fast, 32 s, milestone 6, stage A): the density responses χ^(n)(iΩ_m) (the
 section on density responses below). Cycle 1 of every scheme against the Casida forms of TDHF from `'HF'` and the RPA
@@ -1060,9 +1067,11 @@ cycle-based I/L. Tier 2 on H2/STO-3G at λ = 0.1, 0.05 and 0.025 over m = 0 to 3
 λ = 0.1).
 
 `tests/test_hedin_cycles_excitations.py` (fast, 10 s, milestone 6, stage B): the excitation energies (the section on
-excitation energies below). Cycle 1 of SG-I/L against the Casida roots and strengths of TDHF from `'HF'` and the RPA
-from `'H'` on H2/6-31G (β = 100/Ha) and H2O/STO-3G with the O 1s frozen (β = 200/Ha): every root, the energies to
-1e-6 Ha (measured 5.2e-14 to 2.2e-8), the strengths to 1e-5 of the largest (1.0e-13 to 3.5e-7) and no flag.
+excitation energies below). Cycle 1 of SG-I/L and SG-Γ/W (the two routes' reading of the same response) against the
+Casida roots and strengths of TDHF from `'HF'` and the RPA from `'H'` on H2/6-31G (β = 100/Ha) and H2O/STO-3G with
+the O 1s frozen (β = 200/Ha): every root, the energies to 1e-6 Ha (measured 4.2e-14 to 2.2e-8), the strengths to
+1e-5 of the largest (1.0e-13 to 3.5e-7), no flag, and the Γ/W route's fit at the I/L route's support count (7, 12,
+17 and 20).
 MgO/6-31G from `'HF'`: TDHF's degenerate pair of modes at iγ from A − B, `'hedin_exc_sign'` at a transfer above γ
 (m = 1, 0.10 of the largest modulus) with χ(0) free of positive eigenvalues (1e-16), the imaginary mode within 1e-5 Ha
 of γ (2.4e-6) and the lowest real excitation within 1e-6 Ha of Casida's (5.3e-8). Synthetic responses over three
@@ -1078,30 +1087,40 @@ move (0.551960 against 0.551961 Ha, moved 5.3e-5 Ha), SG-Γ/W's shifted by more 
 half-filled Hubbard dimer (the section on spin responses and Tier 4 below), in the singlet (χ^(n)) and the triplet
 (the spin response χ_s^(n)) channels, against a full CI of the dimer, at β = 20/t, n_fermion = 64, m_boson = 128 and a
 vertex box of 32 by 32, with U = 0.1 and 0.05. Cycle 1 of every scheme: the poles of TDHF (√(4 + 2U), √(4 − 2U)) and
-of the RPA (√(4 + 4U), 2) to 1e-8 (measured 3.9e-10) with the strength 2U/Ω of Casida's one pair, the four schemes'
-responses equal, the errors of the pole and of χ as U² from `'HF'` and U from `'H'`. Cycle 2 of both SG schemes: the
-errors of χ and of the centroid of the cluster of poles around 2t one order up (U³ from `'HF'`, U² from `'H'`, slopes
-within 0.25), the strongest pole at the start's order, SG-I/L's start pole kept to 1e-6 (3.4e-8 and 4.2e-8), and from
+of the RPA (√(4 + 4U), 2) to 1e-8 (measured up to 3.9e-10) with the strength 2U/Ω of Casida's one pair, the four
+schemes' responses equal, the errors of the pole and of χ as U² from `'HF'` and U from `'H'`. Cycle 2 of both SG
+schemes: the errors of χ and of the centroid of the cluster of poles around 2t one order up (U³ from `'HF'`, U² from
+`'H'`, slopes within 0.25), the strongest pole at the start's order (except SG-Γ/W from `'H'`, reported: its singlet
+pole moves near the exact one, slope 1.71), SG-I/L's start pole kept to 1e-6 (3.4e-8 and 4.2e-8), and from
 `'HF'` SG-I/L's second pole holding −U/4 of the start pole's strength in the singlet and +U/4 in the triplet (within
-10 %, measured 0.6 % and 3 % at U = 0.05). SG-Γ/W's spin response equal to SG-I/L's at cycle 2 off half filling, with
-and without its lag (1.4e-16 relative). `spin_factors` against the system's spin density and the refusals of
-`spin_response`. The same from `'H'` reported: the SG schemes' singlet strength split in two halves, their spin
-responses with a near double pole at 2t.
+10 %, measured 0.6 % and 3 % at U = 0.05). SG-Γ/W's spin response equal to SG-I/L's at cycle 2 on the asymmetric
+dimer (site energies 0 and 0.4t), with and without its lag (1.4e-16 relative). `spin_factors` against the system's
+spin density and the refusals of `spin_response`. An open shell, the dimer with one electron at U = t = 1 from `'HF'`
+(β = 90/t): the I/L route's χ_s^(1) equal to its χ^(1) to 1e-8 (3.4e-10), and the Γ/W route refused. The same from
+`'H'` reported: the SG schemes' singlet strength split in two halves, their spin responses with a near double pole
+at 2t.
 
-`tests/test_hedin_cycles_dimer_excitations_full.py` (slow, about 20 minutes, on ADA, milestone 6, stage C): the same
+`tests/test_hedin_cycles_dimer_excitations_full.py` (slow, 2019 s on ADA, job 1266733, milestone 6, stage C): the same
 at U = 0.1, 0.05 and 0.025 for the cycle-based schemes at half filling (the strongest pole's error as U³ from `'HF'`
 and U² from `'H'`, both slopes within 0.25, and cycle-based Γ/W's χ^(2) equal to cycle-based I/L's to 1e-4 of the
-cycle-2 change), for cycle-based I/L and both SG schemes off half filling (site energies 0 and 0.4t), and for the SG
+cycle-2 change), for cycle-based I/L and both SG schemes on the asymmetric dimer (site energies 0 and 0.4t), and for
+the SG
 schemes' second slopes at half filling, each row with the slope of χ's error from U = 0.1 to 0.05 within 0.35.
 
 `tests/test_hedin_cycles_static_ratio.py` (fast, 39 s, milestone 6, stage D): the D(0) proxy `static_ratio` on
-the Hubbard dimer at β = 20/t (n_fermion 32, n_vertex 16, m_boson 64, m_vertex 4), at half filling and off it, in
-both channels. r^(1) = 1 in every scheme from both starts (3.3e-16), one mode kept in each channel (the total charge
-or spin at 9.1e-8 and 6.8e-8 of the staggered mode, below `HEDIN_STATIC_RATIO_RCOND`), at half filling the staggered
-factor vector with r^(2) its Rayleigh quotient (4.2e-16), and r^(2) − 1 as U² from `'HF'` and as U from `'H'` for
-SG-I/L, SG-Γ/W and cycle-based I/L at U = 0.1, 0.05 and 0.025 (slopes within 0.25, measured 1.90 to 2.02 and 0.88
-to 1.01). Reported: r^(n) against the exact ratio, which from `'HF'` misses by U² at cycle 1 and by slopes 2.4 to 2.9
-at cycle 2 (the vertex box of 16 leaving a U² part).
+the Hubbard dimer at β = 20/t (n_fermion 32, n_vertex 16, m_boson 64, m_vertex 4), symmetric (site energies 0 and 0)
+and asymmetric (site energies 0 and 0.4t), in both channels. r^(1) = 1 in every scheme from both starts (3.3e-16),
+one mode kept in each channel (the total charge or spin at 9.1e-8 and 6.8e-8 of the staggered mode, below
+`HEDIN_STATIC_RATIO_RCOND`), and on the symmetric dimer the staggered factor vector with r^(2) its Rayleigh quotient
+(4.2e-16). These two hold by construction (with one mode kept, the whitened 1 × 1 matrix is that quotient), so they
+guard the plumbing. The independent routes: r^(2) by its definition, the nonzero eigenvalues of χ^(2)(0) times
+numpy's pseudo-inverse of χ^(1)(0) (6.4e-16), and synthetic responses built with known ratios on three modes beside a
+near-null one and an unstable one (6.7e-16 and 1.3e-15), where the unstable mode is left out and flagged. Then r^(2) − 1
+as U² from `'HF'` and as U from `'H'` for SG-I/L, SG-Γ/W and cycle-based I/L at U = 0.1, 0.05 and 0.025 (slopes within
+0.25, measured 1.90 to 2.02 and 0.88 to 1.01), and `static_ratio_of` equal to `static_ratio` of a run's responses,
+with `'hedin_static_thermal'` raised at β = 10/t (β gap = 20, two modes kept) and not at β = 20/t. Reported: r^(n)
+against the exact ratio, which from `'HF'` misses by U² at cycle 1 and by slopes 2.4 to 2.9 at cycle 2 (the vertex box
+of 16 leaving a U² part).
 
 `tests/test_aaa_fit.py` (fast, under a second): `AAAFit` on six pole pairs shared by five columns (the poles to
 3.4e-12, the residues to 2.0e-11 of the largest, the values off the samples to 4.3e-12, the support points exact),
@@ -1367,9 +1386,11 @@ fermionic frequency, each of the two poles of χ0's (k, c) pair (k occupied, c e
 particle-hole resolvents, 1/(e_b − e_i + e_c − e_k − iΩ_m) and 1/(e_a − e_j + e_c − e_k − iΩ_m). The
 particle-particle and hole-hole terms leave 1/(e_a + e_b − e_k − e_l) and 1/(e_c + e_d − e_i − e_j) at Ω = 0 (k, l
 occupied, c, d empty). BSE(2)'s dynamical kernel, continued to ω = ±iΩ_m, is thus the first-order particle-hole
-content of δΣ_c^(2)/δG. The sign of ω follows the order of the pair, as in dBSE(2), where A(2)(+Ω) meets X and
-A(2)(−Ω) meets Y, and B(2)'s independence of ω holds for the projection too. The identity holds at any diagonal line,
-the HF line or the quasiparticle energies BSE(2)@HF takes its kernel at.
+content of δΣ_c^(2)/δG. The sign of ω follows the order of the pair, as in dBSE(2), the dynamical correction
+of BSE(2) (`BSE.second_order_bse`: one Newton step from each static root Ω, with X and Y its excitation and
+de-excitation amplitudes), where A(2)(+Ω) meets X and A(2)(−Ω) meets Y, and B(2)'s independence of ω holds for the
+projection too. The identity holds at any diagonal line, the HF line or the quasiparticle energies BSE(2)@HF takes its
+kernel at.
 
 It is an identity of kernels, not of excitation energies. L^(2) of the cycles solves a BSE with the kernel's full
 dependence on two fermionic frequencies, while BSE(2) solves a particle-hole problem with A(2)(ω), and the two agree
@@ -1377,10 +1398,10 @@ through second order in v, not beyond. BSE(2)@GW (rule `'2sosex'`, W0 in the ker
 checked here.
 
 Checked in `tests/test_hedin_cycles_bse2.py`, with Σ_c^(2) built from the backend's own pieces (cycle 1 from `'HF'`
-with the legs of a kernel of S = 0, which are the bare ones): the projection converges to A(2)(±iΩ_m) and B(2) as M⁻³
-in the grids (n_vertex = n_fermion = M, m_boson = 2M), to 1e-6 of the kernel after one Richardson step for the
-singlet and 1e-4 for the triplet, and both cycle-based schemes' cycle-2 kernels from `'HF'` differ from the
-second-order kernel at λ³. The numbers are under "Checked in the Matsubara tests".
+with the legs of a kernel of S = 0, which are the bare ones): the projection converges to A(2)(±iΩ_m) and B(2) as
+n_fermion⁻³ on grids with n_vertex = n_fermion and m_boson = 2 n_fermion, to 1.4e-6 to 2.2e-6 of the kernel's largest
+entry after one Richardson step for the singlet and 1.0e-4 for the triplet, and both cycle-based schemes' cycle-2
+kernels from `'HF'` differ from the second-order kernel at λ³. The numbers are under "Checked in the Matsubara tests".
 
 ## Density responses (milestone 6, stage A)
 
@@ -1390,7 +1411,14 @@ Coulomb factors B^P, the response that screens Σ^(n), as a `Boson` of kind `'ch
 χ = M − 1 in the whitened factors, negative at Ω = 0. For a closed shell it is the singlet channel. Its poles are the
 neutral excitations of cycle n. It is read from what cycle n built, with nothing solved again:
 
-- the Γ/W route: χ^(n) = P^(n)(1 − P^(n))⁻¹ = M − 1, from the W^(n) that Σ^(n) holds.
+- the Γ/W route: χ^(n) = P^(n)(1 − P^(n))⁻¹ = M − 1, from the W^(n) that Σ^(n) holds, computed as M P^(n), with
+  M = (1 − P^(n))⁻¹ the screening W^(n) holds and P^(n) the polarizability it screens. M − 1 equals it but cancels
+  the identity, which leaves rounding of order 10⁻¹⁵ of M in every element and so a relative error in the weakest
+  diagonal elements, which the excitations' AAA fit scales to their own size: up to 3e-12 on H2/6-31G and
+  H2O/STO-3G, where the fit then ran to its 64 support points and missed the Casida roots by up to 1e-5 Ha (H2O from
+  `'H'`), and 5.5e-6 on MgO/6-31G from `'HF'`, whose weakest element lies at 1.8e-11 of the largest, where it moved the
+  lowest real excitation by 2e-4 Ha. M P^(n) carries rounding relative to each column (at most 1.1e-13 there), and
+  the Γ/W route's fit stops where the I/L route's does.
 - the I/L route: L^(n) closed with the factors as `polarizability` closes legs, the legs that cycle n solved for cycle
   1 and the cycle-based schemes. SG-I/L solves no L^(n) from cycle 2 on, and its L^(n) is the solution of
   J^(n−1) L^(n) = L^(1) (the section on the schemes), L^(n) = (δG^(n−1)/δG^(0)) L^(1) =
@@ -1407,7 +1435,7 @@ factors add one power of λ), since cycle 1's RPA from `'H'` misses the exchange
 differ at λ² from `'H'` and λ³ from `'HF'`, and the identities of the self-energies hold for χ^(2) too, to the
 truncations: SG-Γ/W without its lag equals SG-I/L (to the box's), and cycle-based Γ/W equals cycle-based I/L (to the
 routes' truncation of their internal boson sums, which enters at λ²). Checked on H2/STO-3G for cycle 2 of every
-scheme and cycle 3 of the SG schemes (`tests/test_hedin_cycles_responses.py`, below). The cycle-based schemes' χ^(3)
+scheme and cycle 3 of the SG schemes (`tests/test_hedin_cycles_responses.py`, above). The cycle-based schemes' χ^(3)
 is read the same way and has not been checked. The triplet channel, the response of the spin density, is not given by
 χ: `spin_response` gives it (the section on spin responses below).
 
@@ -1417,23 +1445,27 @@ is read the same way and has not been checked. The triplet channel, the response
 density response χ^(n) (the section above), as an `Excitations` record. One set-valued AAA fit (`AAAFit` in
 `Base.utils.grids.analytic_continuation`: Nakatsukasa, Sète and Trefethen, SIAM J. Sci. Comput. 40, A1494 (2018), in
 the set-valued form of Lietaert, Pérez, Vandereycken and Meerbergen, arXiv:1801.08622) continues the diagonal elements
-χ_PP(iΩ_m), P a whitened factor, through the points z = iΩ_m of the transfers −M ≤ m ≤ M. Its rational functions
+χ_PP(iΩ_m), P a whitened factor, through the points z = iΩ_m of the transfers −m_fit ≤ m ≤ m_fit. Its rational functions
 N_P(z)/Q(z) share the denominator Q, so the factors share one set of poles, the zeros of Q, and the strength of a pole
-p is the sum over P of the residues of χ_PP at p. M is min(m_boson, `HEDIN_EXC_TRANSFERS` = 64) at cycle 1, whose
+p is the sum over P of the residues of χ_PP at p. m_fit is min(m_boson, `HEDIN_EXC_TRANSFERS` = 64) at cycle 1, whose
 static kernel leaves χ^(1) exact at every transfer, and m_vertex from cycle 2 on: beyond the vertex box χ^(n) keeps its
 vertex's static part alone, a kink that no rational function of low degree fits. Both signs of m are fitted, as from
 cycle 2 on χ(−iΩ) ≠ χ(iΩ) (a truncated cycle carries its vertex at one end). `response_excitations(omega, chi)` does
-the same for a response handed in at the transfers −M to M.
+the same for a response handed in at the transfers −m_fit to m_fit.
 
 An excitation is a pole p with Re p > 0 and |Im p| < Re p whose strength has a modulus of at least
 `HEDIN_EXC_WEIGHT_MIN` = 1e-6 of the largest. The bar leaves out spurious pole–zero pairs (1e-12 of the largest and
 less) and the thermal poles of a finite β (3e-7 and 2e-8 on H2/6-31G from `'H'` at β = 100/Ha). A pole with
-|Im p| ≥ |Re p| and 0 < Im p ≤ Ω_M that holds as much strength is an imaginary mode, kept by its Im p. A second fit on
-the transfers |m| ≤ 3M/4 gives each excitation's move, which follows its error: on cycle 1 of H2O/6-31G (O 1s frozen,
-32 excitations) the six lowest move by 2e-9 to 1e-6 Ha at errors of 2e-10 to 3e-6 Ha, the next four by 1e-3 to
-9e-3 Ha at errors of 7e-4 to 1e-2 Ha. More transfers do not help there: at 96 or 128 the fit stops at the same 36 to
-43 support points as at 64, by rounding. The excitations that move by at most `HEDIN_EXC_STABILITY_TOL` = 1e-4 Ha are
-the determined ones. Named flags, each with a `HedinExcitationWarning`, are kept in the record as {'flag', 'message'}
+|Im p| ≥ |Re p| and 0 < Im p ≤ Ω_(m_fit) that holds as much strength is an imaginary mode, kept by its Im p. A second
+fit on the transfers |m| ≤ 3 m_fit/4 gives each excitation's move, the continuation's stability on the data it is given.
+At cycle 1, whose response is exact on the axis, the move follows the error: on H2O/6-31G (O 1s frozen, 32 excitations)
+the six lowest move by 2e-9 to 1e-6 Ha at errors of 2e-10 to 3e-6 Ha, the next four by 1e-3 to 9e-3 Ha at errors of
+7e-4 to 1e-2 Ha. More transfers do not help there: at 96 or 128 the fit stops at the same 36 to 43 support points as
+at 64, by rounding. From cycle 2 on both fits read the same response, which the vertex box truncates, and a
+truncation error smooth in Ω_m shifts both alike. A small move then says that the data determine the pole, not that
+the data are right, which needs the excitation at a larger box (the per-root acceptance rule planned for the stage D
+benchmark is to add that check). The excitations that move by at most `HEDIN_EXC_STABILITY_TOL` = 1e-4 Ha are the
+determined ones. Named flags, each with a `HedinExcitationWarning`, are kept in the record as {'flag', 'message'}
 entries:
 
 - `'hedin_exc_sign'`, which takes no continuation. A response whose excitation energies are real and whose strengths
@@ -1442,8 +1474,8 @@ entries:
   transfer: a mode has turned imaginary (at cycle 1, TDHF's or the RPA's), or, from cycle 2 on, a pole holds negative
   strength. With A and B the start's Casida blocks and iγ the imaginary mode, a negative eigenvalue of A + B shows at
   the transfers with Ω_m < γ, m = 0 among them, and one of A − B (a complex instability) at those with Ω_m > γ alone,
-  so Ω = 0 is not enough. MgO/6-31G from `'HF'` (Mg 1s2s2p frozen), whose TDHF has a degenerate pair of π modes at
-  γ = 0.0201 Ha from A − B, has no positive eigenvalue at m = 0 and 0.10 of the largest modulus at m = 1
+  so Ω = 0 is not enough. MgO/6-31G from `'HF'` (Mg 1s2s2p and O 1s frozen), whose TDHF has a degenerate pair of π
+  modes at γ = 0.0201 Ha from A − B, has no positive eigenvalue at m = 0 and 0.10 of the largest modulus at m = 1
   (β = 100/Ha).
 - `'hedin_exc_soft'`: the lowest excitation lies below `SOFT_MODE_OMEGA_CUT` = 0.05 Ha, the cut of the soft-mode split
   (below).
@@ -1452,13 +1484,13 @@ entries:
 - `'hedin_exc_complex'`: a determined excitation has |Im p| above `HEDIN_EXC_IMAG_TOL` = 1e-3 of Re p. Cycle 1 gives
   1e-13 to 1e-7 of Re p, the lowest excitation of cycle 2 on H2/6-31G 9e-7 to 1.3e-5.
 - `'hedin_exc_negative_weight'`: a determined excitation's strength has a real part below −`HEDIN_EXC_WEIGHT_MIN` of
-  the largest.
+  the largest strength among the excitations (the poles with Re p > 0 and |Im p| < Re p that the fit holds).
 
 Cycle 1 gives the Casida roots of TDHF from `'HF'` and of the RPA from `'H'` with their strengths, every root and no
 flag: to 5.2e-14 Ha from `'HF'` and 2.2e-8 Ha from `'H'` (the temperature) on H2/6-31G at β = 100/Ha, and to 2.2e-9 Ha
 on H2O/STO-3G (O 1s frozen) at β = 200/Ha. On MgO/6-31G the fit holds the imaginary mode 2.4e-6 Ha from γ and the
 lowest real excitation, 0.0896248 Ha, 5.3e-8 Ha from Casida's. At cycle 2 on H2/6-31G (β = 100/Ha,
-n_fermion = m_boson = 64, a vertex box of 32 by 16, so M = 16) from `'HF'`, SG-I/L's lowest excitation is TDHF's
+n_fermion = m_boson = 64, a vertex box of 32 by 16, so m_fit = 16) from `'HF'`, SG-I/L's lowest excitation is TDHF's
 (0.551960 against 0.551961 Ha, moved 5e-5 Ha). Its L^(2) = D(Ω) L^(1), with D(Ω) = δG^(1)/δG^(0) the tangent of the
 line at the transfer Ω (the section above), and D is regular at L^(1)'s poles, so SG-I/L keeps the start's excitation
 energies at every cycle, with new strengths and D's own poles added. SG-Γ/W without its lag, equal to SG-I/L, does the
@@ -1474,13 +1506,15 @@ excitations of cycle 2 move by 5e-3 Ha and more: the data inside the box carry t
 the harmonic ladder, and the quantum levels of a collective coordinate along its orbital rotation, with the
 Thouless–Valatin mass and the Hartree–Fock energy along the rotation as its potential, go back as poles. It acts on the
 triplet block, and with `soft_mode_singlets` on the singlet block, of references whose A − B is positive definite, on
-the modes below `SOFT_MODE_OMEGA_CUT`. χ^(n) is the singlet density response, so the triplets, where the split was
-built, are not seen here, and MgO's mode, from A − B, is outside the split. A start whose L^(1) holds the split's levels
-in place of a soft TDHF pole would carry them into every cycle of SG-I/L. It is not written.
+the lowest mode and every mode below `SOFT_MODE_OMEGA_CUT`, with the rest of their degenerate sets. χ^(n) is the
+singlet density response. The triplets, where the split was built, come from the spin response of the next section
+(`spin_response`), and MgO's mode, from A − B, is outside the split. A start whose L^(1) holds the split's levels in
+place of a soft TDHF pole would carry them into every cycle of SG-I/L. It is not written.
 
-Checked in `tests/test_hedin_cycles_excitations.py` and `tests/test_aaa_fit.py` (above). Not checked here: the cycle-based
-schemes beyond cycle-based I/L's lowest excitation from `'HF'`, cycle 3, and systems beyond H2, H2O and MgO. The
-triplets and the dimer's exact excitations follow in the next section.
+Checked in `tests/test_hedin_cycles_excitations.py` and `tests/test_aaa_fit.py` (above). Not checked here: the
+cycle-based schemes (cycle-based I/L's lowest excitation from `'HF'`, 0.570207 Ha, was measured outside the test),
+cycle 3, and systems beyond H2, H2O and MgO. The triplets and the dimer's exact excitations follow in the next
+section.
 
 ## Spin responses and Tier 4 of the excitations (milestone 6, stage C)
 
@@ -1489,20 +1523,36 @@ kind `'chi_spin'` indexed like χ^(n): the response of the spin density s^P = Σ
 s^Q. `spin_factors()` gives F^P = S B^P in the start's orbitals, with S = C^T σ C, σ = +1 on the system's up block and
 −1 on its down block, and C the start's orbitals (σ commutes with every B^P, as both spin blocks carry the same
 factors). For a closed shell χ_s^(n) is the triplet channel. It needs spin orbitals: a closed shell in spatial
-orbitals holds the singlet channel alone, and `spin_response` refuses it. The Coulomb interaction couples to the total
-density alone, so nothing screens χ_s, and every Hartree term vanishes on a direction odd in the spin. On both routes
-χ_s^(n) is cycle n's vertex solved again with the source F^Q in place of B^Q (`solve_vertex`'s `source`), with the
-kernels and tangents that cycle n used, on cycle n's legs and closed with F (`polarizability`'s `factors`):
+orbitals holds the singlet channel alone, and `spin_response` refuses it. On both routes χ_s^(n) is cycle n's vertex
+solved again with the source F^Q in place of B^Q (`solve_vertex`'s `source`), with the kernels and tangents that cycle
+n used, on cycle n's legs and closed with F (`polarizability`'s `factors`):
 
 - a solved vertex (cycle 1 of every scheme, every cycle of the cycle-based schemes): the same kernel at the same line.
 - SG-Γ/W from cycle 2 on: F^Q + Σ_R Λ_s^R [(1 + D_s)⁻¹]_RQ, with Λ_s and Λ_H,s the tangents of its two pieces along
-  the start's spin legs G^(0) Γ_s^(1) G^(0), whose Hartree coefficients D_s vanish (`screening='linearized'` is
+  the start's spin legs G^(0) Γ_s^(1) G^(0), and D_s their Hartree coefficients (`screening='linearized'` is
   refused).
 - SG-I/L from cycle 2 on: L_s^(n) = (δG^(n−1)/δG^(0)) L_s^(1), as for χ^(n) with the start's spin legs.
 
-Γ_s^(1) = F + δΣ^(0) along the spin legs, so the SG-I/L vertex Γ_s^(1) + δΣ^(n−1) − δΣ^(0) is F + δΣ^(n−1), which is
-SG-Γ/W's spin vertex with D_s = 0: at cycle 2, where both hold the same Σ^(1), their spin responses are equal, with or
-without the lag (1.4e-16 relative off half filling, where the singlet responses differ by 9.6e-5 with the lag).
+The Coulomb interaction v couples to the total density alone. From a spin-symmetric start (its Fock matrix the same
+in both spin blocks, as for every closed shell) the total density does not respond to a spin source, so nothing
+screens χ_s and every Hartree term, D_s too, vanishes on a direction odd in the spin. A spin-polarized start (an open
+shell from `'HF'`) couples the two channels: χ_s = P_ss + P_sc v (1 − P_cc v)⁻¹ P_cs, with P_ss, P_sc, P_cs and P_cc
+the spin (s) and charge (c) blocks of the proper response. The I/L route solves with the whole kernel, its Hartree term
+included, and holds the coupling. The Γ/W route's vertex holds Hedin's kernel without its Hartree term, and its W
+screens the total density alone, so it gives P_ss. `spin_response` therefore refuses a Γ/W run from a start whose
+Fock matrix F has an element of F_uu − F_dd or F_ud above `HEDIN_SPIN_SYMMETRY_TOL` = 10⁻⁸ Ha (u the up block, d the
+down block): measured 0 for the closed shells and 0.50 to 0.63 Ha for the open shells (the dimer with one or three
+electrons at U = t = 1, H/6-31G and H2+/STO-3G). With one electron the exact χ_s equals χ, since the down levels are
+empty and both sources move the up density alike. On H/6-31G from `'HF'` the Γ/W route's χ_s^(1) was 48 % off χ^(1)
+before the refusal. On the dimer with one electron at U = t = 1 the I/L route holds the identity at cycle 1 to 3.4e-10
+(`tests/test_hedin_cycles_dimer_excitations.py`, check 5), and SG-I/L's cycle 2 misses it by the vertex box's cut
+(3.8e-3, 8.2e-4 and 2.1e-4 at n_vertex = 16, 32 and 64, not asserted). Closing the Γ/W route with the coupling is left
+for later, as nothing planned needs open shells.
+
+From a spin-symmetric start Γ_s^(1) = F + δΣ^(0) along the spin legs, so the SG-I/L vertex Γ_s^(1) + δΣ^(n−1) − δΣ^(0)
+is F + δΣ^(n−1), which is SG-Γ/W's spin vertex with D_s = 0: at cycle 2, where both hold the same Σ^(1), their spin
+responses are equal, with or without the lag (1.4e-16 relative on the asymmetric dimer, where the singlet responses
+differ by 9.6e-5 with the lag).
 Cycle 1 is TDHF's triplet from `'HF'` and the bare pair energies from `'H'` (the RPA's triplet kernel vanishes).
 
 **Tier 4 on the Hubbard dimer.** The dimer (t = 1, site energies 0 and 0 or 0 and 0.4t) against a full CI, both
@@ -1513,15 +1563,16 @@ means depends on the scheme:
 
 - The cycle-based schemes solve a new BSE at G^(1), so their poles move. The error of the strongest pole is U³ from
   `'HF'` and U² from `'H'` at cycle 2, one order above cycle 1's: slopes 2.96 to 3.02 from `'HF'` and 1.84 to 1.97 from
-  `'H'` (cycle-based I/L in both channels at half filling, both cycle-based schemes in the singlet at and off half
-  filling), and their two routes' singlet responses agree to 1.3e-6 of the cycle-2 change.
-- The SG schemes keep the start's poles (stage B), SG-I/L exactly and SG-Γ/W to the start's order, so their
-  strongest pole keeps the start's error. Their χ^(n) is still right through the next order at every iΩ_m, and the
-  missing shift sits on poles near the pair energies of G^(1), 2t + O(U²) at half filling. From `'HF'` SG-I/L's
-  second pole holds −U/4 of the start pole's strength in the singlet and +U/4 in the triplet: the shift U²/8 over the
-  distance U/2 between the poles. The first moment of the cluster of poles around 2t, Re[Σ s_k p_k / Σ s_k] over the
-  poles p_k and strengths s_k, is then exact through the cycle's order. Its error is U³ from `'HF'` (slopes 2.86 to
-  3.00) and U² from `'H'` (1.86 to 2.06). The poles themselves are not the exact excitation's.
+  `'H'` (cycle-based I/L in both channels on the symmetric dimer, both cycle-based schemes in the singlet on the
+  symmetric and the asymmetric dimer), and their two routes' singlet responses agree to 1.3e-6 of the cycle-2 change.
+- The SG schemes keep the start's poles (stage B), SG-I/L exactly and SG-Γ/W to the start's order, so the strongest
+  pole of SG-I/L from both starts and of SG-Γ/W from `'HF'` keeps the start's error (SG-Γ/W's singlet pole from `'H'`
+  moves near the exact one, slope 1.71, reported). Their χ^(n) is still right through the next order at every iΩ_m, and
+  the missing shift sits on poles near the pair energies of G^(1), 2t + O(U²) on the symmetric dimer. From `'HF'`
+  SG-I/L's second pole holds −U/4 of the start pole's strength in the singlet and +U/4 in the triplet: the shift U²/8
+  over the distance U/2 between the poles. The first moment of the cluster of poles around 2t, Re[Σ s_k p_k / Σ s_k]
+  over the poles p_k and strengths s_k, is then exact through the cycle's order. Its error is U³ from `'HF'` (slopes
+  2.86 to 3.00) and U² from `'H'` (1.86 to 2.06). The poles themselves are not the exact excitation's.
 - From `'H'` the SG schemes' cycle-2 spectra are far from one pole: SG-I/L splits the singlet's strength into two
   halves (at the RPA's pole and at the pair energy), SG-Γ/W into a complex pair between them (`'hedin_exc_complex'`),
   and in the triplet both hold a near double pole at 2t whose two strengths nearly cancel (41 U and −40 U at
@@ -1532,7 +1583,8 @@ means depends on the scheme:
 
 So "each cycle's error one order up" holds for the excitation energies of the cycle-based schemes and for the first
 moment of the SG schemes' strength, not for the SG schemes' poles. Checked in
-`tests/test_hedin_cycles_dimer_excitations.py` and, for the cycle-based schemes, off half filling and the third U, in
+`tests/test_hedin_cycles_dimer_excitations.py` and, for the cycle-based schemes, the asymmetric dimer and the third U,
+in
 `tests/test_hedin_cycles_dimer_excitations_full.py` (above). Not checked: cycle 3 (SG-I/L's cycle 3 at these grids
 takes more than two minutes on one thread), the spin response of `hartree='linearized'` runs and of `other_hartree`'s
 histories, and molecules (the FCI panel is stage D).
@@ -1541,23 +1593,35 @@ histories, and molecules (the FCI panel is stage D).
 
 `excitations.static_ratio(chi_n, chi_1)` gives the eigenvalues r of χ^(n)(0) [χ^(1)(0)]⁻¹, with χ^(n)(0) cycle n's
 static response in the factor basis (`density_response` for the singlet, `spin_response` for the triplet, at Ω = 0) and
-χ^(1)(0) the start's. With −χ^(1)(0) = V diag(s) V^T, the modes kept are those whose s exceeds
-`HEDIN_STATIC_RATIO_RCOND` of the largest, and r are the eigenvalues of S^(−1/2) V^T (−χ^(n)(0)) V S^(−1/2) over them
-(S the kept s), so that r = 1 at cycle 1. A mode that no static field moves (the total charge of a gapped system at a
-low temperature) has s near 0 and would give 0/0, so it is left out. r > 1 marks a cycle that softens a mode (a larger
-static response, from a lower excitation or a stronger one), r < 1 one that stiffens it. For SG-I/L, χ^(n) is the
-closure of D L^(1), with D = dG^(n−1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the
-factors, the cheap form of the D(0) of stage B's soft-mode reading: it costs the two responses and an eigenvalue problem
-of the factors' size. `static_ratio_of(alg, hist, n, channel)` reads both responses of a run. Checked in
-`tests/test_hedin_cycles_static_ratio.py` (above). Not checked: molecules, cycle 3, and how r behaves near a soft mode.
+χ^(1)(0) the start's. With −χ^(1)(0) = V diag(s) V^T and s_max the largest absolute s, the modes kept are those
+whose s exceeds `HEDIN_STATIC_RATIO_RCOND` times s_max, and r are the eigenvalues of S^(−1/2) V^T (−χ^(n)(0)) V S^(−1/2)
+over them (S the kept s), so that r = 1 at cycle 1. r > 1 marks a cycle that softens a mode (a larger static response,
+from a lower excitation or a stronger one), r < 1 one that stiffens it. For SG-I/L, χ^(n) is the closure of D L^(1),
+with D = dG^(n−1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the factors. D(0) is the
+zero-transfer Jacobian of the map from the start to cycle n − 1, and its eigenvalues above 1 are the directions the
+SG cycles amplify. r is its cheap form: it costs the two responses and an eigenvalue problem of the factors' size.
+`static_ratio_of(alg, hist, n, channel)` reads both responses of a run.
+
+Two kinds of mode are left out. A mode that no static field moves (the total charge, or the total spin, of a gapped
+system at a low temperature) has s near 0 and would give 0/0. It keeps a thermal remnant of about x exp(−x/2) of the
+largest mode, with x = β gap (β the inverse temperature, gap the start's gap), as the levels lie half a gap from the
+chemical potential: 9.1e-8 on the dimer at x = 40, where the estimate gives 8.2e-8. The cut drops it only for x above
+about 35. The default x = `HEDIN_BETA_GAP` = 56 leaves 4e-11, but milestone 4's IP benchmark ran x = 30, where the
+remnant is about 9e-6 and would be kept, so `static_ratio_of` raises `'hedin_static_thermal'` wherever the estimate
+exceeds the cut. And a stable start's −χ^(1)(0) is positive semidefinite, so a mode with s below
+−`HEDIN_STATIC_RATIO_RCOND` s_max lies past an instability of the start (a mode of TDHF turned imaginary through a
+negative eigenvalue of A + B, A and B the Casida blocks). Its ratio is not measured: it is left out, counted in
+`StaticRatio.unstable` and flagged `'hedin_static_unstable'`. Checked in `tests/test_hedin_cycles_static_ratio.py`
+(above). Not checked: molecules, cycle 3, a real start past an instability (only synthetic responses), and how r
+behaves near a soft mode.
 
 ## What it leaves out
 
 - Cycle 3's Tier 4 from `'HF'` as a test: at the dimer test's grids the boson grid's cut of the second-order
   self-energy (U², as m_boson⁻³) hides cycle 3's U⁵ error. With the cut removed per frequency (m_boson up to 512) and
-  the vertex box over the fermion grid it is U⁵ off half filling (slopes 4.94 and 5.00, ADA job 1264980), and at half
-  filling U⁵ up to the transfer box, which acts there at about U⁴ and is not converged at m_vertex = 64 (slopes 4.92
-  and 4.87). A test would need those grids, and test_hedin_cycles_dimer asserts cycles 1 and 2.
+  the vertex box over the fermion grid it is U⁵ on the asymmetric dimer (slopes 4.94 and 5.00, ADA job 1264980), and on
+  the symmetric dimer U⁵ up to the transfer box, which acts there at about U⁴ and is not converged at m_vertex = 64
+  (slopes 4.92 and 4.87). A test would need those grids, and test_hedin_cycles_dimer asserts cycles 1 and 2.
 - Cycle 4 and beyond on the Matsubara axis, refused before any work. Cycle 3 of every scheme is written (stages A
   to D) but has not run beyond the two-orbital models, H2/6-31G and He/cc-pVDZ (6 to 11 minutes on 7 cores at the Tier
   2 grids, 1500 to 3100 times cycles 1 and 2, ADA job 1263566): the SG schemes' second-order pair densities make
@@ -1567,14 +1631,16 @@ of the factors' size. `static_ratio_of(alg, hist, n, channel)` reads both respon
   larger boxes and Tier 2 of the cycle-based schemes at cycle 3, at 7972ca7, before milestone 5's review fixes. Job
   1264174 reran its Tier 4 rows from `'HF'` at n_vertex = 64 and the SG lag identity at m_vertex = 32 on the fixed
   code, and job 1264980 the Tier 2 rows of all four schemes and the runs that settled the readings above (m_boson =
-  512 with the complex errors per frequency, m_vertex = 64 at half filling, the lag rows at m_vertex = 64 and with the
-  vertex box over the fermion grid, the cycle-based routes with that box at m_vertex = 8). Still to run on the fixed
-  code: SG-Γ/W's Tier 4 rows at n_vertex = 16 and 32 and from `'H'`, the cycle-based routes with the full fermion box at
-  m_vertex = 2 and 4, and a larger transfer box at half filling.
-- Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
-  active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, triplet excitation energies
-  (χ^(n) is the singlet density response), the comparison with explicit second- and third-order self-energies, and the comparison with BSE(2) beyond its kernel
-  (its excitation energies, and BSE(2)@GW).
+  512 with the complex errors per frequency, m_vertex = 64 on the symmetric dimer, the lag rows at m_vertex = 64 and
+  with the vertex box over the fermion grid, the cycle-based routes with that box at m_vertex = 8). Still to run on the
+  fixed code: SG-Γ/W's Tier 4 rows at n_vertex = 16 and 32 and from `'H'`, the cycle-based routes with the full fermion
+  box at m_vertex = 2 and 4, and a larger transfer box on the symmetric dimer.
+- Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals), the
+  spin response of an open shell on the Γ/W route (refused, the section on spin responses), active spaces beyond 16
+  orbitals, quasiparticles beyond the diagonal approximation, the comparison with explicit second- and third-order
+  self-energies, and the comparison with BSE(2) beyond its kernel (its excitation energies, and BSE(2)@GW).
+- Stage D's benchmark of the excitations against FCI excited states on the FCI panel, and a per-root rule that
+  accepts an excitation only when it is stable under the fit and under a larger box.
 - A continuation better conditioned than Thiele–Padé in double precision (the quasiparticles carry about 1 meV of
   its rounding, see the IP benchmark), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
   overcorrect or lose their roots there, and MgO/6-31G, whose reference is unstable, fails).

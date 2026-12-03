@@ -38,17 +38,28 @@ cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C prototypes, 
    a complex pair between them), their spin responses hold a near double pole at 2t whose two strengths cancel
    ('hedin_exc_negative_weight'), and SG-Gamma/W's strongest singlet pole from (H) lies near the exact excitation
    (slope 1.71).
-3. In the spin channel nothing screens and every Hartree term vanishes, so SG-Gamma/W's spin response equals SG-I/L's
-   at cycle 2 to rounding, off half filling (site energies 0 and 0.4t), with its lag and without it, where its singlet
-   lag coefficients D are not zero (5.3e-5): measured 1.4e-16 relative, within IDENTITY_TOL, where the singlet
-   responses are 9.6e-5 apart with the lag and 1.3e-9 without it (the vertex box). At cycle 2 with the lag the
-   Hartree piece of SG-Gamma/W's vertex, Sigma_H[G^(0)] - Sigma_H[G^(0)], vanishes identically.
+3. In the spin channel of a spin-symmetric start nothing screens and every Hartree term vanishes, so SG-Gamma/W's spin
+   response equals SG-I/L's at cycle 2 to rounding, on the asymmetric dimer (site energies 0 and 0.4t, two electrons
+   as at half filling: the site energies break the particle-hole symmetry, not the filling), with its lag and without
+   it, where its singlet lag coefficients D are not zero (5.3e-5): measured 1.4e-16 relative, within IDENTITY_TOL,
+   where the singlet responses are 9.6e-5 apart with the lag and 1.3e-9 without it (the vertex box). At cycle 2 with
+   the lag the Hartree piece of SG-Gamma/W's vertex, Sigma_H[G^(0)] - Sigma_H[G^(0)], vanishes identically.
 4. spin_factors carries the system's spin density: C F^P C^T = sigma B^P_sys with C the start's orbitals and sigma
    +1 on the up block and -1 on the down block, and spin_response refuses a closed shell in spatial orbitals, a cycle
    outside the run, and an SG-Gamma/W run with screening='linearized'.
+5. An open shell: the dimer with one electron at U = t = 1 from (HF), whose start's up and down blocks differ by the
+   exchange splitting (0.5t), on OPEN_GRIDS. With one electron the down levels are all empty, so a source on the total
+   density and one on the spin density move the up density alike, and the exact chi_s equals chi. Cycle 1 is TDHF,
+   exact for one electron, and the I/L route, which solves with the whole kernel, holds the identity in both I/L
+   schemes within OPEN_TOL (measured 3.4e-10). The Gamma/W route's vertex holds Hedin's kernel without its Hartree
+   term and its W screens the total density alone, so its spin response would be the proper part alone (on H/6-31G
+   from (HF) 48 % off the density response at cycle 1, measured before the refusal), and spin_response refuses it
+   for SG-Gamma/W at cycles 1 and 2 and for cycle-based Gamma/W at cycle 1. Not asserted: SG-I/L's cycle 2 misses the
+   identity by the vertex box's cut (3.8e-3, 8.2e-4 and 2.1e-4 at n_vertex = 16, 32 and 64).
 
 The cycle-based schemes (U^3 and U^2 for their poles: slopes 2.96 to 3.02 from (HF) and 1.84 to 1.97 from (H) in the
-prototypes), off half filling and U = 0.025 are in tests/test_hedin_cycles_dimer_excitations_full.py (slow, on ADA).
+prototypes), the asymmetric dimer and U = 0.025 are in tests/test_hedin_cycles_dimer_excitations_full.py (slow, on
+ADA).
 Cycle 3 is not tested: SG-I/L's cycle 3 at these grids takes over two minutes on one thread.
 
 Run: python tests/test_hedin_cycles_dimer_excitations.py (24 s and 0.4 GB on one thread), or under pytest.
@@ -77,7 +88,7 @@ US = (0.1, 0.05)
 #: a slope may miss its order by this much (measured up to 0.20: SG-I/L's singlet d_chi from (HF), 2.80, the vertex
 #: box's U^2 part)
 SLOPE_TOL = 0.25
-#: cycle 1's poles against the analytic roots (measured 2.1e-10, the fit's)
+#: cycle 1's poles against the analytic roots (measured up to 3.9e-10, the fit's)
 POLE_TOL = 1e-8
 #: cycle 1's strengths against 2U / Omega, relative (measured 3.9e-9 to 4.2e-9)
 STRENGTH_TOL = 1e-7
@@ -90,6 +101,12 @@ WEIGHT_TOL = 0.1
 #: responses that must be equal, relative to the largest element: the schemes' cycle 1 (measured 4.7e-15) and
 #: SG-Gamma/W's spin response against SG-I/L's at cycle 2 (1.4e-16)
 IDENTITY_TOL = 1e-12
+#: the grids of the open shell (check 5): the dimer with one electron from (HF) at U = t = 1 has the gap 0.5t, and
+#: beta = 90 / t keeps the thermal occupation exp(-beta gap / 2) of its empty levels at 1.7e-10
+OPEN_GRIDS = Grids(beta=90.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=16)
+#: the open shell's chi_s^(1) against its chi^(1), relative to the largest element (measured 3.4e-10: the residual of
+#: the spin response's own solve, HEDIN_BSE_TOL = 1e-10, and the thermal occupation of the empty levels)
+OPEN_TOL = 1e-8
 CHANNELS = ('singlet', 'triplet')
 NAMES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W', 'cb_gw': 'cycle-based Gamma/W', 'cb_il': 'cycle-based I/L'}
 
@@ -263,7 +280,7 @@ def check_spin_identity():
         apart = np.abs(singlet - rows['sg_il', 2, 'singlet'][0]).max() / np.abs(rows['sg_il', 2, 'singlet'][0]).max()
         extra = f', where its singlet lag coefficients D reach {D:.1e}' if what == 'without its lag' else ''
         ok &= check(diff < IDENTITY_TOL and (D > 1e-6 or what == 'with its lag'),
-                    f'(HF) off half filling, cycle 2: SG-Gamma/W\'s spin response {what} is SG-I/L\'s',
+                    f'(HF) asymmetric dimer, cycle 2: SG-Gamma/W\'s spin response {what} is SG-I/L\'s',
                     f'{diff:.1e} relative{extra}, the singlet responses {apart:.1e} apart')
     return ok
 
@@ -300,6 +317,34 @@ def check_spin_factors_and_refusals():
     return ok
 
 
+def check_open_shell():
+    ok = True
+    alg = MatsubaraBackend(hubbard_dimer(1.0, 1.0, nelec=1), 'HF', OPEN_GRIDS)
+    F = alg.start.F
+    apart = max(np.abs(F[:2, :2] - F[2:, 2:]).max(), np.abs(F[:2, 2:]).max())
+    ms = OPEN_GRIDS.boson_index(np.arange(-OPEN_GRIDS.m_vertex, OPEN_GRIDS.m_vertex + 1))
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        runs = {scheme: run_cycles(alg, scheme, 'HF', 2 if scheme == 'sg_gw' else 1) for scheme in SCHEMES}
+    for scheme in ('sg_il', 'cb_il'):
+        chi = alg.density_response(runs[scheme], 1).data[ms]
+        diff = np.abs(alg.spin_response(runs[scheme], 1).data[ms] - chi).max() / np.abs(chi).max()
+        ok &= check(diff < OPEN_TOL, f'one electron from (HF), {NAMES[scheme]}: chi_s^(1) = chi^(1)',
+                    f'{diff:.1e} relative')
+    refused = []
+    for scheme, n in (('sg_gw', 1), ('sg_gw', 2), ('cb_gw', 1)):
+        try:
+            alg.spin_response(runs[scheme], n)
+            refused.append(False)
+            print(f'      not refused: {NAMES[scheme]} at cycle {n}')
+        except ValueError:
+            refused.append(True)
+    ok &= check(all(refused), 'spin_response refuses the Gamma/W route from a spin-polarized start (SG-Gamma/W at '
+                'cycles 1 and 2, cycle-based Gamma/W at cycle 1)',
+                f'{sum(refused)} of {len(refused)}, the start\'s spin blocks {apart:.2f} Ha apart')
+    return ok
+
+
 def run():
     t0 = time.time()
     data = {}
@@ -316,6 +361,8 @@ def run():
     ok &= check_spin_identity()
     print(f'\n-- 4. spin_factors and the refusals   [{time.time() - t0:.0f} s]')
     ok &= check_spin_factors_and_refusals()
+    print(f'\n-- 5. an open shell   [{time.time() - t0:.0f} s]')
+    ok &= check_open_shell()
     print(f'\n{time.time() - t0:.0f} s')
     print('ALL PASSED' if ok else 'FAILURES DETECTED')
     return ok

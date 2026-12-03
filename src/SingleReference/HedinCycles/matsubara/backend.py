@@ -40,8 +40,8 @@ from scipy.special import expit, psi
 
 from src.Base.numerical_flags import collecting, flag, gathered
 from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_DIAGNOSTICS_MAX_N,
-                                         HEDIN_MAX_MEMORY_MB, HEDIN_MEMORY_ARRAYS, HEDIN_THERMAL_FACTOR,
-                                         HEDIN_THERMAL_TOL)
+                                         HEDIN_MAX_MEMORY_MB, HEDIN_MEMORY_ARRAYS, HEDIN_SPIN_SYMMETRY_TOL,
+                                         HEDIN_THERMAL_FACTOR, HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
@@ -854,7 +854,11 @@ class MatsubaraBackend:
         whitened factors, negative at Omega = 0). For a closed shell it is the singlet channel. It is read from what
         cycle n built, with nothing solved again:
 
-        - the Gamma/W route: chi^(n) = P^(n) (1 - P^(n))^-1 = M - 1, from the W^(n) its self-energy holds;
+        - the Gamma/W route: chi^(n) = P^(n) (1 - P^(n))^-1 = M - 1, from the W^(n) its self-energy holds, computed as
+          M P^(n) (M = (1 - P^(n))^-1 the screening W^(n) holds, P^(n) the polarizability it screens). M - 1 equals it
+          but cancels the identity, which leaves rounding of order 1e-15 of M in every element: a relative error up
+          to 5e-6 in the weakest diagonal elements (MgO/6-31G from (HF), whose weakest lies at 1.8e-11 of the
+          largest), which the excitations' AAA fit, scaling each element to its own size, chases as structure.
         - the I/L route: L^(n) closed with the factors as polarizability closes legs, the legs cycle n solved for
           cycle 1 and the cycle-based schemes, and for SG-I/L from cycle 2 on L^(n) = (delta G^(n-1) / delta G^(0))
           L^(1) = G^(n-1) [Gamma^(1) + delta Sigma^(n-1) - delta Sigma^(0)] G^(n-1), the line's tangent along the map
@@ -864,12 +868,16 @@ class MatsubaraBackend:
 
         Every route reads the closure term of Sigma^(n) (sigma_gw or sigma_il), the one such term among its sums,
         so it serves other_hartree's histories too, whose cycle 2 shares its screening with the run they come
-        from. Refused: n outside 1 .. the run's cycles, and a self-energy without one closure term."""
+        from. Refused: n outside 1 .. the run's cycles, a self-energy without one closure term, and a Gamma/W closure
+        term whose screening was not built by screen."""
         closure = self._closure(hist, n, 'density_response')
         ctx = self.ctx
         if closure.recipe[0] == 'sigma_gw':
             W = closure.recipe[2]
-            return Boson(ctx, 'chi', W.data - np.eye(ctx.naux)[None], ('density_response', hist, n))
+            if W.recipe[0] != 'screen':
+                raise ValueError(f'density_response: the screening of cycle {n} was not built by screen, so its '
+                                 f'polarizability is not at hand')
+            return Boson(ctx, 'chi', W.data @ W.recipe[1].data, ('density_response', hist, n))
         G, X = closure.recipe[1], closure.recipe[2]
         if X.recipe[0] == 'apply_kernel':
             legs = X.recipe[2]
@@ -883,25 +891,42 @@ class MatsubaraBackend:
         """chi_s^(n)(i Omega_m), the spin-density response of cycle n of a run in spin orbitals, a Boson of kind
         'chi_spin' (2 m_boson + 1, N_aux, N_aux), indexed [P, Q] as density_response: the response of the spin density
         s^P = sum_pq F^P_pq rho_pq to a source coupled to s^Q, with F the spin_factors. For a closed shell it is the
-        triplet channel. The Coulomb interaction couples to the total density alone, so nothing screens it, and on
-        both routes chi_s^(n) is the vertex of cycle n solved again with the source F^Q in place of B^Q, with the
-        kernels and tangents that cycle n used (their Hartree parts vanish on a direction odd in the spin), on cycle
-        n's legs and closed with F at the density end (polarizability):
+        triplet channel. On both routes chi_s^(n) is the vertex of cycle n solved again with the source F^Q in place
+        of B^Q, with the kernels and tangents that cycle n used, on cycle n's legs and closed with F at the density end
+        (polarizability):
 
         - a solved vertex (cycle 1 of every scheme, every cycle of the cycle-based schemes): the same kernel at the
           same line.
         - SG-Gamma/W from cycle 2 on: F^Q + sum_R Lambda_s^R [(1 + D_s)^-1]_RQ (sg_vertex), with Lambda_s and
-          Lambda_H,s the tangents of its two pieces along the start's spin legs G^(0) Gamma_s^(1) G^(0), whose
-          Hartree coefficients D_s vanish (the total density does not respond to a spin source).
+          Lambda_H,s the tangents of its two pieces along the start's spin legs G^(0) Gamma_s^(1) G^(0), and D_s
+          their Hartree coefficients.
         - SG-I/L from cycle 2 on: L_s^(n) = (delta G^(n-1) / delta G^(0)) L_s^(1), as density_response with the
           start's spin legs L_s^(1) in place of L^(1).
 
+        The I/L route solves with the whole kernel, its Hartree term included, so the coupling of the spin and
+        charge densities through the Coulomb interaction v is in its response. The Gamma/W route's vertex holds
+        Hedin's kernel, without the Hartree term, and W screens the charge channel alone, so this route gives the
+        proper part P_ss of the spin response. That is chi_s^(n) for a spin-symmetric start (its Fock matrix the same
+        in both spin blocks, as for every closed shell): v couples to the total density alone, the total density does
+        not respond to a spin source, and every Hartree term (D_s too) vanishes on a direction odd in the spin. A
+        spin-polarized start (an open shell from (HF)) couples the channels, chi_s = P_ss + P_sc v (1 - P_cc v)^-1 P_cs
+        with P_ss, P_sc, P_cs and P_cc the spin (s) and charge (c) blocks of the proper response, so the Gamma/W
+        route refuses it.
+
         Refused: a closed shell in spatial orbitals (spin_factors), n outside 1 .. the run's cycles, a self-energy
-        without one closure term, and an SG-Gamma/W run with screening='linearized'."""
+        without one closure term, a run on the Gamma/W route from a start whose Fock matrix F has an element of
+        F_uu - F_dd or F_ud above HEDIN_SPIN_SYMMETRY_TOL (u the up block, d the down block), and an SG-Gamma/W run
+        with screening='linearized'."""
         F = self.spin_factors()
         closure = self._closure(hist, n, 'spin_response')
         ctx, recipe = self.ctx, ('spin_response', hist, n)
         if closure.recipe[0] == 'sigma_gw':
+            asymmetry = self._spin_asymmetry()
+            if asymmetry > HEDIN_SPIN_SYMMETRY_TOL:
+                raise ValueError(f'spin_response on the Gamma/W route needs a spin-symmetric start: the up and down '
+                                 f'blocks of this start\'s Fock matrix differ by up to {asymmetry:.2e} Ha, so its spin '
+                                 f'and charge responses couple through the Coulomb interaction, which this route\'s '
+                                 f'vertex leaves out (an I/L scheme holds it)')
             G, vertex = closure.recipe[1], closure.recipe[3]
             if vertex.recipe[0] == 'solve_vertex':
                 spin = self.solve_vertex(vertex.recipe[1], vertex.recipe[2], source=F)
@@ -937,6 +962,14 @@ class MatsubaraBackend:
         C = self.start.C
         S = C.conj().T @ (sigma[:, None] * C)
         return np.einsum('pr,Prq->Ppq', S, self.ctx.B)
+
+    def _spin_asymmetry(self):
+        """max(|F_uu - F_dd|, |F_ud|) (Ha) of the start's Fock matrix F in the system's spin orbitals, with u the up
+        and d the down block (systems.py): zero for a spin-symmetric start, the exchange splitting of the two blocks
+        for a spin-polarized one (an open shell from (HF))."""
+        F = self.start.F
+        half = F.shape[0] // 2
+        return float(max(np.abs(F[:half, :half] - F[half:, half:]).max(), np.abs(F[:half, half:]).max()))
 
     def _spin_legs(self, legs, F):
         """The start's legs G^(0) Gamma^(1) G^(0) with their vertex solved again for the spin source F: the same

@@ -1,29 +1,33 @@
 """Neutral excitations of the Hedin cycles on the Hubbard dimer (t = 1): TEST_PLAN's Tier 4 for the cycle-based
-schemes, off half filling and at three U (milestone 6, stage C, slow).
+schemes, on the asymmetric dimer and at three U (milestone 6, stage C, slow).
 
 As tests/test_hedin_cycles_dimer_excitations.py (its symbols, grids, exact references and helpers), over
-U = 0.1, 0.05 and 0.025, so each error has two slopes (log2 of the error at one U over that at half that U), at half
-filling and with site energies 0 and 0.4t, in the singlet (density) and triplet (spin density) channels:
+U = 0.1, 0.05 and 0.025, so each error has two slopes (log2 of the error at one U over that at half that U), on the
+symmetric dimer (site energies 0 and 0, labelled half filling) and the asymmetric one (site energies 0 and 0.4t, which
+holds two electrons too: the site energies break the particle-hole symmetry, not the filling), in the singlet
+(density) and triplet (spin density) channels:
 
 1. The cycle-based schemes at half filling, from both starts. Cycle-based I/L and Gamma/W solve a new BSE at G^(1), so
    their cycle 2 moves the pole: the error of the cluster's strongest pole scales as U^3 from (HF) and as U^2 from
    (H), one order above cycle 1's (measured in the stage C prototypes: singlet 2.96 and 2.97 from (HF), 1.84 and 1.92
    from (H), triplet 2.96 and 2.96, 1.94 and 1.97), and the two routes' responses agree to CB_TOL of the cycle-2 change
    (measured 2.6e-11 to 3.4e-9 in the singlet).
-2. Off half filling, cycle-based I/L and both SG schemes from both starts: the cycle-based pole and the SG centroid one
+2. The asymmetric dimer, cycle-based I/L and both SG schemes from both starts: the cycle-based pole and the SG centroid one
    order up per cycle (measured singlet: cycle-based 3.02 and 3.01 from (HF), 1.93 and 1.97 from (H), SG-I/L 2.86 and
    2.94 from (HF), 1.97 and 1.98 from (H), SG-Gamma/W 3.00 and 3.00, 1.92 and 1.96), cycle-based I/L against
    cycle-based Gamma/W from (HF) at U = 0.1 (measured 1.3e-6 of the change).
 3. At half filling the SG schemes' second slopes, from U = 0.05 to 0.025.
 
 Every row also asserts the slope of d_chi from U = 0.1 to 0.05 within CHI_SLOPE_TOL, and reports the second: the
-vertex box leaves a U^2 part in chi^(2) whose share grows as U falls (SG-I/L's singlet off half filling from (HF): 2.75
+vertex box leaves a U^2 part in chi^(2) whose share grows as U falls (SG-I/L's singlet on the asymmetric dimer from
+(HF): 2.75
 and 2.59, cycle-based I/L's triplet from (HF): 2.92 and 2.71), while the poles and centroids, which the box moves
 less, keep their order at every U.
 
-Run: python tests/test_hedin_cycles_dimer_excitations_full.py, or under pytest (about 20 minutes on one thread, so on
-ADA: cycles 1 and 2 of one run take 61 s for cycle-based I/L, 72 s for cycle-based Gamma/W and 2 s for an SG scheme,
-measured off half filling from (HF) at U = 0.1, and the file makes 19 cycle-based runs).
+Run: python tests/test_hedin_cycles_dimer_excitations_full.py, or under pytest, on ADA: cycles 1 and 2 of one run take
+61 s for cycle-based I/L, 72 s for cycle-based Gamma/W and 2 s for an SG scheme on the workstation (measured on the
+asymmetric dimer from (HF) at U = 0.1, one thread), the file makes 19 cycle-based runs, and its one whole run took
+2019 s on one thread on ADA (job 1266733).
 """
 import os
 import sys
@@ -39,8 +43,8 @@ from test_hedin_cycles_dimer_excitations import (CHANNELS, NAMES, SLOPE_TOL, che
 
 #: the three U
 US = (0.1, 0.05, 0.025)
-#: the slope of d_chi from U = 0.1 to 0.05 may miss its order by this much (measured up to 0.25: SG-I/L's singlet off
-#: half filling from (HF), 2.75, the vertex box's U^2 part)
+#: the slope of d_chi from U = 0.1 to 0.05 may miss its order by this much (measured up to 0.25: SG-I/L's singlet on
+#: the asymmetric dimer from (HF), 2.75, the vertex box's U^2 part)
 CHI_SLOPE_TOL = 0.35
 #: cycle-based Gamma/W's chi^(2) against cycle-based I/L's, relative to the cycle-2 change of cycle-based I/L (measured
 #: 2.6e-11 to 1.3e-6)
@@ -95,15 +99,15 @@ def run():
         ok &= check_orders(data, start, ('cb_il', 'cb_gw'), 'half filling', 0)
         ok &= check_routes(data[US[0]][0], start, 'half filling', US[0])
         print(f'  [{time.time() - t0:.0f} s]')
-    print('\n-- 2. off half filling (site energies 0 and 0.4t)')
+    print('\n-- 2. the asymmetric dimer (site energies 0 and 0.4t)')
     for start in ('HF', 'H'):
         data = table(start, OFF, ('cb_il', 'sg_il', 'sg_gw'))
-        ok &= check_orders(data, start, ('cb_il',), 'off half filling', 0)
-        ok &= check_orders(data, start, ('sg_il', 'sg_gw'), 'off half filling', 1)
+        ok &= check_orders(data, start, ('cb_il',), 'asymmetric dimer', 0)
+        ok &= check_orders(data, start, ('sg_il', 'sg_gw'), 'asymmetric dimer', 1)
         if start == 'HF':
             rows = dict(data[US[0]][0])
             rows.update(responses(start, US[0], ('cb_gw',), eps=OFF)[0])
-            ok &= check_routes(rows, start, 'off half filling', US[0])
+            ok &= check_routes(rows, start, 'asymmetric dimer', US[0])
         print(f'  [{time.time() - t0:.0f} s]')
     print('\n-- 3. the SG schemes at half filling over three U')
     for start in ('HF', 'H'):

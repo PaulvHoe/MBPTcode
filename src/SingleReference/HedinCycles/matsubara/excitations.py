@@ -37,20 +37,30 @@ Named flags, each with a HedinExcitationWarning:
   Omega_m > gamma alone, so not at m = 0. From cycle 2 on it is a warning that either holds: from (H) cycle 2 of
   both SG schemes on H2/6-31G raises it (1e-2 at m = 3 and 4) with no imaginary mode in the fit (SG-I/L's fit has a
   pole of negative strength at 0.62 Ha). It takes no continuation.
-- 'hedin_exc_soft': the lowest excitation lies below SOFT_MODE_OMEGA_CUT, the cut below which the soft-mode split of
-  LinearResponse.soft_mode takes a TDHF mode out of the harmonic ladder (in the triplet block, and in the singlet
-  block with soft_mode_singlets).
+- 'hedin_exc_soft': the lowest excitation lies below SOFT_MODE_OMEGA_CUT, the cut of the soft-mode split of
+  LinearResponse.soft_mode, which takes out of the harmonic ladder the lowest TDHF mode and every mode below the cut,
+  with the rest of their degenerate sets (in the triplet block, and in the singlet block with soft_mode_singlets).
 - 'hedin_exc_unstable': an excitation moves by more than HEDIN_EXC_STABILITY_TOL when the fit keeps the transfers
-  |m| <= 3 M / 4 (rounded down), or that fit has no excitation at all. The move is kept per excitation, and it
+  |m| <= 3 M / 4 (rounded down), or that fit has no excitation at all. The move is kept per excitation. It is the
+  continuation's stability on the data it is given. At cycle 1, whose response is exact at every transfer, it also
   measures the error: on cycle 1 of H2O/6-31G it is within a factor of ten of the distance to the Casida root, 2e-9
-  Ha for the lowest excitation and 1e-3 to 9e-3 Ha for the seventh to the tenth. The excitations within the bar are
-  the determined ones, and the next two flags look at them alone.
+  Ha for the lowest excitation and 1e-3 to 9e-3 Ha for the seventh to the tenth. From cycle 2 on both fits read the
+  same response, which the vertex box truncates, and a truncation error smooth in Omega_m shifts both alike, so a
+  small move says that the data determine the pole, not that the data are right (that needs the excitation at a
+  larger box). The excitations within the bar are the determined ones, and the next two flags look at them alone.
 - 'hedin_exc_complex': a determined excitation has |Im p| above HEDIN_EXC_IMAG_TOL Re p.
 - 'hedin_exc_negative_weight': a determined excitation's strength has a real part below -HEDIN_EXC_WEIGHT_MIN times
-  the largest strength of the fit: negative spectral weight, which a vertex-corrected cycle can hold and a poor fit
-  can make.
+  the largest strength among the excitations (the poles with Re p > 0 and |Im p| < Re p that the fit holds):
+  negative spectral weight, which a vertex-corrected cycle can hold and a poor fit can make.
 
 Every flag raised is kept in Excitations.flags as a {'flag', 'message'} entry.
+
+The D(0) proxy (static_ratio, static_ratio_of) raises two more, kept in StaticRatio.flags:
+
+- 'hedin_static_unstable': -chi^(1)(0) has a mode below -HEDIN_STATIC_RATIO_RCOND times its largest |eigenvalue|, a
+  mode past an instability of the start, which the ratio leaves out.
+- 'hedin_static_thermal': x exp(-x / 2), with x = beta gap and gap the start's gap, exceeds HEDIN_STATIC_RATIO_RCOND,
+  so the thermal remnant of the total charge (or total spin) can be kept as a mode of the ratio.
 """
 from dataclasses import dataclass, field
 
@@ -189,22 +199,33 @@ def excitations(alg, hist, n):
 class StaticRatio:
     """The D(0) proxy of a cycle (static_ratio). values: the eigenvalues r of chi^(n)(0) [chi^(1)(0)]^-1 on the modes
     kept, the largest real part first (real for a real symmetric chi^(n)(0)). basis: the kept eigenvectors of
-    -chi^(1)(0) as columns (N_aux, k). weights: their eigenvalues (k,), the largest first."""
+    -chi^(1)(0) as columns (N_aux, k). weights: their eigenvalues (k,), the largest first. unstable: the number of
+    modes left out as past an instability of the start ('hedin_static_unstable'). flags: the named flags raised
+    ({'flag', 'message'} entries)."""
     values: np.ndarray
     basis: np.ndarray
     weights: np.ndarray
+    unstable: int = 0
+    flags: list = field(default_factory=list)
 
 
 def static_ratio(chi_n, chi_1, rcond=HEDIN_STATIC_RATIO_RCOND):
     """The D(0) proxy: the eigenvalues r of chi_n chi_1^-1 for two static responses (N_aux, N_aux) in one factor basis,
     chi_1 the start's (cycle 1) and chi_n cycle n's, both at Omega = 0. With -chi_1 (its real part, symmetrized)
-    = V diag(s) V^T, the modes kept are those whose s exceeds rcond times the largest (the others, such as the total
-    charge of a gapped system at a low temperature, which no static field moves, would give 0 / 0), and r are the
-    eigenvalues of R = S^-1/2 V^T (-chi_n) V S^-1/2 over them, S the kept s, so that R is the identity for chi_n =
-    chi_1. r = 1 leaves a mode as the start has it, r > 1 is a cycle that softens it (a larger static response: a lower
-    excitation or a stronger one) and r < 1 one that stiffens it. For SG-I/L chi^(n) is the closure of D L^(1), with
-    D = dG^(n-1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the factors. Refused:
-    responses that are not square, of one shape and finite, and a chi_1 with no negative static response."""
+    = V diag(s) V^T and s_max the largest |s|, the modes kept are those with s > rcond s_max (the others near zero,
+    such as the total charge of a gapped system at a low temperature, which no static field moves, would give 0 / 0),
+    and r are the eigenvalues of R = S^-1/2 V^T (-chi_n) V S^-1/2 over them, S the kept s, so that R is the identity
+    for chi_n = chi_1. r = 1 leaves a mode as the start has it, r > 1 is a cycle that softens it (a larger static
+    response: a lower excitation or a stronger one) and r < 1 one that stiffens it. For SG-I/L chi^(n) is the closure
+    of D L^(1), with D = dG^(n-1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the
+    factors.
+
+    A stable start's -chi_1 is positive semidefinite. A mode with s < -rcond s_max lies past an instability of the
+    start (a mode of TDHF turned imaginary through a negative eigenvalue of A + B, A and B the Casida blocks, as on
+    the dimer from (HF) at U = 3t in the triplet, where A + B = 2t - U): its ratio is not measured. It is left out,
+    counted in StaticRatio.unstable, and raises the flag 'hedin_static_unstable' (HedinExcitationWarning), kept in
+    StaticRatio.flags. When no mode is kept, values is empty. Refused: responses that are not square, of one shape
+    and finite, and a chi_1 that is zero."""
     chi_n, chi_1 = np.asarray(chi_n), np.asarray(chi_1)
     if (chi_1.ndim != 2 or chi_1.shape[0] != chi_1.shape[1] or chi_n.shape != chi_1.shape
             or not (np.isfinite(chi_n).all() and np.isfinite(chi_1).all())):
@@ -213,19 +234,44 @@ def static_ratio(chi_n, chi_1, rcond=HEDIN_STATIC_RATIO_RCOND):
     m = -chi_1.real
     s, V = np.linalg.eigh(0.5 * (m + m.T))
     s, V = s[::-1], V[:, ::-1]
-    if not s[0] > 0.0:
-        raise ValueError('static_ratio: chi_1 has no negative static response, so no mode to measure against')
-    keep = s > rcond * s[0]
+    top = float(np.abs(s).max()) if s.size else 0.0
+    if not top > 0.0:
+        raise ValueError('static_ratio: chi_1 is zero, so there is no mode to measure against')
+    flags = []
+    unstable = int((s < -rcond * top).sum())
+    if unstable:
+        flag('hedin_static_unstable',
+             f'static_ratio: {unstable} mode(s) of -chi^(1)(0) below -{rcond:g} of its largest |eigenvalue| '
+             f'({s[-1]:.2e} the lowest, against {top:.2e}): the start is unstable in them, and they are left out',
+             HedinExcitationWarning, into=flags)
+    keep = s > rcond * top
     S, Vk = s[keep], V[:, keep]
+    if S.size == 0:
+        return StaticRatio(np.zeros(0), Vk, S, unstable, flags)
     r = np.linalg.eigvals((Vk.T @ (-chi_n) @ Vk) / np.sqrt(np.outer(S, S)))
-    return StaticRatio(r[np.argsort(-r.real, kind='stable')], Vk, S)
+    return StaticRatio(r[np.argsort(-r.real, kind='stable')], Vk, S, unstable, flags)
 
 
 def static_ratio_of(alg, hist, n, channel='singlet', rcond=HEDIN_STATIC_RATIO_RCOND):
     """static_ratio of cycle n of the run hist on the backend alg, from the run's own responses at Omega = 0:
-    MatsubaraBackend.density_response for the channel 'singlet', spin_response (spin orbitals) for 'triplet'."""
+    MatsubaraBackend.density_response for the channel 'singlet', spin_response (spin orbitals) for 'triplet'.
+
+    A gapped start's total charge (and total spin) keeps a thermal remnant in -chi^(1)(0) of about
+    x exp(-x / 2) of the largest mode, with x = beta gap (beta the inverse temperature, gap the start's gap), as the
+    levels lie half a gap from the chemical potential: measured 9.1e-8 on the dimer at x = 40, where the estimate
+    gives 8.2e-8. Where the estimate exceeds rcond (x below about 35 at HEDIN_STATIC_RATIO_RCOND), the cut can keep
+    the remnant and r then holds a ratio of remnants: the flag 'hedin_static_thermal' (HedinExcitationWarning) is
+    raised and kept in the result's flags."""
     if channel not in ('singlet', 'triplet'):
         raise ValueError(f"static_ratio_of takes the channel 'singlet' or 'triplet', got {channel!r}")
     response = alg.density_response if channel == 'singlet' else alg.spin_response
     m0 = int(alg.grids.boson_index(np.array([0]))[0])
-    return static_ratio(response(hist, n).data[m0], response(hist, 1).data[m0], rcond)
+    ratio = static_ratio(response(hist, n).data[m0], response(hist, 1).data[m0], rcond)
+    x = alg.grids.beta * alg.start.gap
+    remnant = x * np.exp(-0.5 * x)
+    if remnant > rcond:
+        flag('hedin_static_thermal',
+             f'static_ratio_of: beta gap = {x:.1f}, so the thermal remnant of the total mode, about '
+             f'beta gap exp(-beta gap / 2) = {remnant:.1e} of the largest mode, exceeds the cut {rcond:g}, and the '
+             f'ratio can hold it as a mode', HedinExcitationWarning, into=ratio.flags)
+    return ratio

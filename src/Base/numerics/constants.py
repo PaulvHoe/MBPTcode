@@ -3457,6 +3457,15 @@ HEDIN_GAP_MIN = 1e-6
 # (N2/STO-3G from the core Hamiltonian's aufbau density: 0.37 Ha off) or the mean field was not converged.
 # From the RHF's own density the start reproduces its levels to rounding.
 HEDIN_START_REFERENCE_TOL = 1e-4
+# HEDIN_SPIN_SYMMETRY_TOL (Ha): the largest max(|F_uu - F_dd|, |F_ud|) of the start's Fock matrix F in the system's
+# spin orbitals (u the up block, d the down block) for which MatsubaraBackend.spin_response takes a run on the
+# Gamma/W route. A larger asymmetry is a spin-polarized start, whose spin and charge responses couple through the
+# Coulomb interaction, and the Gamma/W route's vertex leaves that coupling out (the method page's section on spin
+# responses). Measured 2026-12-03 (m6_review_fixes/issue1_open_shell.py in the notes): exactly 0 for the closed
+# shells (the Hubbard dimer with two electrons from both starts, H2/STO-3G in spin orbitals from both starts), and
+# the exchange splitting of the open shells from (HF): 0.50 Ha for the dimer with one or three electrons at U = t = 1,
+# 0.63 Ha for H/6-31G and 0.62 Ha for H2+/STO-3G. The bar lies far from both.
+HEDIN_SPIN_SYMMETRY_TOL = 1e-8
 # HEDIN_BSE_TOL, HEDIN_BSE_MAX_ITER: the vertex (or L) BSE of a kernel that depends on frequency (the
 # cycle-based schemes' kernel at fixed form) is solved by GMRES on the vertex's static part and its part on
 # the vertex box, every source and transfer at once, to the relative residual HEDIN_BSE_TOL in at most
@@ -3574,20 +3583,27 @@ HEDIN_QP_STABILITY_TOL = 1e-4
 # H2/6-31G 9e-7 to 1.3e-5 (the vertex box's truncation and the response's lack of reciprocity), 77 times below the bar
 # at the least.
 # HEDIN_EXC_STABILITY_TOL (Ha): an excitation that moves by more when the fit keeps |m| <= 3 M / 4 raises
-# 'hedin_exc_unstable' and is not determined. The move follows the error: on cycle 1 of H2O/6-31G it is 2e-9 to 1e-6
-# Ha for the six lowest excitations (errors 2e-10 to 3e-6) and 1e-3 to 9e-3 for the next four (errors 7e-4 to
-# 1e-2). Cycle 2 on H2/6-31G (m_vertex = 16) moves the lowest by 8e-6 (cycle-based I/L), 5e-5 (SG-I/L) and 4e-4
-# (SG-Gamma/W, from (HF)), the next ones by 5e-3 and more. As HEDIN_QP_STABILITY_TOL.
+# 'hedin_exc_unstable' and is not determined. The move is the continuation's stability on the data it is given. At
+# cycle 1, whose response is exact on the axis, it follows the error: on H2O/6-31G it is 2e-9 to 1e-6 Ha for the six
+# lowest excitations (errors 2e-10 to 3e-6) and 1e-3 to 9e-3 for the next four (errors 7e-4 to 1e-2). From cycle 2
+# on both fits read the same box-truncated response, so a truncation error smooth in Omega_m shifts both alike and
+# the move does not bound the error (that needs the excitation at a larger box). Cycle 2 on H2/6-31G
+# (m_vertex = 16) moves the lowest by 8e-6 (cycle-based I/L), 5e-5 (SG-I/L) and 4e-4 (SG-Gamma/W, from (HF)), the
+# next ones by 5e-3 and more. As HEDIN_QP_STABILITY_TOL.
 HEDIN_EXC_TRANSFERS = 64
 HEDIN_EXC_WEIGHT_MIN = 1e-6
 HEDIN_EXC_SIGN_TOL = 1e-8
 HEDIN_EXC_IMAG_TOL = 1e-3
 HEDIN_EXC_STABILITY_TOL = 1e-4
 # HEDIN_STATIC_RATIO_RCOND: excitations.static_ratio keeps the modes of -chi^(1)(0) above this fraction of its
-# largest. On the Hubbard dimer at beta = 20 / t the total charge (and the total spin), which no static field moves in
-# a gapped system, lies at 9.1e-8 (half filling) and 6.8e-8 (site energies 0 and 0.4t) of the staggered mode, a
-# thermal remnant (about beta exp(-beta gap)), so the bar drops it with a margin of ten and keeps every mode a field
-# moves. Not measured on molecules, where a factor that barely meets the particle-hole pairs could lie near it.
+# largest |eigenvalue|. The total charge (and the total spin), which no static field moves in a gapped system, keeps a
+# thermal remnant of about x exp(-x / 2) of the largest mode, with x = beta gap (beta the inverse temperature, gap the
+# start's gap), as the levels lie half a gap from the chemical potential. On the Hubbard dimer at beta = 20 / t,
+# where x = 40, it lies at 9.1e-8 (half filling) and 6.8e-8 (site energies 0 and 0.4t) of the staggered mode, against
+# the estimate's 8.2e-8 and 5.6e-8. So the bar drops the remnant only for x above about 35, with a margin of ten near
+# x = 40 and 4e-11 at the default x = HEDIN_BETA_GAP = 56. Below about 35 the remnant can be kept, and
+# excitations.static_ratio_of raises 'hedin_static_thermal' where the estimate exceeds the bar. Not measured on
+# molecules, where a factor that barely meets the particle-hole pairs could lie near the bar.
 HEDIN_STATIC_RATIO_RCOND = 1e-6
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
 # bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle, and 60

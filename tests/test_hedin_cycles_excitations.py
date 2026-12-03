@@ -14,16 +14,21 @@ strength of Omega_n is sum_P 2 b_nP^2 / Omega_n with b_nP = B_P^T (A - B)^1/2 t_
 definite the squares Omega_n^2 are the eigenvalues of (A + B)^1/2 (A - B) (A + B)^1/2, and a negative one is a mode
 turned imaginary, Omega_n = i gamma_n. The checks, on closed shells in spatial orbitals:
 
-1. Cycle 1 against the Casida roots (SG-I/L, whose cycle-1 response is every scheme's, as
-   tests/test_hedin_cycles_responses checks) with n_fermion = 16 and m_boson = 64: H2/6-31G at beta = 100 / Ha and
-   H2O/STO-3G with the O 1s frozen at beta = 200 / Ha, from both starts. Every root is found, the energies within
-   ENERGY_TOL (measured 5.2e-14 and 2.2e-8 Ha on H2 from (HF) and (H), 1.8e-9 and 2.2e-9 Ha on H2O), the strengths
-   within STRENGTH_TOL of the largest (1.0e-13 and 3.5e-7 on H2, 1.8e-8 and 2.2e-7 on H2O), and no flag is raised.
-   From (H) the temperature leaves thermal poles of the pairs near the chemical potential, whose strengths (3e-7 and
-   2e-8 of the largest on H2) fall below HEDIN_EXC_WEIGHT_MIN, and moves H2's roots by the 2.2e-8 Ha above.
-2. MgO/6-31G (Mg 1s2s2p frozen, R = 1.749 Angstrom) from (HF) at beta = 100 / Ha: A - B is not positive definite
-   (a complex instability), and TDHF has a degenerate pair of pi modes at i gamma, gamma = 0.0201068 Ha. The sign
-   test raises 'hedin_exc_sign' at a transfer above gamma (m = 1, 0.10 of the largest modulus), while chi(0) has no
+1. Cycle 1 against the Casida roots on both routes (SG-I/L and SG-Gamma/W, whose cycle-1 response is every scheme's,
+   as tests/test_hedin_cycles_responses checks, read as P on the I/L route and as M P on the Gamma/W route, M the
+   screening (1 - P)^-1) with n_fermion = 16 and m_boson = 64: H2/6-31G at beta = 100 / Ha and H2O/STO-3G with the
+   O 1s frozen at beta = 200 / Ha, from both starts. Every root is found, the energies within ENERGY_TOL (measured on
+   the I/L route 5.2e-14 and 2.2e-8 Ha on H2 from (HF) and (H), 1.8e-9 and 2.2e-9 Ha on H2O, and on the Gamma/W route
+   4.2e-14 to 2.2e-8 Ha), the strengths within STRENGTH_TOL of the largest (1.0e-13 and 3.5e-7 on H2, 1.8e-8 and
+   2.2e-7 on H2O, and 1.2e-7 to 3.5e-7 on the Gamma/W route), and no flag is raised. The Gamma/W route's fit stops
+   at the I/L route's support count plus at most SUPPORT_EXTRA (measured: the same counts, 7, 12, 17 and 20). Read as
+   M - 1, whose rounding is of order 1e-15 of M in every element, its weakest columns carried relative errors up to
+   3e-12 and the fit ran to max_terms (64), 1e-5 Ha off the roots on H2O from (H). From (H) the temperature leaves
+   thermal poles of the pairs near the chemical potential, whose strengths (3e-7 and 2e-8 of the largest on H2) fall
+   below HEDIN_EXC_WEIGHT_MIN, and moves H2's roots by the 2.2e-8 Ha above.
+2. MgO/6-31G (Mg 1s2s2p and O 1s frozen, R = 1.749 Angstrom) from (HF) at beta = 100 / Ha: A - B is not positive
+   definite (a complex instability), and TDHF has a degenerate pair of pi modes at i gamma, gamma = 0.0201068 Ha. The
+   sign test raises 'hedin_exc_sign' at a transfer above gamma (m = 1, 0.10 of the largest modulus), while chi(0) has no
    positive eigenvalue (1e-16), the fit holds the imaginary mode within IMAGINARY_TOL of gamma (measured 2.4e-6 Ha)
    and the lowest real excitation, 0.0896248 Ha, within ENERGY_TOL of Casida's (5.3e-8 Ha, where the fit moves it
    by 2.0e-6 Ha).
@@ -75,6 +80,11 @@ STRENGTH_TOL = 1e-5
 IMAGINARY_TOL = 1e-5
 #: the synthetic poles and strengths given back, relative (rounding)
 SYNTHETIC_TOL = 1e-8
+#: at cycle 1 the Gamma/W route's fit may take this many support points more than the I/L route's: their responses
+#: agree to rounding in every element (measured: the same counts), while the Gamma/W response read as M - 1, whose
+#: rounding is absolute, ran the fit to max_terms (64)
+SUPPORT_EXTRA = 2
+ROUTES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W'}
 
 H2_631G = ('H 0 0 0; H 0 0 0.74', '6-31g', 0)
 H2O = ('O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587', 'sto-3g', 1)
@@ -137,15 +147,21 @@ def check_cycle_one():
             alg = MatsubaraBackend(system, start, Grids(beta=beta, n_fermion=16, n_vertex=4, m_boson=64, m_vertex=2))
             w2, strengths = casida_roots(alg, start)
             roots = np.sqrt(w2)
-            ex = quiet_excitations(alg, run_cycles(alg, 'sg_il', start, 1), 1)
-            found = len(ex.energies) == len(roots)
-            e_err = np.abs(ex.energies - roots).max() if found else np.inf
-            s_err = np.abs(ex.strengths - strengths).max() / strengths.max() if found else np.inf
-            ok &= check(found and e_err < ENERGY_TOL and s_err < STRENGTH_TOL and not ex.flags,
-                        f'{name} ({start}): cycle 1\'s excitations are the {"TDHF" if start == "HF" else "RPA"} '
-                        f'roots with their strengths, no flag',
-                        f'{len(ex.energies)} of {len(roots)}, energies {e_err:.1e} Ha, strengths {s_err:.1e}, '
-                        f'largest move {ex.moved.max():.1e} Ha, flags {flag_names(ex)}')
+            support = {}
+            for scheme in ('sg_il', 'sg_gw'):
+                ex = quiet_excitations(alg, run_cycles(alg, scheme, start, 1), 1)
+                support[scheme] = ex.support
+                found = len(ex.energies) == len(roots)
+                e_err = np.abs(ex.energies - roots).max() if found else np.inf
+                s_err = np.abs(ex.strengths - strengths).max() / strengths.max() if found else np.inf
+                ok &= check(found and e_err < ENERGY_TOL and s_err < STRENGTH_TOL and not ex.flags,
+                            f'{name} ({start}), {ROUTES[scheme]}: cycle 1\'s excitations are the '
+                            f'{"TDHF" if start == "HF" else "RPA"} roots with their strengths, no flag',
+                            f'{len(ex.energies)} of {len(roots)}, energies {e_err:.1e} Ha, strengths {s_err:.1e}, '
+                            f'largest move {ex.moved.max():.1e} Ha, support {ex.support}, flags {flag_names(ex)}')
+            ok &= check(support['sg_gw'] <= support['sg_il'] + SUPPORT_EXTRA,
+                        f'{name} ({start}): the Gamma/W route\'s fit (chi = M P) stops where the I/L route\'s does',
+                        f'support {support["sg_gw"]} against {support["sg_il"]}')
     return ok
 
 
@@ -183,7 +199,7 @@ SYN_POLES = np.array([0.31, 0.52, 0.8, 1.3])
 
 def synthetic(poles, signs=None, imaginary=None, seed=3):
     """chi(i Omega_m) over three factors with c_s = sigma_s rho_s rho_s^T at the poles w_s, plus d rho rho^T /
-    (z^2 + gamma^2) for imaginary = (gamma, d); returns chi and the strengths sigma_s |rho_s|^2."""
+    (z^2 + gamma^2) for imaginary = (gamma, d). It returns chi and the strengths sigma_s |rho_s|^2."""
     rng = np.random.default_rng(seed)
     poles = np.asarray(poles, dtype=complex)
     signs = np.ones(len(poles)) if signs is None else np.asarray(signs, dtype=float)
