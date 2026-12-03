@@ -15,6 +15,8 @@ pytest test_adc_numerical_flags.py
 pytest test_allocation_memory.py
 script test_amplitudes_consistency.py
 script test_analytical_continuation.py
+# the set-valued AAA rational fit (analytic_continuation.AAAFit): six pole pairs shared by five columns given back with their residues, one column, max_terms and the refusals
+pytest test_aaa_fit.py  # under a second
 pytest test_ao_product_fit.py
 pytest test_ao_product_fit_adjoint.py
 pytest test_ao_product_fit_rows.py
@@ -589,3 +591,7 @@ pytest test_hedin_cycles_cycle3.py  # 43 s on one thread
 pytest test_hedin_cycles_cycle3_kernels.py  # 40 s on one thread (two forked workers for a few seconds)
 # the Hedin cycles against BSE(2)@HF at kernel level (milestone 6): the particle-hole projection of the second-order kernel from (HF) against SecondOrderKernel's A(2)(+-i Omega_m) and B(2) (singlet, triplet, H2/6-31G and H2O/STO-3G, extrapolated in the grids), its TDHF part, and the cycle-based schemes' cycle-2 kernels through lambda^2
 pytest test_hedin_cycles_bse2.py  # 50 s on one thread
+# the Hedin cycles' density responses (milestone 6, stage A): cycle 1 against the Casida forms of TDHF and the RPA, SG-I/L's responses from the cycles' tangents against the tangent engine, the identities at lambda = 1 and Tier 2 of the successive cycles' changes and the schemes' differences
+pytest test_hedin_cycles_responses.py  # 32 s on one thread
+# the Hedin cycles' excitation energies (milestone 6, stage B): cycle 1's AAA poles against the Casida roots of TDHF and the RPA with their strengths, MgO's imaginary mode and the sign test, every flag on synthetic responses, the refusals, and cycle 2 of the SG schemes on H2/6-31G from (HF)
+pytest test_hedin_cycles_excitations.py  # 10 s on one thread

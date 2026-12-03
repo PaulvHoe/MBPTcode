@@ -17,9 +17,12 @@ extrapolated slope 2 s_2 - s_1 equals p + O(lambda^2). No reference is needed:
    (Tier 1) and are not paired.
 3. Cycle 3 of the SG schemes on H2/STO-3G (milestone 5), at lambda = 0.05, 0.025 and 0.0125: ||Sigma^(3) -
    Sigma^(2)|| scales as lambda^3 from (H) and lambda^4 from (HF) (measured 2.98 and 3.00, 4.00 and 4.00,
-   extrapolated), and the two schemes differ at cycle 3 as lambda^4 and lambda^5 (s_2 = 3.93 and 4.78). SG-I/L's
-   cycle-3 change from (H) carries a large lambda^4 part, about -4 lambda relative, so that at lambda = 0.1, 0.05
-   and 0.025 it extrapolates to 2.90.
+   extrapolated), and the two schemes differ at cycle 3 as lambda^4 and lambda^5 (s_2 = 3.93 and 4.78). From (HF)
+   that difference is the lag's own effect (SG-Gamma/W without its lag minus with it, lambda^5) plus the routes'
+   cut of the boson grid (SG-I/L minus SG-Gamma/W without its lag, equal but for truncation), which scales as
+   lambda^3, falls 8 times when m_boson doubles and bends s_2 to 4.78 at these grids (measured outside the file,
+   2026-12-02). SG-I/L's cycle-3 change from (H) carries a large lambda^4 part, about -4 lambda relative, so that
+   at lambda = 0.1, 0.05 and 0.025 it extrapolates to 2.90.
 
 Successive cycles are read from 2 s_2 - s_1. Scheme differences are read from s_2 alone, with a bar that still
 separates their power from the one below: the two routes' cut enters a difference one order early. From (H)

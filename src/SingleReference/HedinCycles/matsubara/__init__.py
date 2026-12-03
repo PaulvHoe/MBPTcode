@@ -15,6 +15,8 @@ The map of the package:
                   GeneralSecondTangents at fixed form (the cycle-based schemes' kernels of kernels), with the
                   exact sums of up to four propagators and the tails of a line perturbed twice
     quasiparticles.py  quasiparticle energies of a cycle by Pade continuation, with its checks
+    excitations.py  neutral excitation energies of a cycle, the poles of its density response by a set-valued
+                  AAA fit, with its checks (the sign test among them)
 
 See docs/methods/hedin-cycles.md, section "The Matsubara backend".
 """

@@ -46,8 +46,10 @@ one-electron systems are tested). Its quasiparticle IPs at cycles 1 and 2 are be
 frozen-core active spaces of up to 16 orbitals (milestone 4, the IP benchmark below). Cycle 3 (milestone 5) is
 checked on the dimer and H2 and timed on He/cc-pVDZ for the SG schemes, and checked on the dimer's small grids for the
 cycle-based schemes. Milestone 6 starts with BSE(2)@HF, whose kernel the cycle-based schemes' cycle-2 kernel from
-`'HF'` holds through second order (checked at the level of the kernel, below). Cycle 4 and beyond, refused before any
-work, and active spaces beyond 16 orbitals are the next stages.
+`'HF'` holds through second order (checked at the level of the kernel, below), and with each cycle's density response
+χ^(n)(iΩ_m), whose poles are its neutral excitations (stage A, below), and with the excitation energies, those poles
+continued by a set-valued AAA fit (stage B, below). Cycle 4 and beyond, refused before any work, and active spaces
+beyond 16 orbitals are the next stages.
 
 ## Running it
 
@@ -401,14 +403,16 @@ as m_boson⁻³ (cycle 1 locally: 1.03e-7, 1.31e-8, 1.65e-9 and 2.1e-10 between 
 It is small beside the errors of cycles 1 and 2 but not beside cycle 3's. Off half filling the changes agree at
 U = 0.1 (1.08e-8 to 1.29e-8) but not at 0.05, where cycle 3's (3.9e-9 and 3.6e-9) exceed cycle 1's (3.2e-9): the cut
 is complex (its change from m_boson = 128 to 256 turns from −9° to −49° over the four lowest frequencies) and Tier 4
-keeps the largest modulus over them, so each cycle sees the cut projected on its own error. Extrapolating each
-cycle's maximum with the power 3 gives cycle 3's error as U^5.02 (SG-I/L) and U^5.03 (SG-Γ/W) off half filling, but
-removing the same cut in other ways (cycle 1's change, or the complex cut per frequency) gives 4.74 to 5.03. So off
-half filling cycle 3 from `'HF'` is consistent with U⁵, its slope about 4.8 to 5.0, not fixed to two decimals. At half
-filling the extrapolated slopes are 4.84 and 4.83, a residual U⁴ coefficient of 1.6e-4 (SG-I/L) and 3.0e-4 (SG-Γ/W) if
-read as U⁴, and there the transfer box acts at about U⁴ (doubling m_vertex at m_boson = 128 moves a by −8.7e-5 and
-−8.3e-5, its change scaling as U^3.76 and U^3.73), so half filling is not settled. Settling both would take
-m_boson = 512 rows or the complex errors per frequency, and m_vertex = 64 at m_boson = 256. The vertex box's fermion
+keeps the largest modulus over them, so each cycle sees the cut projected on its own error. ADA job 1264980 (at
+18325a8, n_fermion = n_vertex = 64, m_vertex = 32) recorded the complex errors at the four frequencies for
+m_boson = 128, 256 and 512. The cut falls as m_boson^−2.99 at every frequency, and removed per frequency by the
+Richardson step e(512) + (e(512) − e(256))/7, e the complex error, it leaves cycle 3's error off half filling as U^4.94
+(SG-I/L) and U^5.00 (SG-Γ/W), consistent with U⁵ (fitted as aU⁴ + bU⁵, the U⁴ part is 8 % and 0 % of the error at
+U = 0.05), with cycles 1 and 2 at U^2.99 and U^4.03 and U^3.98. At half filling the same removal gives U^4.84 and
+U^4.83 (a U⁴ part of 21 % and 22 %), and there the transfer box acts at about U⁴: m_vertex = 64 at m_boson = 256 moves
+cycle 3 by 6.4e-9 and 4.7e-10 at U = 0.1 and 0.05 (as U^3.76), and with that move the slopes are 4.92 and 4.87 (a U⁴
+part of 11 % and 17 %). So at half filling cycle 3 is consistent with U⁵ up to the transfer box, which is not converged
+at m_vertex = 64. The vertex box's fermion
 extent still enters at U⁴, most cleanly at half filling, where cycle 3's change from n_vertex = 8 to 64 scales as
 U^3.96 and U^3.99 with a = 4.0e-4 and 4.1e-4 for the two SG schemes (off half filling as U^4.4, a = 1.0e-4 to
 1.2e-4), so the box over the fermion grid and the boson cut removed are both needed. Second, without the lag, R7 reads
@@ -422,9 +426,9 @@ Most of the flat values from `'HF'` at half filling were SG-Γ/W's coupling tail
 boson grid. At m_vertex = 4 the other cases do not move with the fix (2.2e-5, 3.6e-5 and 1.8e-4 from `'H'` at and off
 half filling and from `'HF'` off it, against 2.3e-5, 3.6e-5 and 1.7e-4). Off half filling from `'HF'` the fixed code's
 identity falls from 1.8e-4 at m_vertex = 4 to 5.5e-6 at 32, where it is 5.5e-6 for both m_boson = 64 and 128 (1.6e-5
-and 5.1e-6 before the fix). So no floor is shown there: the value at m_vertex = 32 does not depend on the boson grid
-and may still be the transfer box's own truncation, which one fixed-code row at m_vertex = 64 would tell. Two
-smaller effects:
+and 5.1e-6 before the fix), and to 1.5e-6 at m_vertex = 64 (m_boson = 128, ADA job 1264980), while a vertex box over
+the whole fermion grid (n_vertex = 16) leaves it at 4.8e-6 and 5.5e-6 at m_vertex = 32. So it shows no floor: it is
+the transfer box's own truncation, and it keeps falling with that box. Two smaller effects:
 time reversal fills the transfers −m from +m at cycle 3 too (to 8e-16), and the gauge direction Y = iΩ at Ω ≠ 0
 (cycle 2's check) holds Σ^(2)'s tangent only up to the fermion grid's edge of G^(1), which is its model beyond the
 grid while the tangent of Σ^(1) is the functional's (7.3e-5 and 2.1e-5 absolute at 16 and 24 fermion
@@ -488,9 +492,11 @@ n_fermion = 16, n_vertex = 8 and m_boson = 32 for m_vertex = 2, 4 and 8: from `'
 filling (2.1e-4, 1.5e-4 and 5.9e-5 at it), and from `'HF'` off half filling 1.4e-3, 4.4e-4 and 9.2e-5, the transfer
 box's truncation (from `'H'` it falls only 1.5 and 2.5 times per doubling and is not converged at m_vertex = 8). From
 `'HF'` at half filling it grows instead, from 2.2e-5 to 5.4e-5, while the routes' cycle-2 difference there grows 22
-times (1.2e-8 to 2.6e-7). A truncation that grows with the number of transfers is not the transfer box's own, and the
-fermion box's (n_vertex = 8 of n_fermion = 16 in every row) is the likely one, not tested: one row with
-n_vertex = n_fermion would tell.
+times (1.2e-8 to 2.6e-7). A truncation that grows with the number of transfers is not the transfer box's own. With
+the vertex box over the whole fermion grid (n_vertex = n_fermion = 16, m_vertex = 8, ADA job 1264980 at 18325a8) the
+difference is 1.8e-5 at cycle 3 and 9.1e-8 at cycle 2, 2.9 and 2.8 times below its values at n_vertex = 8 and below
+its m_vertex = 2 value, so most of that growth is the fermion box's. Rows with the full fermion box at m_vertex = 2
+and 4 have not run.
 Two thirds of the time go to the general engine's chains over the window, which are many small matrix products.
 
 **The BSEs.** A static kernel (Hartree and exchange, the start's) makes the BSE a pair-space solve at
@@ -880,11 +886,17 @@ cycle 3 at these λ on ADA (job 1263876 at 7972ca7, the largest element at the f
 successive cycle extrapolates to its power (cycle 3 from 2.98 to 3.00 from `'H'` and from 3.99 to 4.00 from `'HF'`),
 the cycle-based schemes differ from the SG schemes at cycle 3 one order above cycle 2 (s₂ = 3.92 from `'H'` and 4.95
 and 5.00 from `'HF'`), and the two cycle-based routes differ at cycle 3 by 1.5e-10 to 1.6e-12 as λ³ (s₂ = 3.12 and
-3.17), as they do at cycle 2, the vertex box's truncation. The SG pair's cycle-3 difference from `'HF'` has there, on
-the largest element, s₁ = 4.76 and s₂ = 4.36: below λ = 0.025 a λ⁴ part leads it at the fourth frequency (56 % and
-72 % of it at λ = 0.025 and 0.0125, the Frobenius norm's slopes falling from 4.92 to 4.78 too), so from `'HF'` that
-difference is λ⁵ at the larger λ only. Those rows ran before milestone 5's review fixed the coupling tails, which were
-largest at these grids' m_boson = 32, and are to be rerun. Cycle-based cycle 3 takes 84 to 312 s there on 7 workers,
+3.17), as they do at cycle 2, the vertex box's truncation (on the fixed code s₂ = 3.00 and 3.01). The SG pair's
+cycle-3 difference from `'HF'` has there, on the largest element, s₁ = 4.76 and s₂ = 4.36, and the same rows on the
+fixed code (ADA job 1264980 at 18325a8) give the same to two digits (4.77 and 4.36), so the coupling tails were not the
+cause. The pair is two parts. The lag's own effect, SG-Γ/W without its lag minus with it, is λ⁵ (extrapolated 5.00 for
+both norms at m_vertex = 4 and 8, measured on the workstation). The other part is SG-I/L minus SG-Γ/W without its
+lag, which the two routes give equal but for their truncations: it scales as λ³ (9.6e-11 to 1.5e-12 on the largest
+element at m_vertex = 4), falls 8 times when m_boson doubles to 64 and doubles when m_vertex doubles at m_boson = 32,
+so it is the boson grid's cut, met differently by the two routes and growing as the shifted transfers near the grid's
+edge. Below λ = 0.025 that cut is as large as the λ⁵ part, which is what bends the pair's slope. A vertex box of 16 or
+32 fermion frequencies in place of 8 leaves the pair unchanged to three digits.
+Cycle-based cycle 3 takes 84 to 312 s there on 7 workers,
 about 1 s for the SG schemes.
 
 `tests/test_hedin_cycles_two_electrons.py` (slow, about 7 minutes, on ADA): two-electron molecules against
@@ -1027,6 +1039,41 @@ the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ
 0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12). The two routes differ at λ² by
 their cut, 5.1e-4 of the second-order part at λ = 0.1 and M = 32, which falls with the grid (1.3e-7 at M = 32, 1.9e-8
 at M = 64).
+
+`tests/test_hedin_cycles_responses.py` (fast, 32 s, milestone 6, stage A): the density responses χ^(n)(iΩ_m) (the
+section on density responses below). Cycle 1 of every scheme against the Casida forms of TDHF from `'HF'` and the RPA
+from `'H'`, χ_PQ(iΩ) = −4 B_P^T [(A + B) + Ω²(A − B)⁻¹]⁻¹ B_Q with A and B the Casida blocks on the start's levels, at
+m = 0 to 5 on H2/STO-3G and H2/6-31G at β = 300/Ha (to 1e-13 of the largest entry, measured 2.3e-16 to 4.2e-15, where
+at β = 120/Ha the start from `'H'` of H2/6-31G, its levels 0.17 Ha from the chemical potential, leaves 5.7e-7 by its
+intraband terms). SG-I/L's χ^(2) and χ^(3) from the cycles' tangents against the tangent engine's own tangents of the
+Dyson lines (to 1e-14, measured 1.9e-16), `other_hartree`'s χ^(2) equal to its run's (bitwise), and the refusals. At
+λ = 1 on H2/STO-3G (β = 60/Ha, n_fermion = m_boson = 32) over m = 0 to 3, relative to χ^(2) − χ^(1): SG-Γ/W without its
+lag against SG-I/L (4.3e-4 from `'H'` and 1.4e-3 from `'HF'` at a box of 8 by 4, falling to 2.7e-4 and 9.1e-4 at 16 by
+8) and cycle-based Γ/W against cycle-based I/L (6.3e-5 and 9.4e-4), below 3e-3, with SG-I/L 0.22 and 0.13 away from
+cycle-based I/L. Tier 2 on H2/STO-3G at λ = 0.1, 0.05 and 0.025 over m = 0 to 3, χ in the whitened factors divided by
+λ: χ^(n) − χ^(n−1) as λ^(n−1) from `'H'` and λ^n from `'HF'` for cycle 2 of every scheme and cycle 3 of the SG schemes
+(extrapolated slopes 0.99, 1.99 and 2.00 from `'H'`, 2.00 and 3.00 from `'HF'`), the schemes' differences at cycle 2 as
+λ² and λ³ (1.98 to 2.00 and 3.00), and the cycle-based routes' difference reported (λ², a millionth of the change at
+λ = 0.1).
+
+`tests/test_hedin_cycles_excitations.py` (fast, 10 s, milestone 6, stage B): the excitation energies (the section on
+excitation energies below). Cycle 1 of SG-I/L against the Casida roots and strengths of TDHF from `'HF'` and the RPA
+from `'H'` on H2/6-31G (β = 100/Ha) and H2O/STO-3G with the O 1s frozen (β = 200/Ha): every root, the energies to
+1e-6 Ha (measured 5.2e-14 to 2.2e-8), the strengths to 1e-5 of the largest (1.0e-13 to 3.5e-7) and no flag.
+MgO/6-31G from `'HF'`: TDHF's degenerate pair of modes at iγ from A − B, `'hedin_exc_sign'` at a transfer above γ
+(m = 1, 0.10 of the largest modulus) with χ(0) free of positive eigenvalues (1e-16), the imaginary mode within 1e-5 Ha
+of γ (2.4e-6) and the lowest real excitation within 1e-6 Ha of Casida's (5.3e-8). Synthetic responses over three
+factors at β = 50/Ha and M = 16: four poles given back to 1e-8 with their strengths (7.0e-13 and 5.3e-13) and no flag,
+each flag raised by its case (a pole at 0.03 Ha, one of negative strength, one at 0.52 − 0.003i Ha with its damping
+given back, a quasi-continuum of 60 poles, and a mode at iγ, flagged below γ with m = 0 among them for a negative
+eigenvalue of A + B and above γ alone for one of A − B, the fit holding γ), and the refusals. Cycle 2 on H2/6-31G
+(β = 100/Ha, n_fermion = m_boson = 64, a box of 32 by 16) from `'HF'`: SG-I/L's lowest excitation TDHF's within its
+move (0.551960 against 0.551961 Ha, moved 5.3e-5 Ha), SG-Γ/W's shifted by more than ten times its move (9.4e-3 against
+4.2e-4 Ha), and the same from `'H'` reported.
+
+`tests/test_aaa_fit.py` (fast, under a second): `AAAFit` on six pole pairs shared by five columns (the poles to
+3.4e-12, the residues to 2.0e-11 of the largest, the values off the samples to 4.3e-12, the support points exact),
+one column, `max_terms` and the refusals.
 
 `tests/test_hedin_cycles_active_space.py` (fast, 2 s): the frozen-core active space of `from_pyscf(...,
 ncore=k)` against `GW.fci_vertex_split`'s on H2O/6-31G with ncore = 1 (one-body matrix and integrals equal, to
@@ -1303,13 +1350,113 @@ in the grids (n_vertex = n_fermion = M, m_boson = 2M), to 1e-6 of the kernel aft
 singlet and 1e-4 for the triplet, and both cycle-based schemes' cycle-2 kernels from `'HF'` differ from the
 second-order kernel at λ³. The numbers are under "Checked in the Matsubara tests".
 
+## Density responses (milestone 6, stage A)
+
+`MatsubaraBackend.density_response(hist, n)` gives χ^(n)(iΩ_m), the density response of cycle n of a run in the
+Coulomb factors B^P, the response that screens Σ^(n), as a `Boson` of kind `'chi'` on the boson grid. It is indexed
+[P, Q] with P the density end and Q the source, in the convention of the polarizability, so that W = v + vχv and
+χ = M − 1 in the whitened factors, negative at Ω = 0. For a closed shell it is the singlet channel. Its poles are the
+neutral excitations of cycle n. It is read from what cycle n built, with nothing solved again:
+
+- the Γ/W route: χ^(n) = P^(n)(1 − P^(n))⁻¹ = M − 1, from the W^(n) that Σ^(n) holds.
+- the I/L route: L^(n) closed with the factors as `polarizability` closes legs, the legs that cycle n solved for cycle
+  1 and the cycle-based schemes. SG-I/L solves no L^(n) from cycle 2 on, and its L^(n) is the solution of
+  J^(n−1) L^(n) = L^(1) (the section on the schemes), L^(n) = (δG^(n−1)/δG^(0)) L^(1) =
+  G^(n−1)[Γ^(1) + δΣ^(n−1) − δΣ^(0)]G^(n−1): the tangent along the map of the Dyson line G^(n−1), seeded with the
+  start's L^(1), whose vertex is Γ^(1). δΣ^(n−1) is the tangent along the map that cycle n took, and δΣ^(0) the
+  start's, a static one. Where the line is not the Dyson line of exactly Σ^(n−1) − Σ^(0), the tangent engine takes
+  the line's tangent itself.
+
+It reads the one closure term (`sigma_gw` or `sigma_il`) among the sums of Σ^(n), so a history of `other_hartree`,
+whose cycle 2 shares its screening with the run it comes from, gives the same χ^(2). χ^(1) is TDHF from `'HF'` and the
+RPA from `'H'`, exact on the start's model line at every transfer. Each cycle's response is right one order below its
+self-energy: χ^(n) − χ^(n−1) scales as λ^(n−1) from `'H'` and λ^n from `'HF'` in the orbital pairs (the whitened
+factors add one power of λ), since cycle 1's RPA from `'H'` misses the exchange at first order. The schemes' χ^(2)
+differ at λ² from `'H'` and λ³ from `'HF'`, and the identities of the self-energies hold for χ^(2) too, to the
+truncations: SG-Γ/W without its lag equals SG-I/L (to the box's), and cycle-based Γ/W equals cycle-based I/L (to the
+routes' truncation of their internal boson sums, which enters at λ²). Checked on H2/STO-3G for cycle 2 of every
+scheme and cycle 3 of the SG schemes (`tests/test_hedin_cycles_responses.py`, below). The cycle-based schemes' χ^(3)
+is read the same way and has not been checked, and the triplet channel, the response of the spin density, is not
+given by χ.
+
+## Excitation energies (milestone 6, stage B)
+
+`matsubara.excitations.excitations(alg, hist, n)` gives the neutral excitations of cycle n of a run, the poles of its
+density response χ^(n) (the section above), as an `Excitations` record. One set-valued AAA fit (`AAAFit` in
+`Base.utils.grids.analytic_continuation`: Nakatsukasa, Sète and Trefethen, SIAM J. Sci. Comput. 40, A1494 (2018), in
+the set-valued form of Lietaert, Pérez, Vandereycken and Meerbergen, arXiv:1801.08622) continues the diagonal elements
+χ_PP(iΩ_m), P a whitened factor, through the points z = iΩ_m of the transfers −M ≤ m ≤ M. Its rational functions
+N_P(z)/Q(z) share the denominator Q, so the factors share one set of poles, the zeros of Q, and the strength of a pole
+p is the sum over P of the residues of χ_PP at p. M is min(m_boson, `HEDIN_EXC_TRANSFERS` = 64) at cycle 1, whose
+static kernel leaves χ^(1) exact at every transfer, and m_vertex from cycle 2 on: beyond the vertex box χ^(n) keeps its
+vertex's static part alone, a kink that no rational function of low degree fits. Both signs of m are fitted, as from
+cycle 2 on χ(−iΩ) ≠ χ(iΩ) (a truncated cycle carries its vertex at one end). `response_excitations(omega, chi)` does
+the same for a response handed in at the transfers −M to M.
+
+An excitation is a pole p with Re p > 0 and |Im p| < Re p whose strength has a modulus of at least
+`HEDIN_EXC_WEIGHT_MIN` = 1e-6 of the largest. The bar leaves out spurious pole–zero pairs (1e-12 of the largest and
+less) and the thermal poles of a finite β (3e-7 and 2e-8 on H2/6-31G from `'H'` at β = 100/Ha). A pole with
+|Im p| ≥ |Re p| and 0 < Im p ≤ Ω_M that holds as much strength is an imaginary mode, kept by its Im p. A second fit on
+the transfers |m| ≤ 3M/4 gives each excitation's move, which follows its error: on cycle 1 of H2O/6-31G (O 1s frozen,
+32 excitations) the six lowest move by 2e-9 to 1e-6 Ha at errors of 2e-10 to 3e-6 Ha, the next four by 1e-3 to
+9e-3 Ha at errors of 7e-4 to 1e-2 Ha. More transfers do not help there: at 96 or 128 the fit stops at the same 36 to
+43 support points as at 64, by rounding. The excitations that move by at most `HEDIN_EXC_STABILITY_TOL` = 1e-4 Ha are
+the determined ones. Named flags, each with a `HedinExcitationWarning`, are kept in the record as {'flag', 'message'}
+entries:
+
+- `'hedin_exc_sign'`, which takes no continuation. A response whose excitation energies are real and whose strengths
+  are positive is negative semidefinite at every Ω, so the flag is raised where the Hermitian part of
+  [χ(iΩ_m) + χ(−iΩ_m)]/2 has an eigenvalue above `HEDIN_EXC_SIGN_TOL` = 1e-8 of its largest modulus at some fitted
+  transfer: a mode has turned imaginary (at cycle 1, TDHF's or the RPA's), or, from cycle 2 on, a pole holds negative
+  strength. With A and B the start's Casida blocks and iγ the imaginary mode, a negative eigenvalue of A + B shows at
+  the transfers with Ω_m < γ, m = 0 among them, and one of A − B (a complex instability) at those with Ω_m > γ alone,
+  so Ω = 0 is not enough. MgO/6-31G from `'HF'` (Mg 1s2s2p frozen), whose TDHF has a degenerate pair of π modes at
+  γ = 0.0201 Ha from A − B, has no positive eigenvalue at m = 0 and 0.10 of the largest modulus at m = 1
+  (β = 100/Ha).
+- `'hedin_exc_soft'`: the lowest excitation lies below `SOFT_MODE_OMEGA_CUT` = 0.05 Ha, the cut of the soft-mode split
+  (below).
+- `'hedin_exc_unstable'`: an excitation moves by more than `HEDIN_EXC_STABILITY_TOL`, or the smaller fit has no
+  excitation.
+- `'hedin_exc_complex'`: a determined excitation has |Im p| above `HEDIN_EXC_IMAG_TOL` = 1e-3 of Re p. Cycle 1 gives
+  1e-13 to 1e-7 of Re p, the lowest excitation of cycle 2 on H2/6-31G 9e-7 to 1.3e-5.
+- `'hedin_exc_negative_weight'`: a determined excitation's strength has a real part below −`HEDIN_EXC_WEIGHT_MIN` of
+  the largest.
+
+Cycle 1 gives the Casida roots of TDHF from `'HF'` and of the RPA from `'H'` with their strengths, every root and no
+flag: to 5.2e-14 Ha from `'HF'` and 2.2e-8 Ha from `'H'` (the temperature) on H2/6-31G at β = 100/Ha, and to 2.2e-9 Ha
+on H2O/STO-3G (O 1s frozen) at β = 200/Ha. On MgO/6-31G the fit holds the imaginary mode 2.4e-6 Ha from γ and the
+lowest real excitation, 0.0896248 Ha, 5.3e-8 Ha from Casida's. At cycle 2 on H2/6-31G (β = 100/Ha,
+n_fermion = m_boson = 64, a vertex box of 32 by 16, so M = 16) from `'HF'`, SG-I/L's lowest excitation is TDHF's
+(0.551960 against 0.551961 Ha, moved 5e-5 Ha). Its L^(2) = D(Ω) L^(1), with D(Ω) = δG^(1)/δG^(0) the tangent of the
+line at the transfer Ω (the section above), and D is regular at L^(1)'s poles, so SG-I/L keeps the start's excitation
+energies at every cycle, with new strengths and D's own poles added. SG-Γ/W without its lag, equal to SG-I/L, does the
+same. SG-Γ/W with its lag moves the lowest excitation to 0.542525 Ha (by 9.4e-3 Ha, where the fit moves it by
+4.2e-4 Ha, so it is flagged unstable), and cycle-based I/L, which solves a new BSE at G^(1), to 0.570207 Ha (moved
+8e-6 Ha). From `'H'` SG-I/L's lowest is the RPA's again (0.457275 against 0.457270 Ha) and SG-Γ/W's 0.431628 Ha, both
+flagged unstable and `'hedin_exc_sign'` (SG-I/L's fit holds a pole of negative strength at 0.62 Ha). The higher
+excitations of cycle 2 move by 5e-3 Ha and more: the data inside the box carry the fermion box's truncation (n_vertex
+32 against 64 moves χ^(2) by 2 % of the cycle's change), which limits what 33 transfers determine.
+
+**The soft-mode split.** The flags name a soft or unstable mode, they do not remove it. The soft-mode split of
+`LinearResponse.soft_mode` ([Soft-mode triplet instabilities](soft-mode-triplets.md)) does: a soft TDHF mode leaves
+the harmonic ladder, and the quantum levels of a collective coordinate along its orbital rotation, with the
+Thouless–Valatin mass and the Hartree–Fock energy along the rotation as its potential, go back as poles. It acts on the
+triplet block, and with `soft_mode_singlets` on the singlet block, of references whose A − B is positive definite, on
+the modes below `SOFT_MODE_OMEGA_CUT`. χ^(n) is the singlet density response, so the triplets, where the split was
+built, are not seen here, and MgO's mode, from A − B, is outside the split. A start whose L^(1) holds the split's levels
+in place of a soft TDHF pole would carry them into every cycle of SG-I/L. It is not written.
+
+Checked in `tests/test_hedin_cycles_excitations.py` and `tests/test_aaa_fit.py` (above). Not checked: the cycle-based
+schemes beyond cycle-based I/L's lowest excitation from `'HF'`, cycle 3, systems beyond H2, H2O and MgO, and the
+triplets.
+
 ## What it leaves out
 
 - Cycle 3's Tier 4 from `'HF'` as a test: at the dimer test's grids the boson grid's cut of the second-order
-  self-energy (U², as m_boson⁻³) hides cycle 3's U⁵ error. With m_boson extrapolated and the vertex box over the
-  fermion grid it is consistent with U⁵ off half filling (slopes about 4.8 to 5.0 by the way the cut is removed, ADA job
-  1264174), and at half filling it is not settled (the transfer box acts there at about U⁴). A sound reading needs
-  m_boson = 512 or the complex errors per frequency, and test_hedin_cycles_dimer asserts cycles 1 and 2.
+  self-energy (U², as m_boson⁻³) hides cycle 3's U⁵ error. With the cut removed per frequency (m_boson up to 512) and
+  the vertex box over the fermion grid it is U⁵ off half filling (slopes 4.94 and 5.00, ADA job 1264980), and at half
+  filling U⁵ up to the transfer box, which acts there at about U⁴ and is not converged at m_vertex = 64 (slopes 4.92
+  and 4.87). A test would need those grids, and test_hedin_cycles_dimer asserts cycles 1 and 2.
 - Cycle 4 and beyond on the Matsubara axis, refused before any work. Cycle 3 of every scheme is written (stages A
   to D) but has not run beyond the two-orbital models, H2/6-31G and He/cc-pVDZ (6 to 11 minutes on 7 cores at the Tier
   2 grids, 1500 to 3100 times cycles 1 and 2, ADA job 1263566): the SG schemes' second-order pair densities make
@@ -1318,12 +1465,14 @@ second-order kernel at λ³. The numbers are under "Checked in the Matsubara tes
   job 1263876 ran the dimer's Tier 4 at cycle 3 with the box over the fermion grid, the two identities at cycle 3 on
   larger boxes and Tier 2 of the cycle-based schemes at cycle 3, at 7972ca7, before milestone 5's review fixes. Job
   1264174 reran its Tier 4 rows from `'HF'` at n_vertex = 64 and the SG lag identity at m_vertex = 32 on the fixed
-  code. Still to run on it: SG-Γ/W's Tier 4 rows at n_vertex = 16 and 32 and from `'H'`, the Tier 2 rows of all four
-  schemes and the cycle-based routes' scan, and the runs that would settle cycle 3's order from `'HF'` (m_boson = 512 or
-  complex errors per frequency, m_vertex = 64 at m_boson = 256 at half filling, a lag row at m_vertex = 64).
+  code, and job 1264980 the Tier 2 rows of all four schemes and the runs that settled the readings above (m_boson =
+  512 with the complex errors per frequency, m_vertex = 64 at half filling, the lag rows at m_vertex = 64 and with the
+  vertex box over the fermion grid, the cycle-based routes with that box at m_vertex = 8). Still to run on the fixed
+  code: SG-Γ/W's Tier 4 rows at n_vertex = 16 and 32 and from `'H'`, the cycle-based routes with the full fermion box at
+  m_vertex = 2 and 4, and a larger transfer box at half filling.
 - Open shells in spatial orbitals (spin adaptation is for closed shells, open shells run in spin orbitals),
-  active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, excitation energies, the
-  comparison with explicit second- and third-order self-energies, and the comparison with BSE(2) beyond its kernel
+  active spaces beyond 16 orbitals, quasiparticles beyond the diagonal approximation, triplet excitation energies
+  (χ^(n) is the singlet density response), the comparison with explicit second- and third-order self-energies, and the comparison with BSE(2) beyond its kernel
   (its excitation energies, and BSE(2)@GW).
 - A continuation better conditioned than Thiele–Padé in double precision (the quasiparticles carry about 1 meV of
   its rounding, see the IP benchmark), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
@@ -1332,7 +1481,8 @@ second-order kernel at λ³. The numbers are under "Checked in the Matsubara tes
   put the count right in the Hartree term and in SG-Γ/W's screening only), the tangent of the linearized
   density (so `lag=False` and the SG schemes' cycle 3 refuse it), and a screening that conserves charge in the
   cycle-based schemes.
-- The treatment of instabilities: the cycles run through them, but an unstable channel is not replaced.
+- The treatment of instabilities: the cycles run through them, and an unstable density channel is flagged
+  (`'hedin_exc_sign'`), but it is not replaced. A start with the soft-mode split's levels is not written.
 - Counts say how many diagrams a cycle holds, not which ones, and nothing about accuracy, signs,
   cancellations or convergence at finite coupling.
 - The Hartree–Fock start with its exchange self-energy held fixed (G0W0@HF as cycle 1) is not a start

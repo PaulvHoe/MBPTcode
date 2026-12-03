@@ -1,7 +1,10 @@
-"""Thiele-Pade continuation of imaginary-axis data to the real axis: one node
-rule (`pade_nodes`), greedy ordering and the continued fraction."""
+"""Continuation of imaginary-axis data to the real axis: the Thiele-Pade
+continued fraction (one node rule `pade_nodes`, greedy ordering), and the
+set-valued AAA rational fit (`AAAFit`), whose columns share their poles."""
 import numpy as np
+from scipy.linalg import eigvals
 
+from src.Base.numerics.constants import AAA_RTOL
 from src.Base.utils.grids.grids import gauss_legendre_grid
 
 
@@ -160,3 +163,106 @@ def pade_continue_elementwise(z, F, z_query, greedy=True, symmetric=False, rel_t
                 out[:, q, p] = out[:, p, q]
 
     return out
+
+
+class AAAFit:
+    """The set-valued AAA rational fit through samples (Z_i, F_ik) (Nakatsukasa, Sete and Trefethen, SIAM J. Sci.
+    Comput. 40, A1494 (2018), in the set-valued form of Lietaert, Perez, Vandereycken and Meerbergen,
+    arXiv:1801.08622): one barycentric rational function per column k of F,
+
+        r_k(z) = N_k(z) / Q(z),   N_k(z) = sum_j w_j F_jk / (z - z_j),   Q(z) = sum_j w_j / (z - z_j),
+
+    with the support points z_j taken from the samples and the weights w shared by every column, so that the columns
+    have the same poles, the zeros of Q. With q support points each r_k is a ratio of two polynomials of degree
+    q - 1, and r_k(z_j) = F_jk wherever w_j != 0. Each column is scaled by its largest |F_ik| (a column of zeros
+    stays zero). A step adds the sample where the largest scaled error over the columns is largest, then takes w
+    (of unit norm) as the right singular vector of the smallest singular value of the stacked Loewner matrices
+    (F_ik - F_jk) / (Z_i - z_j) over the samples left, which minimizes sum_ik |F_ik Q(Z_i) - N_k(Z_i)|^2 there. The
+    fit stops once every sample left is within rtol of its scaled column, at max_terms support points (by default
+    half the samples, rounded down), or when the samples left no longer outnumber the support points by two.
+
+    Attributes: z and f, the support points and their values ((q,) and (q, K)), w the weights, and error, the
+    largest scaled error at the samples left. Called at z_query it returns (nq, K), or (nq,) for a one-dimensional
+    F. poles() gives the zeros of Q, the finite eigenvalues of the pencil ([[0, w^T], [1, diag(z)]],
+    diag(0, 1, ..., 1)), and residues(p) the residues N_k(p) / Q'(p) of every column at the points p, (len(p), K)
+    (or (len(p),)), not finite at a support point (a pole there is one whose weight w_j has vanished).
+
+    Refused: fewer than two samples, samples or values that are not finite, a repeated sample point, values whose
+    first axis is not the samples', and a max_terms that is not a positive integer."""
+
+    def __init__(self, z, F, rtol=AAA_RTOL, max_terms=None):
+        Z = np.asarray(z, dtype=complex)
+        F = np.asarray(F, dtype=complex)
+        if Z.ndim != 1:
+            raise ValueError(f'AAAFit takes a one-dimensional array of sample points, got shape {Z.shape}')
+        self._vector = F.ndim == 1
+        if self._vector:
+            F = F[:, None]
+        if F.ndim != 2 or F.shape[0] != len(Z):
+            raise ValueError(f'AAAFit: values of shape {F.shape} for {len(Z)} sample points, where (samples,) or '
+                             f'(samples, columns) is needed')
+        M = len(Z)
+        if M < 2:
+            raise ValueError(f'AAAFit needs at least two samples, got {M}')
+        if not (np.isfinite(Z).all() and np.isfinite(F).all()):
+            raise ValueError('AAAFit: the samples and their values must be finite')
+        if len(np.unique(Z)) != M:
+            raise ValueError('AAAFit: a sample point is repeated')
+        if max_terms is None:
+            max_terms = M // 2
+        elif isinstance(max_terms, (bool, np.bool_)) or not isinstance(max_terms, (int, np.integer)) or max_terms < 1:
+            raise ValueError(f'max_terms = {max_terms!r}: a positive integer')
+        scale = np.abs(F).max(axis=0)
+        scale[scale == 0] = 1.0
+        Fs = F / scale
+        R = np.tile(Fs.mean(axis=0), (M, 1))
+        rest = np.ones(M, dtype=bool)
+        idx = []
+        w = np.ones(1, dtype=complex)
+        error = float(np.abs(Fs - R).max())
+        for _ in range(max(1, min(int(max_terms), M - 1))):
+            err = np.abs(Fs - R).max(axis=1)
+            err[~rest] = -1.0
+            j = int(np.argmax(err))
+            idx.append(j)
+            rest[j] = False
+            C = 1.0 / (Z[rest][:, None] - Z[idx][None, :])
+            loewner = (Fs[rest][:, None, :] - Fs[idx][None, :, :]) * C[:, :, None]
+            A = loewner.transpose(2, 0, 1).reshape(-1, len(idx))
+            w = np.linalg.svd(A, full_matrices=False)[2][-1].conj()
+            R = Fs.copy()
+            R[rest] = (C @ (w[:, None] * Fs[idx])) / (C @ w)[:, None]
+            error = float(np.abs(Fs[rest] - R[rest]).max()) if rest.any() else 0.0
+            if error <= rtol or rest.sum() <= len(idx) + 1:
+                break
+        self.z, self.f, self.w, self.error = Z[idx], F[idx], w, error
+
+    def __call__(self, z_query):
+        zq = np.atleast_1d(np.asarray(z_query, dtype=complex))
+        with np.errstate(divide='ignore', invalid='ignore'):
+            C = 1.0 / (zq[:, None] - self.z[None, :])
+            out = (C @ (self.w[:, None] * self.f)) / (C @ self.w)[:, None]
+        hit_q, hit_j = np.nonzero(zq[:, None] == self.z[None, :])
+        out[hit_q] = self.f[hit_j]
+        return out[:, 0] if self._vector else out
+
+    def poles(self):
+        q = len(self.z)
+        E = np.zeros((q + 1, q + 1), dtype=complex)
+        E[0, 1:] = self.w
+        E[1:, 0] = 1.0
+        E[1:, 1:] = np.diag(self.z)
+        B = np.eye(q + 1, dtype=complex)
+        B[0, 0] = 0.0
+        p = eigvals(E, B)
+        reach = 1e12 * (1.0 + np.abs(self.z).max())
+        return p[np.isfinite(p) & (np.abs(p) < reach)]
+
+    def residues(self, p):
+        p = np.atleast_1d(np.asarray(p, dtype=complex))
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+            C = 1.0 / (p[:, None] - self.z[None, :])
+            N = C @ (self.w[:, None] * self.f)
+            dQ = -(C ** 2) @ self.w
+            res = N / dQ[:, None]
+        return res[:, 0] if self._vector else res

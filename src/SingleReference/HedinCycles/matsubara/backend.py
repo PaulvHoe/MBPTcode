@@ -295,7 +295,8 @@ class SelfEnergy:
 # ------------------------------------------------------------------------------------- bosons
 class Boson:
     """A matrix over the factors on the boson grid: data (2 m_boson + 1, N_aux, N_aux). kind 'P' is
-    a polarizability, kind 'M' the screened interaction W = sum_PQ B^P M_PQ B^Q."""
+    a polarizability, kind 'M' the screened interaction W = sum_PQ B^P M_PQ B^Q, and kind 'chi' a cycle's density
+    response (MatsubaraBackend.density_response)."""
 
     def __init__(self, ctx, kind, data, recipe):
         self.ctx, self.kind, self.data, self.recipe = ctx, kind, data, recipe
@@ -830,6 +831,75 @@ class MatsubaraBackend:
         naux = self.ctx.naux
         data = np.linalg.inv(np.eye(naux)[None] - P.data)
         return Boson(self.ctx, 'M', data, ('screen', P))
+
+    def density_response(self, hist, n):
+        """chi^(n)(i Omega_m), the density response of cycle n of a run in the Coulomb factors: the response that
+        screens Sigma^(n), a Boson of kind 'chi', (2 m_boson + 1, N_aux, N_aux), indexed [P, Q] with P the density
+        end and Q the source, in the convention of the polarizability (W = v + v chi v, so chi = M - 1 in the
+        whitened factors, negative at Omega = 0). For a closed shell it is the singlet channel. It is read from what
+        cycle n built, with nothing solved again:
+
+        - the Gamma/W route: chi^(n) = P^(n) (1 - P^(n))^-1 = M - 1, from the W^(n) its self-energy holds;
+        - the I/L route: L^(n) closed with the factors as polarizability closes legs, the legs cycle n solved for
+          cycle 1 and the cycle-based schemes, and for SG-I/L from cycle 2 on L^(n) = (delta G^(n-1) / delta G^(0))
+          L^(1) = G^(n-1) [Gamma^(1) + delta Sigma^(n-1) - delta Sigma^(0)] G^(n-1), the line's tangent along the map
+          seeded with the start's L^(1) (delta Sigma^(n-1) is the tangent along the map that cycle n took, and
+          delta Sigma^(0) the start's, a static one). Where G^(n-1) is not the Dyson line of exactly
+          Sigma^(n-1) - Sigma^(0) the tangent engine takes that line's tangent itself.
+
+        Every route reads the closure term of Sigma^(n) (sigma_gw or sigma_il), the one such term among its sums,
+        so it serves other_hartree's histories too, whose cycle 2 shares its screening with the run they come
+        from. Refused: n outside 1 .. the run's cycles, and a self-energy without one closure term."""
+        cycles = len(hist.sigmas) - 1
+        if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)) or not 1 <= n <= cycles:
+            raise ValueError(f'density_response takes a cycle 1 .. {cycles} of this run, got {n!r}')
+        closures, todo = [], [hist.sigmas[n]]
+        while todo:
+            obj = todo.pop()
+            op = obj.recipe[0]
+            if op in ('add', 'sub', 'neg'):
+                todo.extend(obj.recipe[1:])
+            elif op in ('sigma_gw', 'sigma_il'):
+                closures.append(obj)
+        if len(closures) != 1:
+            raise ValueError(f'Sigma^({n}) of this run holds {len(closures)} closure terms (sigma_gw or sigma_il), '
+                             f'where density_response reads one')
+        closure = closures[0]
+        ctx, g = self.ctx, self.grids
+        if closure.recipe[0] == 'sigma_gw':
+            W = closure.recipe[2]
+            return Boson(ctx, 'chi', W.data - np.eye(ctx.naux)[None], ('density_response', hist, n))
+        G, X = closure.recipe[1], closure.recipe[2]
+        if X.recipe[0] == 'apply_kernel':
+            legs = X.recipe[2]
+            P = self.polarizability(legs.line, legs.vertex)
+            return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
+        if X.recipe[0] != 'along_map':
+            raise ValueError(f'the I/L closure of Sigma^({n}) holds {X.recipe[0]!r}, where density_response reads '
+                             f'solved legs or a tangent along the map')
+        legs = X.recipe[2]
+        v1 = legs.vertex
+        Y = ThreePoint(ctx, False, np.stack([v1.static_at(m) for m in g.boson_m]), v1.dyn)
+        d_sigma = G.recipe[1] if G.recipe[0] == 'dyson' else None
+        if (d_sigma is not None and d_sigma.recipe[0] == 'sub' and d_sigma.recipe[1] is X.recipe[1]
+                and d_sigma.recipe[2] is hist.sigmas[0]):
+            X0 = self.along_map(hist.sigmas[0], legs)
+            static = Y.static.copy()
+            for part, sign in ((X, 1.0), (X0, -1.0)):
+                if part.static is not None:
+                    static += sign * part.static
+            dyn = X.dyn
+            if X0.dyn is not None:
+                dyn = -X0.dyn if dyn is None else dyn - X0.dyn
+            vertex = ThreePoint(ctx, False, static, dyn)
+        else:
+            from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
+            engine = Tangents(self, Seed(self.line0, Y))
+            t = engine(G)
+            engine.release()
+            vertex = t.Y
+        P = self.polarizability(G, vertex)
+        return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
 
     # -------------------------------------------------------------------- self-energies
     def tail_weights(self, G, n, M, M_lo=None, sides=(True, True)):

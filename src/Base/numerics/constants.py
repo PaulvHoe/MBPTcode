@@ -27,6 +27,13 @@ DF_MO_BLOCK = 200
 # (`GW.imaginary_axis`): its W(i omega) quadrature, minimax by default.
 IMAGFREQ_NFREQ = 20
 
+# The stopping tolerance of the set-valued AAA fit (`Base.utils.grids.
+# analytic_continuation.AAAFit`): the largest error at the samples left, each
+# column scaled by its largest modulus. On exact rational data the fit stops
+# at rounding, so 1e-13 stops it there and no earlier (measured on cycle 1 of
+# the Hedin cycles, whose density responses are exactly rational).
+AAA_RTOL = 1e-13
+
 # Lorentzian broadening for self-energy denominators / spectral functions.
 DEFAULT_BROADENING_ETA = 1e-3
 
@@ -3546,6 +3553,36 @@ HEDIN_QP_ETA = 0.01
 HEDIN_QP_WINDOW = 1.0
 HEDIN_QP_CAUSAL_TOL = 1e-2
 HEDIN_QP_STABILITY_TOL = 1e-4
+# The excitation module of the Hedin cycles (HedinCycles.matsubara.excitations), which continues the diagonal of a
+# cycle's density response chi^(n)(i Omega_m) over the whitened Coulomb factors by one set-valued AAA fit (AAAFit)
+# through the transfers -M .. M (Omega_m = 2 m pi / beta) and reads its poles. Measured 2026-12-03 at beta = 100 / Ha
+# (H2/6-31G, H2O/6-31G and MgO/6-31G with their cores frozen, H2O/STO-3G at beta = 200 / Ha).
+# HEDIN_EXC_TRANSFERS: M at cycle 1 (min(m_boson, it)). With 64 the six lowest TDHF excitations of H2O/6-31G (32 in
+# all) come within 3e-6 Ha of the Casida roots, against within 6e-6 Ha at 32 transfers, and 96 or 128 add nothing
+# (the fit stops at 36 to 43 support points, rounding being reached): what the imaginary axis does not resolve, more
+# transfers do not resolve either. A cycle from 2 on is fitted on its vertex box (M = m_vertex).
+# HEDIN_EXC_WEIGHT_MIN: a pole is an excitation when the modulus of its strength (the sum over the factors of its
+# residues) is at least this fraction of the fit's largest. The thermal poles of a finite beta hold 3e-7 and 2e-8 of
+# it on H2/6-31G from (H) (levels 0.17 Ha from the chemical potential), spurious pole-zero pairs 1e-12 and less, the
+# weakest excitation of H2O/STO-3G 0.2. A beta at which thermal poles reach the bar would report them.
+# HEDIN_EXC_SIGN_TOL: the sign test (a positive eigenvalue of the Hermitian part of [chi(i Omega_m) +
+# chi(-i Omega_m)] / 2 above this fraction of its largest modulus raises 'hedin_exc_sign'): stable responses reach
+# 2e-16 to 5e-15 by rounding (cycle 1 of every system above), MgO/6-31G from (HF), whose TDHF has an imaginary
+# singlet mode (omega^2 = -4.0e-4 Ha^2, a negative eigenvalue of A - B), 0.10 at m = 1.
+# HEDIN_EXC_IMAG_TOL: a determined excitation (below) whose |Im| is above this fraction of its energy raises
+# 'hedin_exc_complex'. Cycle 1 gives 1e-13 (H2/6-31G) to 1e-7 (H2O/STO-3G), the lowest excitation of cycle 2 on
+# H2/6-31G 9e-7 to 1.3e-5 (the vertex box's truncation and the response's lack of reciprocity), 77 times below the bar
+# at the least.
+# HEDIN_EXC_STABILITY_TOL (Ha): an excitation that moves by more when the fit keeps |m| <= 3 M / 4 raises
+# 'hedin_exc_unstable' and is not determined. The move follows the error: on cycle 1 of H2O/6-31G it is 2e-9 to 1e-6
+# Ha for the six lowest excitations (errors 2e-10 to 3e-6) and 1e-3 to 9e-3 for the next four (errors 7e-4 to
+# 1e-2). Cycle 2 on H2/6-31G (m_vertex = 16) moves the lowest by 8e-6 (cycle-based I/L), 5e-5 (SG-I/L) and 4e-4
+# (SG-Gamma/W, from (HF)), the next ones by 5e-3 and more. As HEDIN_QP_STABILITY_TOL.
+HEDIN_EXC_TRANSFERS = 64
+HEDIN_EXC_WEIGHT_MIN = 1e-6
+HEDIN_EXC_SIGN_TOL = 1e-8
+HEDIN_EXC_IMAG_TOL = 1e-3
+HEDIN_EXC_STABILITY_TOL = 1e-4
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
 # bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle, and 60
 # keeps the Krylov basis (61 vectors of the vertex's size, scipy keeping restart + 1) small next to the tangents' own
