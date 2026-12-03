@@ -295,8 +295,8 @@ class SelfEnergy:
 # ------------------------------------------------------------------------------------- bosons
 class Boson:
     """A matrix over the factors on the boson grid: data (2 m_boson + 1, N_aux, N_aux). kind 'P' is
-    a polarizability, kind 'M' the screened interaction W = sum_PQ B^P M_PQ B^Q, and kind 'chi' a cycle's density
-    response (MatsubaraBackend.density_response)."""
+    a polarizability, kind 'M' the screened interaction W = sum_PQ B^P M_PQ B^Q, kind 'chi' a cycle's density
+    response (MatsubaraBackend.density_response) and kind 'chi_spin' its spin-density response (spin_response)."""
 
     def __init__(self, ctx, kind, data, recipe):
         self.ctx, self.kind, self.data, self.recipe = ctx, kind, data, recipe
@@ -677,39 +677,48 @@ class MatsubaraBackend:
     def kernel(self, S, G):
         return Kernel(self, S, G)
 
-    def solve_vertex(self, G, K):
+    def solve_vertex(self, G, K, source=None):
         """Gamma = 1 + K G G Gamma. For a static K: Gamma^Q(Omega) = B^Q + c^Q(Omega) with
         (1 - K chi(Omega)) c = K chi(Omega) B, solved in pair space at every boson frequency. For a kernel
-        that depends on frequency, _solve_vertex_dynamic."""
+        that depends on frequency, _solve_vertex_dynamic. source, (N_aux, N, N), replaces the density's bare vertex
+        B^Q (spin_response passes the spin density's): that vertex comes back with its source in its static part
+        (bare False) and the recipe ('spin_vertex', G, K), which no tangent differentiates."""
         if not K.is_static:
-            return self._solve_vertex_dynamic(G, K)
+            return self._solve_vertex_dynamic(G, K, source)
         ctx = self.ctx
-        if K.coefficients == (0.0, 0.0):
-            return ThreePoint(ctx, True, None, None, ('solve_vertex', G, K))
         N, naux = ctx.N, ctx.naux
+        recipe = ('solve_vertex', G, K) if source is None else ('spin_vertex', G, K)
+        if K.coefficients == (0.0, 0.0):
+            if source is None:
+                return ThreePoint(ctx, True, None, None, recipe)
+            static = np.repeat(np.asarray(source, dtype=complex)[None], len(ctx.grids.boson_m), axis=0)
+            return ThreePoint(ctx, False, static, None, recipe)
         Kmat = K.static_matrix()
-        Bvec = ctx.B.reshape(naux, N * N).T
+        Bvec = (ctx.B if source is None else source).reshape(naux, N * N).T
         static = np.empty((len(ctx.grids.boson_m), naux, N, N), dtype=complex)
         for i, m in enumerate(ctx.grids.boson_m):
             chi = G.pair_map(m).reshape(N * N, N * N)
             KX = Kmat @ chi
             c = np.linalg.solve(np.eye(N * N) - KX, KX @ Bvec)
             static[i] = c.T.reshape(naux, N, N)
-        return ThreePoint(ctx, True, static, None, ('solve_vertex', G, K))
+        if source is None:
+            return ThreePoint(ctx, True, static, None, recipe)
+        return ThreePoint(ctx, False, static + source[None], None, recipe)
 
-    def _solve_vertex_dynamic(self, G, K):
+    def _solve_vertex_dynamic(self, G, K, source=None):
         """Gamma^Q = B^Q + x^Q with x = K G (B + x) G (Kernel.apply), solved by GMRES for every source and
         transfer at once. x has a static part on the boson grid and a part on the vertex box, so beyond the
         transfer box the vertex is static. A solve above Numerics.hedin.bse_tol after its bse_max_iter
-        iterations keeps its result and raises the flag 'hedin_bse_not_converged'."""
+        iterations keeps its result and raises the flag 'hedin_bse_not_converged'. source as in solve_vertex."""
         ctx, g = self.ctx, self.grids
         N, naux = ctx.N, ctx.naux
         s_shape = (len(g.boson_m), naux, N, N)
         d_shape = (len(g.vertex_m), naux, 2 * g.n_vertex, N, N)
         ns = int(np.prod(s_shape))
+        bare_vertex = ctx.B if source is None else source
 
         def three_point(v, bare):
-            static = v[:ns].reshape(s_shape) + (ctx.B[None] if bare else 0)
+            static = v[:ns].reshape(s_shape) + (bare_vertex[None] if bare else 0)
             return ThreePoint(ctx, False, static, v[ns:].reshape(d_shape))
 
         def flat(t):
@@ -724,6 +733,9 @@ class MatsubaraBackend:
         rhs = flat(K.apply(three_point(np.zeros(size, dtype=complex), bare=True)))
         x = self.bse_gmres(lambda v: v - flat(K.apply(three_point(v, bare=False))), rhs,
                            'the BSE of a kernel at fixed form')
+        if source is not None:
+            sol = three_point(x, bare=True)
+            return ThreePoint(ctx, False, sol.static, sol.dyn, ('spin_vertex', G, K))
         sol = three_point(x, bare=False)
         return ThreePoint(ctx, True, sol.static, sol.dyn, ('solve_vertex', G, K))
 
@@ -770,10 +782,13 @@ class MatsubaraBackend:
         return ThreePoint(ctx, False, static, None, ('apply_kernel', K, L))
 
     # ------------------------------------------------------------------------- bosons
-    def polarizability(self, G, vertex):
+    def polarizability(self, G, vertex, factors=None):
+        """P_PQ(Omega_m) = s (1/beta) sum_nu Tr[F^P G(nu + Omega_m) Gamma^Q(nu; Omega_m) G(nu)], s = ctx.spin, with F
+        the Coulomb factors B, or `factors` (N_aux, N, N) at the density end (spin_response closes with the spin's)."""
         ctx = self.ctx
         legs = Legs(G, vertex)
-        Bt = ctx.B.transpose(0, 2, 1).reshape(ctx.naux, -1)                       # B^P_ba over the pair (a, b)
+        F = ctx.B if factors is None else factors
+        Bt = F.transpose(0, 2, 1).reshape(ctx.naux, -1)                           # F^P_ba over the pair (a, b)
         data = ctx.spin * np.stack([Bt @ legs.pair_density(m).reshape(ctx.naux, -1).T for m in ctx.grids.boson_m])
         return Boson(ctx, 'P', data, ('polarizability', G, vertex))
 
@@ -850,9 +865,92 @@ class MatsubaraBackend:
         Every route reads the closure term of Sigma^(n) (sigma_gw or sigma_il), the one such term among its sums,
         so it serves other_hartree's histories too, whose cycle 2 shares its screening with the run they come
         from. Refused: n outside 1 .. the run's cycles, and a self-energy without one closure term."""
+        closure = self._closure(hist, n, 'density_response')
+        ctx = self.ctx
+        if closure.recipe[0] == 'sigma_gw':
+            W = closure.recipe[2]
+            return Boson(ctx, 'chi', W.data - np.eye(ctx.naux)[None], ('density_response', hist, n))
+        G, X = closure.recipe[1], closure.recipe[2]
+        if X.recipe[0] == 'apply_kernel':
+            legs = X.recipe[2]
+            P = self.polarizability(legs.line, legs.vertex)
+            return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
+        vertex = self._map_vertex(hist, G, X.recipe[1], X, X.recipe[2])
+        P = self.polarizability(G, vertex)
+        return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
+
+    def spin_response(self, hist, n):
+        """chi_s^(n)(i Omega_m), the spin-density response of cycle n of a run in spin orbitals, a Boson of kind
+        'chi_spin' (2 m_boson + 1, N_aux, N_aux), indexed [P, Q] as density_response: the response of the spin density
+        s^P = sum_pq F^P_pq rho_pq to a source coupled to s^Q, with F the spin_factors. For a closed shell it is the
+        triplet channel. The Coulomb interaction couples to the total density alone, so nothing screens it, and on
+        both routes chi_s^(n) is the vertex of cycle n solved again with the source F^Q in place of B^Q, with the
+        kernels and tangents that cycle n used (their Hartree parts vanish on a direction odd in the spin), on cycle
+        n's legs and closed with F at the density end (polarizability):
+
+        - a solved vertex (cycle 1 of every scheme, every cycle of the cycle-based schemes): the same kernel at the
+          same line.
+        - SG-Gamma/W from cycle 2 on: F^Q + sum_R Lambda_s^R [(1 + D_s)^-1]_RQ (sg_vertex), with Lambda_s and
+          Lambda_H,s the tangents of its two pieces along the start's spin legs G^(0) Gamma_s^(1) G^(0), whose
+          Hartree coefficients D_s vanish (the total density does not respond to a spin source).
+        - SG-I/L from cycle 2 on: L_s^(n) = (delta G^(n-1) / delta G^(0)) L_s^(1), as density_response with the
+          start's spin legs L_s^(1) in place of L^(1).
+
+        Refused: a closed shell in spatial orbitals (spin_factors), n outside 1 .. the run's cycles, a self-energy
+        without one closure term, and an SG-Gamma/W run with screening='linearized'."""
+        F = self.spin_factors()
+        closure = self._closure(hist, n, 'spin_response')
+        ctx, recipe = self.ctx, ('spin_response', hist, n)
+        if closure.recipe[0] == 'sigma_gw':
+            G, vertex = closure.recipe[1], closure.recipe[3]
+            if vertex.recipe[0] == 'solve_vertex':
+                spin = self.solve_vertex(vertex.recipe[1], vertex.recipe[2], source=F)
+            else:                                                  # SG-Gamma/W from cycle 2 on
+                if getattr(hist, 'screening', 'line') != 'line':
+                    raise ValueError("spin_response takes SG-Gamma/W runs with screening='line'")
+                lam, lam_h = vertex.recipe[1], vertex.recipe[2]
+                legs = self._spin_legs(lam.recipe[2], F)
+                lam_s, lam_h_s = self.along_maps([lam.recipe[1], lam_h.recipe[1]], legs)
+                spin = self.sg_vertex(lam_s, lam_h_s, source=F)
+            return Boson(ctx, 'chi_spin', self.polarizability(G, spin, F).data, recipe)
+        G, X = closure.recipe[1], closure.recipe[2]
+        if X.recipe[0] == 'apply_kernel':
+            legs = X.recipe[2]
+            spin = self.solve_vertex(legs.line, legs.vertex.recipe[2], source=F)
+            return Boson(ctx, 'chi_spin', self.polarizability(legs.line, spin, F).data, recipe)
+        legs = self._spin_legs(X.recipe[2], F)
+        spin = self._map_vertex(hist, G, X.recipe[1], self.along_map(X.recipe[1], legs), legs)
+        return Boson(ctx, 'chi_spin', self.polarizability(G, spin, F).data, recipe)
+
+    def spin_factors(self):
+        """The factors of the spin density in the start's orbitals, F^P = S B^P (N_aux, N, N), with S = C^T sigma C,
+        sigma the spin of the system's orbitals (+1 on the up block, -1 on the down block, systems.py) and C the
+        start's orbitals, so that sum_pq F^P_pq rho_pq is the spin density sum_pq B^P_pq (rho_up - rho_down)_pq of
+        the system's factors. sigma commutes with every B^P (the same factors in both blocks), so S B^P = B^P S,
+        also for factors that Numerics.hedin.factor_cut rotated. Refused for a closed shell in spatial orbitals
+        (spin = 2), whose objects hold the singlet channel alone."""
+        if self.ctx.spin != 1:
+            raise ValueError('the spin response needs spin orbitals (a System with spin = 1): a closed shell in '
+                             'spatial orbitals holds the singlet channel alone')
+        half = self.system.h.shape[0] // 2
+        sigma = np.r_[np.ones(half), -np.ones(half)]
+        C = self.start.C
+        S = C.conj().T @ (sigma[:, None] * C)
+        return np.einsum('pr,Prq->Ppq', S, self.ctx.B)
+
+    def _spin_legs(self, legs, F):
+        """The start's legs G^(0) Gamma^(1) G^(0) with their vertex solved again for the spin source F: the same
+        kernel at the start line."""
+        v = legs.vertex
+        if v.recipe[0] != 'solve_vertex':
+            raise ValueError(f"the start's legs hold a vertex of {v.recipe[0]!r}, where spin_response solves one again")
+        return Legs(legs.line, self.solve_vertex(v.recipe[1], v.recipe[2], source=F), ('spin_legs', legs))
+
+    def _closure(self, hist, n, what):
+        """The closure term of Sigma^(n) (sigma_gw or sigma_il), the one such term among its sums."""
         cycles = len(hist.sigmas) - 1
         if isinstance(n, (bool, np.bool_)) or not isinstance(n, (int, np.integer)) or not 1 <= n <= cycles:
-            raise ValueError(f'density_response takes a cycle 1 .. {cycles} of this run, got {n!r}')
+            raise ValueError(f'{what} takes a cycle 1 .. {cycles} of this run, got {n!r}')
         closures, todo = [], [hist.sigmas[n]]
         while todo:
             obj = todo.pop()
@@ -863,43 +961,40 @@ class MatsubaraBackend:
                 closures.append(obj)
         if len(closures) != 1:
             raise ValueError(f'Sigma^({n}) of this run holds {len(closures)} closure terms (sigma_gw or sigma_il), '
-                             f'where density_response reads one')
+                             f'where {what} reads one')
         closure = closures[0]
+        if closure.recipe[0] == 'sigma_il' and closure.recipe[2].recipe[0] not in ('apply_kernel', 'along_map'):
+            raise ValueError(f'the I/L closure of Sigma^({n}) holds {closure.recipe[2].recipe[0]!r}, where {what} '
+                             f'reads solved legs or a tangent along the map')
+        return closure
+
+    def _map_vertex(self, hist, G, sigma, tangent, legs):
+        """The vertex of SG-I/L's L^(n) = (delta G^(n-1) / delta G^(0)) . legs on the line G = G^(n-1):
+        Gamma^(1) + delta Sigma^(n-1) - delta Sigma^(0), with Gamma^(1) the legs' vertex, delta Sigma^(n-1) =
+        tangent (sigma's tangent along the legs) and delta Sigma^(0) the start's, where G is the Dyson line of
+        exactly sigma - Sigma^(0), and the tangent engine's own tangent of G otherwise."""
         ctx, g = self.ctx, self.grids
-        if closure.recipe[0] == 'sigma_gw':
-            W = closure.recipe[2]
-            return Boson(ctx, 'chi', W.data - np.eye(ctx.naux)[None], ('density_response', hist, n))
-        G, X = closure.recipe[1], closure.recipe[2]
-        if X.recipe[0] == 'apply_kernel':
-            legs = X.recipe[2]
-            P = self.polarizability(legs.line, legs.vertex)
-            return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
-        if X.recipe[0] != 'along_map':
-            raise ValueError(f'the I/L closure of Sigma^({n}) holds {X.recipe[0]!r}, where density_response reads '
-                             f'solved legs or a tangent along the map')
-        legs = X.recipe[2]
         v1 = legs.vertex
         Y = ThreePoint(ctx, False, np.stack([v1.static_at(m) for m in g.boson_m]), v1.dyn)
         d_sigma = G.recipe[1] if G.recipe[0] == 'dyson' else None
-        if (d_sigma is not None and d_sigma.recipe[0] == 'sub' and d_sigma.recipe[1] is X.recipe[1]
+        if (d_sigma is not None and d_sigma.recipe[0] == 'sub' and d_sigma.recipe[1] is sigma
                 and d_sigma.recipe[2] is hist.sigmas[0]):
             X0 = self.along_map(hist.sigmas[0], legs)
             static = Y.static.copy()
-            for part, sign in ((X, 1.0), (X0, -1.0)):
+            for part, sign in ((tangent, 1.0), (X0, -1.0)):
                 if part.static is not None:
                     static += sign * part.static
-            dyn = X.dyn
+            dyn = tangent.dyn
             if X0.dyn is not None:
                 dyn = -X0.dyn if dyn is None else dyn - X0.dyn
-            vertex = ThreePoint(ctx, False, static, dyn)
-        else:
-            from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
-            engine = Tangents(self, Seed(self.line0, Y))
-            t = engine(G)
-            engine.release()
-            vertex = t.Y
-        P = self.polarizability(G, vertex)
-        return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
+            if Y.dyn is not None:
+                dyn = Y.dyn if dyn is None else Y.dyn + dyn
+            return ThreePoint(ctx, False, static, dyn)
+        from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
+        engine = Tangents(self, Seed(self.line0, Y))
+        t = engine(G)
+        engine.release()
+        return t.Y
 
     # -------------------------------------------------------------------- self-energies
     def tail_weights(self, G, n, M, M_lo=None, sides=(True, True)):
@@ -1144,9 +1239,10 @@ class MatsubaraBackend:
             lowest.append(float(eig.real.min()))
         return tuple(smallest), tuple(lowest)
 
-    def sg_vertex(self, lam, lam_h):
+    def sg_vertex(self, lam, lam_h, source=None):
         """Gamma^Q = B^Q + sum_R Lambda^R [(1 + D)^-1]_RQ, with D_PR the Hartree coefficients of Lambda_H
-        (the response to the source R of a difference of Hartree self-energies is sum_P B^P D_PR)."""
+        (the response to the source R of a difference of Hartree self-energies is sum_P B^P D_PR). source as in
+        solve_vertex, which spin_response passes with the tangents along the start's spin legs."""
         ctx, g = self.ctx, self.grids
         if not hasattr(lam_h, 'coeff'):
             raise ValueError('the second piece of the SG vertex must be the tangent of Hartree self-energies')
@@ -1161,4 +1257,9 @@ class MatsubaraBackend:
             iw = g.boson_index(g.vertex_m)
             shape = lam.dyn.shape
             dyn = (np.swapaxes(inv[iw], 1, 2) @ lam.dyn.reshape(shape[0], shape[1], -1)).reshape(shape)
-        return ThreePoint(ctx, True, static, dyn, ('sg_vertex', lam, lam_h))
+        if source is None:
+            return ThreePoint(ctx, True, static, dyn, ('sg_vertex', lam, lam_h))
+        static = source[None] + (0 if static is None else static)
+        if static.shape[0] != len(g.boson_m):
+            static = np.repeat(static, len(g.boson_m), axis=0)
+        return ThreePoint(ctx, False, static.astype(complex), dyn, ('spin_vertex', lam, lam_h))

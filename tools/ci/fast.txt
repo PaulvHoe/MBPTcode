@@ -595,3 +595,5 @@ pytest test_hedin_cycles_bse2.py  # 50 s on one thread
 pytest test_hedin_cycles_responses.py  # 32 s on one thread
 # the Hedin cycles' excitation energies (milestone 6, stage B): cycle 1's AAA poles against the Casida roots of TDHF and the RPA with their strengths, MgO's imaginary mode and the sign test, every flag on synthetic responses, the refusals, and cycle 2 of the SG schemes on H2/6-31G from (HF)
 pytest test_hedin_cycles_excitations.py  # 10 s on one thread
+# the Hedin cycles' excitations on the half-filled Hubbard dimer (milestone 6, stage C): singlet and triplet (spin_response) against a full CI, cycle 1 of every scheme, cycle 2 of the SG schemes one order up in chi and in the centroid of their poles, SG-I/L's start pole kept with its second pole of -+U/4, the SG pair equal in the spin channel, spin_factors and the refusals
+pytest test_hedin_cycles_dimer_excitations.py  # 24 s on one thread
