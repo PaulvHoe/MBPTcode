@@ -597,3 +597,5 @@ pytest test_hedin_cycles_responses.py  # 32 s on one thread
 pytest test_hedin_cycles_excitations.py  # 10 s on one thread
 # the Hedin cycles' excitations on the half-filled Hubbard dimer (milestone 6, stage C): singlet and triplet (spin_response) against a full CI, cycle 1 of every scheme, cycle 2 of the SG schemes one order up in chi and in the centroid of their poles, SG-I/L's start pole kept with its second pole of -+U/4, the SG pair equal in the spin channel, spin_factors and the refusals
 pytest test_hedin_cycles_dimer_excitations.py  # 24 s on one thread
+# the D(0) proxy of the Hedin cycles on the Hubbard dimer (milestone 6, stage D): static_ratio, r^(1) = 1, the modes kept, the Rayleigh route at half filling, r^(2) - 1 as U^2 from (HF) and U from (H), against the exact ratio reported
+pytest test_hedin_cycles_static_ratio.py  # 39 s on one thread

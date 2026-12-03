@@ -53,7 +53,8 @@ on a model line, whose sums are exact. The checks:
 4. The triplet: H2/6-31G in spin orbitals at beta = 60 / Ha and M = 32, 64 and 128, the directions on the alpha
    orbitals, the singlet and the triplet the sum and the difference of the alpha and beta responses. The triplet as in
    2 (measured 1.32e-3, 2.19e-4 and 3.00e-5, a = 2.87, after the Richardson step 1.0e-4 of the largest entry 2.99e-2),
-   and the singlet at M = 64 and 128 equal to check 2's spatial one to 1e-11 (measured 6.8e-17).
+   and the singlet at M = 64 and 128 equal to check 2's spatial one to 1e-11 (measured 6.8e-17). Both systems are built
+   on one RHF (rhf), as the projection is labelled in its orbitals, whose signs two RHF runs need not share.
 5. The schemes: the kernels of both cycle-based schemes at cycle 2 from (HF), delta(Sigma_H + S_1) / delta G with S_1
    on the I/L route (il_level) and on the Gamma/W route (gw_level), minus the second-order kernel
    delta(Sigma_H + Sigma_x + Sigma_c^(2)) / delta G, projected at m = 0 and 1 on the HF line of H2/6-31G with the
@@ -65,6 +66,7 @@ on a model line, whose sums are exact. The checks:
 
 Run: python tests/test_hedin_cycles_bse2.py (50 s and 1.4 GB on one thread), or under pytest.
 """
+import functools
 import os
 import sys
 import time
@@ -94,17 +96,28 @@ ORDER_TOL = 0.3
 #: values (H2/6-31G at M = 128 and 256 on the HF line and the scissor-shifted one, H2O/STO-3G and the triplet at M = 64
 #: and 128): 1.4e-6, 1.9e-6, 2.2e-6 and 1.0e-4
 EXTRAPOLATED_TOL = {'h2': 1e-5, 'h2o': 1e-5, 'triplet': 5e-4}
-#: the spin-orbital singlet against the spatial one at the same grids, absolute (measured 6.8e-17)
+#: the spin-orbital singlet against the spatial one at the same grids, both on one RHF, absolute (measured 6.8e-17)
 SPIN_TOL = 1e-11
 #: the extrapolated slope of the schemes' difference may miss lambda^3 by this much (as tests/test_hedin_cycles_tier2)
 SLOPE_TOL = 0.12
 LAMBDAS = (0.1, 0.05, 0.025)
 
 
+@functools.lru_cache(maxsize=None)
+def rhf(atom, basis):
+    """The RHF of a molecule, converged to an orbital gradient of 1e-10, so that its HF line is diagonal in the system's
+    orbitals to about 1e-12 (pyscf's default gradient leaves 1e-7). Run once per molecule and basis, so that every
+    system the file builds on a molecule has the same orbitals with the same signs: the projection is labelled in them,
+    and check 4 compares a spin-orbital system with check 2's spatial one entry by entry. Two RHF runs need not return
+    an orbital with the same sign: ADA job 1266733, on two threads, returned one of the two orbitals of H2/6-31G that
+    are odd under inversion with the other sign in its second run, which flips the entries coupling the two pairs into
+    those orbitals (2.8e-2, twice the largest entry)."""
+    return scf.RHF(gto.M(atom=atom, basis=basis, verbose=0)).run(conv_tol=1e-13, conv_tol_grad=1e-10)
+
+
 def molecule(atom, basis, spin_adapted=True, ncore=0):
-    """A closed-shell molecule on an RHF converged to an orbital gradient of 1e-10, so that its HF line is diagonal in
-    the system's orbitals to about 1e-12 (pyscf's default gradient leaves 1e-7)."""
-    mf = scf.RHF(gto.M(atom=atom, basis=basis, verbose=0)).run(conv_tol=1e-13, conv_tol_grad=1e-10)
+    """A closed-shell molecule on its RHF (rhf, shared by every system built on it)."""
+    mf = rhf(atom, basis)
     system = from_pyscf(mf, f'{atom}/{basis}', spin_adapted=spin_adapted, ncore=ncore)
     return system, mf.mo_coeff.shape[1] - ncore, mf.mol.nelectron // 2 - ncore
 

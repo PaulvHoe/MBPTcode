@@ -58,7 +58,8 @@ import numpy as np
 
 from src.Base.numerical_flags import collecting, flag, gathered
 from src.Base.numerics.constants import (HEDIN_EXC_IMAG_TOL, HEDIN_EXC_SIGN_TOL, HEDIN_EXC_STABILITY_TOL,
-                                         HEDIN_EXC_TRANSFERS, HEDIN_EXC_WEIGHT_MIN, SOFT_MODE_OMEGA_CUT)
+                                         HEDIN_EXC_TRANSFERS, HEDIN_EXC_WEIGHT_MIN, HEDIN_STATIC_RATIO_RCOND,
+                                         SOFT_MODE_OMEGA_CUT)
 from src.Base.utils.grids.analytic_continuation import AAAFit
 
 
@@ -182,3 +183,49 @@ def excitations(alg, hist, n):
     M = min(g.m_boson, HEDIN_EXC_TRANSFERS) if n == 1 else g.m_vertex
     ms = np.arange(-M, M + 1)
     return response_excitations(g.omega(ms), chi[g.boson_index(ms)], n)
+
+
+@dataclass
+class StaticRatio:
+    """The D(0) proxy of a cycle (static_ratio). values: the eigenvalues r of chi^(n)(0) [chi^(1)(0)]^-1 on the modes
+    kept, the largest real part first (real for a real symmetric chi^(n)(0)). basis: the kept eigenvectors of
+    -chi^(1)(0) as columns (N_aux, k). weights: their eigenvalues (k,), the largest first."""
+    values: np.ndarray
+    basis: np.ndarray
+    weights: np.ndarray
+
+
+def static_ratio(chi_n, chi_1, rcond=HEDIN_STATIC_RATIO_RCOND):
+    """The D(0) proxy: the eigenvalues r of chi_n chi_1^-1 for two static responses (N_aux, N_aux) in one factor basis,
+    chi_1 the start's (cycle 1) and chi_n cycle n's, both at Omega = 0. With -chi_1 (its real part, symmetrized)
+    = V diag(s) V^T, the modes kept are those whose s exceeds rcond times the largest (the others, such as the total
+    charge of a gapped system at a low temperature, which no static field moves, would give 0 / 0), and r are the
+    eigenvalues of R = S^-1/2 V^T (-chi_n) V S^-1/2 over them, S the kept s, so that R is the identity for chi_n =
+    chi_1. r = 1 leaves a mode as the start has it, r > 1 is a cycle that softens it (a larger static response: a lower
+    excitation or a stronger one) and r < 1 one that stiffens it. For SG-I/L chi^(n) is the closure of D L^(1), with
+    D = dG^(n-1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the factors. Refused:
+    responses that are not square, of one shape and finite, and a chi_1 with no negative static response."""
+    chi_n, chi_1 = np.asarray(chi_n), np.asarray(chi_1)
+    if (chi_1.ndim != 2 or chi_1.shape[0] != chi_1.shape[1] or chi_n.shape != chi_1.shape
+            or not (np.isfinite(chi_n).all() and np.isfinite(chi_1).all())):
+        raise ValueError(f'static_ratio takes two finite square responses of one shape, got {chi_n.shape} and '
+                         f'{chi_1.shape}')
+    m = -chi_1.real
+    s, V = np.linalg.eigh(0.5 * (m + m.T))
+    s, V = s[::-1], V[:, ::-1]
+    if not s[0] > 0.0:
+        raise ValueError('static_ratio: chi_1 has no negative static response, so no mode to measure against')
+    keep = s > rcond * s[0]
+    S, Vk = s[keep], V[:, keep]
+    r = np.linalg.eigvals((Vk.T @ (-chi_n) @ Vk) / np.sqrt(np.outer(S, S)))
+    return StaticRatio(r[np.argsort(-r.real, kind='stable')], Vk, S)
+
+
+def static_ratio_of(alg, hist, n, channel='singlet', rcond=HEDIN_STATIC_RATIO_RCOND):
+    """static_ratio of cycle n of the run hist on the backend alg, from the run's own responses at Omega = 0:
+    MatsubaraBackend.density_response for the channel 'singlet', spin_response (spin orbitals) for 'triplet'."""
+    if channel not in ('singlet', 'triplet'):
+        raise ValueError(f"static_ratio_of takes the channel 'singlet' or 'triplet', got {channel!r}")
+    response = alg.density_response if channel == 'singlet' else alg.spin_response
+    m0 = int(alg.grids.boson_index(np.array([0]))[0])
+    return static_ratio(response(hist, n).data[m0], response(hist, 1).data[m0], rcond)

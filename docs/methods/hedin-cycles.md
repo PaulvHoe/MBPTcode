@@ -1034,7 +1034,10 @@ step from the last two boxes leaves 1.4e-6 and 1.9e-6 of the largest entry on H2
 M = 64, 128, 256) on the HF line and on a line with its levels moved apart (occupied down 0.05 Ha, empty up 0.1 Ha),
 2.2e-6 on H2O/STO-3G with the O 1s frozen (β = 40/Ha, M = 32, 64, 128) and 1.0e-4 for the triplet (H2/6-31G in spin
 orbitals, β = 60/Ha, M = 32, 64, 128), against bars of 1e-5, 1e-5 and 5e-4, and the spin-orbital singlet equals the
-spatial one at M = 64 and 128 (6.8e-17). Both cycle-based schemes' cycle-2 kernels from `'HF'`, δ(Σ_H + S_1)/δG on
+spatial one at M = 64 and 128 (6.8e-17). Every system the file builds on a molecule comes from one RHF run, as the
+pairs are labelled in its orbitals, whose signs two RHF runs need not share: ADA job 1266733, on two threads, returned
+one of H2/6-31G's two orbitals that are odd under inversion with the other sign in a second run, and this comparison
+missed by 2.8e-2, twice the largest entry. Both cycle-based schemes' cycle-2 kernels from `'HF'`, δ(Σ_H + S_1)/δG on
 the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ_c^(2))/δG on H2/6-31G at λ = 0.1, 0.05 and
 0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12). The two routes differ at λ² by
 their cut, 5.1e-4 of the second-order part at λ = 0.1 and M = 32, which falls with the grid (1.3e-7 at M = 32, 1.9e-8
@@ -1090,6 +1093,15 @@ at U = 0.1, 0.05 and 0.025 for the cycle-based schemes at half filling (the stro
 and U² from `'H'`, both slopes within 0.25, and cycle-based Γ/W's χ^(2) equal to cycle-based I/L's to 1e-4 of the
 cycle-2 change), for cycle-based I/L and both SG schemes off half filling (site energies 0 and 0.4t), and for the SG
 schemes' second slopes at half filling, each row with the slope of χ's error from U = 0.1 to 0.05 within 0.35.
+
+`tests/test_hedin_cycles_static_ratio.py` (fast, 39 s, milestone 6, stage D): the D(0) proxy `static_ratio` on
+the Hubbard dimer at β = 20/t (n_fermion 32, n_vertex 16, m_boson 64, m_vertex 4), at half filling and off it, in
+both channels. r^(1) = 1 in every scheme from both starts (3.3e-16), one mode kept in each channel (the total charge
+or spin at 9.1e-8 and 6.8e-8 of the staggered mode, below `HEDIN_STATIC_RATIO_RCOND`), at half filling the staggered
+factor vector with r^(2) its Rayleigh quotient (4.2e-16), and r^(2) − 1 as U² from `'HF'` and as U from `'H'` for
+SG-I/L, SG-Γ/W and cycle-based I/L at U = 0.1, 0.05 and 0.025 (slopes within 0.25, measured 1.90 to 2.02 and 0.88
+to 1.01). Reported: r^(n) against the exact ratio, which from `'HF'` misses by U² at cycle 1 and by slopes 2.4 to 2.9
+at cycle 2 (the vertex box of 16 leaving a U² part).
 
 `tests/test_aaa_fit.py` (fast, under a second): `AAAFit` on six pole pairs shared by five columns (the poles to
 3.4e-12, the residues to 2.0e-11 of the largest, the values off the samples to 4.3e-12, the support points exact),
@@ -1524,6 +1536,20 @@ moment of the SG schemes' strength, not for the SG schemes' poles. Checked in
 `tests/test_hedin_cycles_dimer_excitations_full.py` (above). Not checked: cycle 3 (SG-I/L's cycle 3 at these grids
 takes more than two minutes on one thread), the spin response of `hartree='linearized'` runs and of `other_hartree`'s
 histories, and molecules (the FCI panel is stage D).
+
+## The D(0) proxy (milestone 6, stage D)
+
+`excitations.static_ratio(chi_n, chi_1)` gives the eigenvalues r of χ^(n)(0) [χ^(1)(0)]⁻¹, with χ^(n)(0) cycle n's
+static response in the factor basis (`density_response` for the singlet, `spin_response` for the triplet, at Ω = 0) and
+χ^(1)(0) the start's. With −χ^(1)(0) = V diag(s) V^T, the modes kept are those whose s exceeds
+`HEDIN_STATIC_RATIO_RCOND` of the largest, and r are the eigenvalues of S^(−1/2) V^T (−χ^(n)(0)) V S^(−1/2) over them
+(S the kept s), so that r = 1 at cycle 1. A mode that no static field moves (the total charge of a gapped system at a
+low temperature) has s near 0 and would give 0/0, so it is left out. r > 1 marks a cycle that softens a mode (a larger
+static response, from a lower excitation or a stronger one), r < 1 one that stiffens it. For SG-I/L, χ^(n) is the
+closure of D L^(1), with D = dG^(n−1)/dG^(0) and L^(1) the start's legs, so r is the spectrum of D(0) seen through the
+factors, the cheap form of the D(0) of stage B's soft-mode reading: it costs the two responses and an eigenvalue problem
+of the factors' size. `static_ratio_of(alg, hist, n, channel)` reads both responses of a run. Checked in
+`tests/test_hedin_cycles_static_ratio.py` (above). Not checked: molecules, cycle 3, and how r behaves near a soft mode.
 
 ## What it leaves out
 

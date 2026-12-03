@@ -3583,6 +3583,12 @@ HEDIN_EXC_WEIGHT_MIN = 1e-6
 HEDIN_EXC_SIGN_TOL = 1e-8
 HEDIN_EXC_IMAG_TOL = 1e-3
 HEDIN_EXC_STABILITY_TOL = 1e-4
+# HEDIN_STATIC_RATIO_RCOND: excitations.static_ratio keeps the modes of -chi^(1)(0) above this fraction of its
+# largest. On the Hubbard dimer at beta = 20 / t the total charge (and the total spin), which no static field moves in
+# a gapped system, lies at 9.1e-8 (half filling) and 6.8e-8 (site energies 0 and 0.4t) of the staggered mode, a
+# thermal remnant (about beta exp(-beta gap)), so the bar drops it with a margin of ten and keeps every mode a field
+# moves. Not measured on molecules, where a factor that barely meets the particle-hole pairs could lie near it.
+HEDIN_STATIC_RATIO_RCOND = 1e-6
 # HEDIN_BSE_RESTART: the GMRES restart length of the BSE of a kernel at fixed form (Numerics.hedin.bse_tol,
 # bse_max_iter). At U <= t on the Hubbard dimer GMRES converges in 8 to 21 iterations, well inside one cycle, and 60
 # keeps the Krylov basis (61 vectors of the vertex's size, scipy keeping restart + 1) small next to the tangents' own
