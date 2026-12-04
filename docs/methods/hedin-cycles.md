@@ -222,8 +222,14 @@ the Hubbard dimer from its integrals, a restricted pyscf mean field, any one-ele
 Coulomb factors B), the start lines
 (`starts.py`: aufbau SCF with DIIS, Hartree or Hartree–Fock, from the density of the mean field the system
 was built from, `System.reference`, else from the aufbau density of h, which on N2/STO-3G ends on a
-symmetry-broken solution 0.37 Ha from the RHF's HOMO. The HF start's levels are checked against those of a
-closed-shell RHF reference, and a difference above `HEDIN_START_REFERENCE_TOL` = 1e-4 Ha raises
+symmetry-broken solution 0.37 Ha from the RHF's HOMO. The SCF stops when the commutator max |FD − DF| of the
+density D with its Fock matrix F and the density change of the next step are both below `HEDIN_SCF_TOL` = 1e-12.
+DIIS takes its coefficients by least squares on the differences of its error vectors (`HEDIN_SCF_DIIS_RCOND` =
+1e-10), so the dimer's collinear errors, whose bordered DIIS system is singular, give the minimum-norm
+coefficients, and a DIIS step that moves the density by less than `HEDIN_SCF_STALL` = 1e-6 times the commutator
+(gives it back) restarts DIIS from a plain step. Until 2026-12-04 the commutator needed only to be below 1e-6,
+and on some ADA nodes a singular DIIS solve ended the dimer's start at 2e-8. The HF start's levels are checked
+against those of a closed-shell RHF reference, and a difference above `HEDIN_START_REFERENCE_TOL` = 1e-4 Ha raises
 `'hedin_start_off_reference'`, which reaches every run on that backend), the grids (`grids.py`) and the operations
 and their tangents (`backend.py`, `tangents.py`). Everything lives in the start line's orbitals, at the
 inverse temperature β, with the chemical potential μ in the middle of the start's gap. ν_n = (2n + 1)π/β

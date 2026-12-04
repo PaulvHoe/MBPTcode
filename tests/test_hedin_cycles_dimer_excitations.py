@@ -8,16 +8,20 @@ frequency. The excitations of a response are the poles p_k of its set-valued AAA
 (HedinCycles.matsubara.excitations). The cluster of a cycle is its excitations with 1 < Re p_k < 3, around the start's
 pair energy 2t, and its centroid is Omega_bar = Re[sum_k s_k p_k / sum_k s_k], the first moment of its strength. The
 exact excitations omega_k and transition densities d_kP = <k| rho^P |0> (density) and <k| s^P |0> (spin density) come
-from a full CI of the dimer (pyscf), with the exact responses
+from a full CI of the dimer (pyscf), with the exact responses at zero temperature
 chi_PQ(z) = sum_k d_kP d_kQ [1 / (z - omega_k) - 1 / (z + omega_k)]: at half filling the density reaches one singlet,
 at (U + c) / 2, and the spin density one triplet, at (c - U) / 2. The errors are those of the cluster's strongest pole
-and of its centroid against that excitation, and d_chi = max |chi^(n) - chi_exact| / U over |m| <= 3 (each factor
-carries sqrt(U), so chi / U is what has an order). A slope is log2 of an error at U = 0.1 over the same error at
-U = 0.05. Half filling, beta = 20 / t (the thermal error near exp(-20)), and n_fermion = 64, m_boson = 128 and a vertex
-box of 32 fermionic frequencies by 32 transfers. The grids leave a U^2 part in chi^(2) that falls as the box grows: the
-slope of SG-I/L's singlet d_chi from (HF) is 2.1, 2.5, 2.8 and 2.9 at n_vertex = 8, 16, 32 and 64, that of the
-cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C prototypes, in
-~/Documents/Soft mode GW/hedin_cycles_2026-11/m6_stage_c).
+and of its centroid against that excitation, and d_chi = max |chi^(n) - chi_T| / U over |m| <= 3 (each factor
+carries sqrt(U), so chi / U is what has an order). chi_T is the dimer's exact response at the cycles' own temperature:
+grand canonical at the grids' beta and the start's chemical potential mu (StartLine.mu), by a Lehmann sum over the 16
+Fock states (exact_thermal). The cycles' responses are finite-temperature ones, and against the zero-temperature
+response d_chi would hold their thermal part, a floor of about 4.3e-8 at m = 0 that no cycle removes (beta f (1 - f)
+with f = exp(-20) the occupation of a level 1 Ha from mu), which flattens the slopes once the cycles' own error
+comes near it. A slope is log2 of an error at U = 0.1 over the same error at U = 0.05. Half filling, beta = 20 / t,
+and n_fermion = 64, m_boson = 128 and a vertex box of 32 fermionic frequencies by 32 transfers. The grids leave a U^2
+part in chi^(2) that falls as the box grows: the slope of SG-I/L's singlet d_chi from (HF) is 2.1, 2.5, 2.8 and 2.9 at
+n_vertex = 8, 16, 32 and 64, that of the cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C
+prototypes against the zero-temperature response, in ~/Documents/Soft mode GW/hedin_cycles_2026-11/m6_stage_c).
 
 1. Cycle 1 of every scheme is the start's response in both channels: the poles sqrt(4 + 2U) and sqrt(4 - 2U) (TDHF,
    from (HF)), sqrt(4 + 4U) and 2 (the RPA, from (H), whose triplet kernel vanishes), each with the strength
@@ -56,6 +60,11 @@ cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C prototypes, 
    from (HF) 48 % off the density response at cycle 1, measured before the refusal), and spin_response refuses it
    for SG-Gamma/W at cycles 1 and 2 and for cycle-based Gamma/W at cycle 1. Not asserted: SG-I/L's cycle 2 misses the
    identity by the vertex box's cut (3.8e-3, 8.2e-4 and 2.1e-4 at n_vertex = 16, 32 and 64).
+6. The thermal reference: exact_thermal at beta = 60 is the zero-temperature response within THERMAL_TOL (its
+   thermal weights are near exp(-60)), in both channels at half filling and on the asymmetric dimer, and at beta = 20
+   it differs from it by the floor above (reported: 4.3e-8 at half filling and 2.9e-8 on the asymmetric dimer in
+   chi / U). Against chi_T instead of the zero-temperature response the slopes of checks 1 and 2 move by 0.007 at
+   most (d_chi at U = 0.05 is 1.5e-6 or more there): the floor matters at cycle 3 and at smaller U.
 
 The cycle-based schemes (U^3 and U^2 for their poles: slopes 2.96 to 3.02 from (HF) and 1.84 to 1.97 from (H) in the
 prototypes), the asymmetric dimer and U = 0.025 are in tests/test_hedin_cycles_dimer_excitations_full.py (slow, on
@@ -107,6 +116,12 @@ OPEN_GRIDS = Grids(beta=90.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=
 #: the open shell's chi_s^(1) against its chi^(1), relative to the largest element (measured 3.4e-10: the residual of
 #: the spin response's own solve, HEDIN_BSE_TOL = 1e-10, and the thermal occupation of the empty levels)
 OPEN_TOL = 1e-8
+#: exact_thermal at beta = 60 against the zero-temperature response, relative to the largest element (measured
+#: 2.6e-16 to 2.8e-16 in the triplet and 2.8e-14 to 3.7e-14 in the singlet, whose static element subtracts
+#: beta <A_P> <A_Q>, about 6, from a sum of the same size: rounding, as the thermal weights are near exp(-60))
+THERMAL_TOL = 1e-12
+#: exact_thermal's Fock states whose K = H - mu N differ by less than this (Ha) are one degenerate level
+DEGENERATE = 1e-9
 CHANNELS = ('singlet', 'triplet')
 NAMES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W', 'cb_gw': 'cycle-based Gamma/W', 'cb_il': 'cycle-based I/L'}
 
@@ -139,6 +154,58 @@ def exact_response(omega, dens, z):
     return np.einsum('zk,kP,kQ->zPQ', f, dens, dens)
 
 
+def exact_thermal(U, eps, beta, mu, omegas):
+    """{'singlet': chi, 'triplet': chi}, each (len(omegas), 2, 2) complex: the dimer's exact connected responses in
+    the factors at the bosonic frequencies omegas (Ha), grand canonical at the inverse temperature beta and the
+    chemical potential mu. The Lehmann sum over the 16 Fock states (spin orbitals site 0 up, site 1 up, site 0 down,
+    site 1 down, Jordan-Wigner signs) of H = sum_sigma sum_ij h_ij c+_i,sigma c_j,sigma + U sum_i n_i,up n_i,down,
+    h = [[eps_0, -1], [-1, eps_1]] (systems.hubbard_dimer):
+    chi_PQ(i Omega) = sum_{n, m} (p_n - p_m) / (i Omega - (K_m - K_n)) <n|A_P|m> <m|A_Q|n>, with K = H - mu N,
+    p_n = exp(-beta K_n) / Z, -beta p_n in place of the fraction for the pairs within DEGENERATE at Omega = 0, and
+    beta <A_P> <A_Q> added there (the connected part). A_P = sqrt(U) (n_P,up + n_P,down) for the density (singlet)
+    and sqrt(U) (n_P,up - n_P,down) for the spin density (triplet)."""
+    c = []
+    for k in range(4):
+        op = np.zeros((16, 16))
+        for state in range(16):
+            if state >> k & 1:
+                op[state ^ (1 << k), state] = (-1) ** bin(state & ((1 << k) - 1)).count('1')
+        c.append(op)
+    n = [x.T @ x for x in c]
+    h = np.array([[eps[0], -1.0], [-1.0, eps[1]]])
+    H = U * (n[0] @ n[2] + n[1] @ n[3])
+    for spin in (0, 2):
+        for i in range(2):
+            for j in range(2):
+                H = H + h[i, j] * c[spin + i].T @ c[spin + j]
+    E, V = np.linalg.eigh(H - mu * sum(n))
+    p = np.exp(-beta * (E - E.min()))
+    p /= p.sum()
+    dE = E[None, :] - E[:, None]
+    dp = p[:, None] - p[None, :]
+    deg = np.abs(dE) < DEGENERATE
+    out = {}
+    for channel, sign in (('singlet', 1.0), ('triplet', -1.0)):
+        A = np.array([V.T @ (np.sqrt(U) * (n[P] + sign * n[P + 2])) @ V for P in (0, 1)])
+        mean = np.einsum('n,Pnn->P', p, A)
+        chi = np.zeros((len(omegas), 2, 2), dtype=complex)
+        for k, W in enumerate(omegas):
+            if W == 0:
+                f = np.where(deg, -beta * p[:, None] * np.ones_like(dE), dp / np.where(deg, 1.0, -dE))
+            else:
+                f = np.where(deg, 0.0, dp / (1j * W - dE))
+            chi[k] = np.einsum('nm,Pnm,Qmn->PQ', f, A, A)
+            if W == 0:
+                chi[k] += beta * np.outer(mean, mean)
+        out[channel] = chi
+    return out
+
+
+def thermal_reference(U, eps, alg):
+    """{channel: chi_T} at the transfers |m| <= 3 of GRIDS, at its beta and the chemical potential of alg's start."""
+    return exact_thermal(U, eps, GRIDS.beta, alg.start.mu, GRIDS.omega(np.arange(-3, 4)))
+
+
 def responses(start, U, schemes, cycles=2, eps=(0.0, 0.0), **options):
     """{(scheme, n, channel): (chi at the transfers |m| <= m_vertex, its Excitations)} on the dimer, with the runs
     {scheme: CycleHistory} and the backend."""
@@ -162,18 +229,17 @@ def cluster(ex):
     return ex.energies[sel] + 1j * ex.damping[sel], ex.strengths[sel]
 
 
-def errors(rows, U, exact):
-    """{key: (strongest pole's error, centroid's error, d_chi)} for one U."""
+def errors(rows, U, exact, thermal):
+    """{key: (strongest pole's error, centroid's error, d_chi)} for one U: the poles against the excitations of
+    exact (exact_dimer's), d_chi against thermal ({channel: chi_T at |m| <= 3}, thermal_reference's)."""
     omega, dens = exact
     out = {}
-    ms = np.arange(-3, 4)
     for key, (chi, ex) in rows.items():
         d = dens[key[2]]
         w = (d ** 2).sum(axis=1)
         k0 = int(np.argmax(w))
-        ref = exact_response(omega[w > 1e-14], d[w > 1e-14], 1j * GRIDS.omega(ms))
         M = GRIDS.m_vertex
-        d_chi = np.abs(chi[M - 3:M + 4] - ref).max() / U
+        d_chi = np.abs(chi[M - 3:M + 4] - thermal[key[2]]).max() / U
         p, s = cluster(ex)
         strongest = p[int(np.argmax(np.abs(s)))].real if len(p) else np.nan
         centroid = ((s * p).sum() / s.sum()).real if len(p) else np.nan
@@ -345,14 +411,34 @@ def check_open_shell():
     return ok
 
 
+def check_thermal_reference():
+    ok = True
+    omegas = GRIDS.omega(np.arange(-3, 4))
+    for where, eps in (('half filling', (0.0, 0.0)), ('the asymmetric dimer', (0.0, 0.4))):
+        U = US[0]
+        omega, dens = exact_dimer(U, eps)
+        mu = MatsubaraBackend(hubbard_dimer(1.0, U, eps=eps), 'HF', GRIDS).start.mu
+        for channel in CHANNELS:
+            d = dens[channel]
+            w = (d ** 2).sum(axis=1)
+            cold = exact_response(omega[w > 1e-14], d[w > 1e-14], 1j * omegas)
+            hot = exact_thermal(U, eps, 60.0, mu, omegas)[channel]
+            warm = exact_thermal(U, eps, GRIDS.beta, mu, omegas)[channel]
+            diff = np.abs(hot - cold).max() / np.abs(cold).max()
+            ok &= check(diff < THERMAL_TOL, f'{where}, U = {U}, {channel}: chi_T at beta = 60 is the '
+                        'zero-temperature response', f'{diff:.1e} relative, at beta = {GRIDS.beta:g} '
+                        f'(chi_T - chi_0K) / U reaches {np.abs(warm - cold).max() / U:.1e}')
+    return ok
+
+
 def run():
     t0 = time.time()
     data = {}
     for start in ('HF', 'H'):
         for U in US:
-            rows = responses(start, U, SCHEMES, cycles=1)[0]
+            rows, _, alg = responses(start, U, SCHEMES, cycles=1)
             rows.update(responses(start, U, ('sg_il', 'sg_gw'))[0])
-            data[start, U] = (rows, errors(rows, U, exact_dimer(U)))
+            data[start, U] = (rows, errors(rows, U, exact_dimer(U), thermal_reference(U, (0.0, 0.0), alg)))
     print(f'-- 1. cycle 1: the start\'s responses   [{time.time() - t0:.0f} s]')
     ok = check_cycle_one(data)
     print(f'\n-- 2. cycle 2 of the SG schemes: one order up   [{time.time() - t0:.0f} s]')
@@ -363,6 +449,8 @@ def run():
     ok &= check_spin_factors_and_refusals()
     print(f'\n-- 5. an open shell   [{time.time() - t0:.0f} s]')
     ok &= check_open_shell()
+    print(f'\n-- 6. the thermal reference   [{time.time() - t0:.0f} s]')
+    ok &= check_thermal_reference()
     print(f'\n{time.time() - t0:.0f} s')
     print('ALL PASSED' if ok else 'FAILURES DETECTED')
     return ok

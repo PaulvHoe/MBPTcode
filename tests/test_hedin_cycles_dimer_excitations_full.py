@@ -22,7 +22,10 @@ Every row also asserts the slope of d_chi from U = 0.1 to 0.05 within CHI_SLOPE_
 vertex box leaves a U^2 part in chi^(2) whose share grows as U falls (SG-I/L's singlet on the asymmetric dimer from
 (HF): 2.75
 and 2.59, cycle-based I/L's triplet from (HF): 2.92 and 2.71), while the poles and centroids, which the box moves
-less, keep their order at every U.
+less, keep their order at every U. Since 2026-12-04 d_chi is measured against the exact response at the cycles' beta
+and the start's chemical potential (chi_T, the fast file's thermal_reference), not at zero temperature: the d_chi
+slopes quoted here were measured against the zero-temperature response, whose thermal floor (about 4.3e-8 in
+chi / U) lowers the second slopes most, and this file has not been rerun since.
 
 Run: python tests/test_hedin_cycles_dimer_excitations_full.py, or under pytest, on ADA: cycles 1 and 2 of one run take
 61 s for cycle-based I/L, 72 s for cycle-based Gamma/W and 2 s for an SG scheme on the workstation (measured on the
@@ -39,7 +42,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import numpy as np
 
 from test_hedin_cycles_dimer_excitations import (CHANNELS, NAMES, SLOPE_TOL, check, errors, exact_dimer, responses,
-                                                 slope)
+                                                 slope, thermal_reference)
 
 #: the three U
 US = (0.1, 0.05, 0.025)
@@ -56,8 +59,8 @@ def table(start, eps, schemes):
     """{U: (rows, errors)} over the three U."""
     out = {}
     for U in US:
-        rows = responses(start, U, schemes, eps=eps)[0]
-        out[U] = (rows, errors(rows, U, exact_dimer(U, eps)))
+        rows, _, alg = responses(start, U, schemes, eps=eps)
+        out[U] = (rows, errors(rows, U, exact_dimer(U, eps), thermal_reference(U, eps, alg)))
     return out
 
 

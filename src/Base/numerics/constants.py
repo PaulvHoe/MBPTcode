@@ -3444,10 +3444,33 @@ SCREENED_TADPOLE_EXACT_FACTOR_GB = 1.0
 # (M4, 2026-11-27, m4_scans/factor_cut.py and factor_cut_qp.py in the notes).
 HEDIN_FACTOR_TOL = 1e-12
 # HEDIN_SCF_TOL, HEDIN_SCF_MAX_ITER: the start line's aufbau SCF (Hartree or Hartree-Fock, with DIIS)
-# stops when the density matrix changes by less than HEDIN_SCF_TOL and the commutator FD - DF is below
-# its square root, and is refused after HEDIN_SCF_MAX_ITER iterations.
+# stops when the commutator max |FD - DF| of the current density and the density change of the next step are both
+# below HEDIN_SCF_TOL, and is refused after HEDIN_SCF_MAX_ITER iterations. Until 2026-12-04 the commutator needed
+# only to be below the square root of HEDIN_SCF_TOL: on the Hubbard dimer, whose DIIS errors are collinear, a
+# singular DIIS solve gave the density back on some ADA nodes and ended the SCF at a commutator of 2e-8 (2e-10 to
+# 4.5e-9 in cycle 1's chi / U), and the workstation itself stopped 3.3e-12 Ha short in F. The converged starts
+# reach commutators of 6.4e-14 or less on the FCI panel's heaviest system (NaCl/6-31G without a frozen core) and
+# 1.3e-14 or less on the dimer up to U = 2t. They take about as many iterations as before (half as many on the
+# dimer, at most two more on the molecules: Ne/6-31G's (HF) start from pyscf's density and N2/STO-3G's (H) start in
+# spatial orbitals), at most 3.1 s on one thread (MgO/6-31G in spin orbitals from (H), as before), against minutes to
+# hours for a cycle (m6_stage_d/gap_jobs_2026-12-04/start_scf_check/check_strict_stop.py in the Hedin notes).
 HEDIN_SCF_TOL = 1e-12
 HEDIN_SCF_MAX_ITER = 500
+# HEDIN_SCF_DIIS: the start's DIIS keeps the last HEDIN_SCF_DIIS pairs of Fock matrix and error vector.
+# HEDIN_SCF_DIIS_RCOND: DIIS solves for its coefficients by least squares on the differences of the error vectors
+# and drops the singular values below HEDIN_SCF_DIIS_RCOND times the largest. On the dimer at eps (site energies 0
+# and 0.4t), with the extrapolated Fock matrix perturbed by 1e-16 relative rounding over 20 seeds, cuts from 1e-12
+# to 1e-6 end on the same F to 6e-17 in fixed iterations, while numpy's own cut (machine precision) and 1e-14 keep
+# rounding directions and let the iterations vary from 4 to 10 and F by 4e-14 (check_strict_stop.py).
+HEDIN_SCF_DIIS = 8
+HEDIN_SCF_DIIS_RCOND = 1e-10
+# HEDIN_SCF_STALL: a DIIS step of the start's SCF that moves the density by less than HEDIN_SCF_STALL times the
+# commutator has stalled, and DIIS restarts from a plain step. A step toward self-consistency moves the density by
+# about the commutator over a level spacing, so by at least 1e-3 of it for levels within 1000 Ha, while the stall
+# of the ADA nodes gave the density back exactly (a change of 0 at a commutator of 2e-8). A test on the change alone
+# (below scf_tol) also caught good steps near convergence: at scf_tol = 1e-14 the dimer's (H) start at U = t moved
+# 3.4e-15 at a commutator of 1.3e-14, and the plain steps that replaced it stayed there for 500 iterations.
+HEDIN_SCF_STALL = 1e-6
 # HEDIN_GAP_MIN (Ha): a start line whose gap between the highest occupied and the lowest empty level
 # is below this has no room for the chemical potential, and the Matsubara cycles at low temperature
 # are refused (the Hartree line of a one-electron system, whose level is degenerate and half filled).

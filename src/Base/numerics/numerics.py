@@ -502,7 +502,7 @@ class HedinNumerics:
     override the cutoffs when given (None follows the cutoffs), taken as given: the rules that tie the counts
     to each other (Grids.from_section) hold only for counts that follow the cutoffs. bse_tol, bse_max_iter: the
     GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
-    the start line's aufbau SCF (the density change, the commutator below its square root). qp_pade_points: the
+    the start line's aufbau SCF (the commutator FD - DF and the density change below scf_tol). qp_pade_points: the
     lowest Matsubara points with nu > 0 through which the quasiparticle module continues a cycle's self-energy
     (all of them when the grid has fewer), at least 4. factor_cut: None keeps every Coulomb factor, a fraction in
     (0, 1) cuts the factors of every response (the kernels, the polarizabilities and the screening, the vertex's

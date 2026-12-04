@@ -58,6 +58,11 @@ dimer (t = 1, built from its integrals) and H2/STO-3G.
    where the aufbau density of h leads the same SCF to a symmetry-broken solution (reported). A reference
    whose levels are off by 0.01 Ha raises 'hedin_start_off_reference', in the backend's flags and in a
    run's history.
+11. The start's SCF stop: on the asymmetric dimer (site energies 0 and 0.4t) at U = 0.1, 0.05 and 0.025, both
+   starts end with the commutator max |FD - DF| below HEDIN_SCF_TOL (F the Fock matrix of the density D they end on).
+   There the DIIS errors are collinear, and on some ADA nodes the singular DIIS solve of the third iteration gave
+   back the second's density and ended the SCF at a commutator of 2e-8 (before 2026-12-04, when the stop needed only
+   1e-6). With starts.diis made to do that, the start goes on and ends on the same Fock matrix within STALL_TOL.
 
 Exactness against exact diagonalization on the dimer is tests/test_hedin_cycles_dimer.py.
 
@@ -74,16 +79,20 @@ import numpy as np
 from pyscf import gto, scf
 
 from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO, HEDIN_BOX_GAP, HEDIN_NU_CUTOFF,
-                                         HEDIN_OMEGA_CUTOFF)
+                                         HEDIN_OMEGA_CUTOFF, HEDIN_SCF_TOL)
 from src.Base.numerics.numerics import Numerics
 from src.SingleReference.BSE.second_order_qp import cycle_self_energy
 from src.SingleReference.HedinCycles.matsubara.backend import Boson, Line, MatsubaraBackend, ThreePoint
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
+from src.SingleReference.HedinCycles.matsubara import starts
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
 from src.SingleReference.HedinCycles.matsubara.systems import Reference, System, from_pyscf, hubbard_dimer
 from src.SingleReference.HedinCycles.matsubara.tangents import LineTangent, Seed, Tangents
 from src.SingleReference.HedinCycles.schemes import SCHEMES, gw_level, il_level, run_cycles, start_level
 
+#: the start's Fock matrix after a stalled DIIS step against the start without it, Ha (measured 5.6e-17 on the
+#: workstation: both reach the same converged density)
+STALL_TOL = 1e-14
 #: Sigma_c against the house pole sums at n_fermion = m_boson = 256, beta = 40 (measured 1.0e-5 for the
 #: dimer from (H), 5.2e-6 from (HF), 1.6e-6 and 2.0e-6 for H2), and the bar is three times the largest. The error falls
 #: about 8x per doubling of the grids (1.3e-6 at 512 for the dimer from (H)).
@@ -585,6 +594,34 @@ def check_start_from_reference():
     return ok
 
 
+def check_start_scf_stop():
+    ok = True
+    lines = {(U, start): start_line(hubbard_dimer(1.0, U, eps=(0.0, 0.4)), start)
+             for U in (0.1, 0.05, 0.025) for start in ('H', 'HF')}
+    worst = max(line.commutator for line in lines.values())
+    ok &= check(worst < HEDIN_SCF_TOL, "on the asymmetric dimer at U = 0.1, 0.05 and 0.025 both starts end with the "
+                "commutator below HEDIN_SCF_TOL", f'{worst:.1e}, in {sorted({x.iterations for x in lines.values()})} '
+                'iterations')
+    original, off, its = starts.diis, 0.0, []
+    for (U, start), line in lines.items():
+        calls = []
+
+        def stalled(focks, errors):
+            calls.append(original(focks, errors))
+            return calls[1] if len(calls) == 3 else calls[-1]
+        starts.diis = stalled
+        try:
+            again = start_line(hubbard_dimer(1.0, U, eps=(0.0, 0.4)), start)
+        finally:
+            starts.diis = original
+        off = max(off, float(np.abs(again.F - line.F).max()))
+        its.append(again.iterations)
+    ok &= check(off < STALL_TOL and min(its) > 3, "a third DIIS step that gives back the second's density (the stall "
+                "of some ADA nodes) does not end the start's SCF, which ends on the same Fock matrix",
+                f'{off:.1e} Ha, in {sorted(set(its))} iterations')
+    return ok
+
+
 def run():
     warnings.simplefilter('ignore')
     print('-- 1. cycle 1 against the house GW code')
@@ -607,6 +644,8 @@ def run():
     ok &= check_triangles_at_nonzero_transfer()
     print('\n-- 10. the start line from the reference mean field')
     ok &= check_start_from_reference()
+    print("\n-- 11. the start's SCF stop")
+    ok &= check_start_scf_stop()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 
