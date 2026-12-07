@@ -54,6 +54,9 @@ D's benchmark, the neutral excitations of cycles 1 and 2 against FCI excited sta
 and cycle 3 on its smallest labels, has not run. Cycle 4 and beyond, refused before any work, and active spaces
 beyond 16 orbitals are the next stages.
 
+The cycles' closed forms, finite pole sums that are the backend's exact reference at every complex frequency, have
+their own page: [Closed forms of the Hedin cycles](hedin-closed-forms.md).
+
 ## Running it
 
 In zero dimensions (section "The zero-dimensional backend" below) the start line is G^(0) = 1, the
@@ -332,7 +335,11 @@ perturbed twice beyond the grid is a second divided difference of the one-line t
 `second_order.tail_divided`). Poles with the same shift whose levels lie closer than `HEDIN_CONFLUENT_BETA`/β = 0.04/β
 are one cluster, and a divided difference over the points of one cluster is the Taylor series of f about their mean
 through the seventh derivative (`tangents.fermi_cluster_dd`). Over points farther apart it is the recursion, whose
-differences of two occupied levels are formed from 1 − f. Against 60-digit differences over 3000 configurations of two
+differences of two occupied levels are formed from 1 − f. The model line's pair weights (`Line.model_pair_weights`)
+take f_b − f_a from `backend.fermi_difference`, to full relative precision for near pairs (by expm1) and for occupied
+ones, and their confluent limit from `backend.fermi_slope`. Until 2026-12-07 they took the plain difference, which
+rounds to zero for two occupied levels split by 1e-12 to about 1e-10 Ha and so lost the confluent term at Ω = 0
+(found by the closed forms' review, `hedin-closed-forms.md`). Against 60-digit differences over 3000 configurations of two
 to four points, spaced from 1e-10/β to 1/β, the first to third differences then miss by at most 1.1e-15 β, 3.9e-14 β²
 and 5.8e-13 β³ over those samples. Three or four points count as one cluster when all lie within the width of the first,
 so they can span twice the width, and at that worst geometry (the first point in the middle, βm near ±0.5) the series'

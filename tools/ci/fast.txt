@@ -599,3 +599,5 @@ pytest test_hedin_cycles_excitations.py  # 10 s on one thread
 pytest test_hedin_cycles_dimer_excitations.py  # 24 s on one thread
 # the D(0) proxy of the Hedin cycles on the Hubbard dimer (milestone 6, stage D): static_ratio, r^(1) = 1, the modes kept, the Rayleigh quotient on the symmetric dimer, the definition route, synthetic responses with an unstable mode, r^(2) - 1 as U^2 from (HF) and U from (H), static_ratio_of and its thermal flag, against the exact ratio reported
 pytest test_hedin_cycles_static_ratio.py  # 39 s on one thread
+# the closed forms of the Hedin cycles, milestone 1: cycle 1 as pole sums from (HF) and (H) against code paths of its own (Casida, push-through, the exchange ladder's cancelled poles, the contour, normalization and reality, spin, size consistency, the SOX limit, G0W0 from (H), notes Eqs. 261-262, upfolding, the real axis with its merge, drop and refusals, the pair weights of near levels) and against the backend (P^(1) and M^(1) at every boson point, Sigma^(1) and G^(1) at the boson grid's rate, a hot dimer for the Bose function)
+pytest test_hedin_closed_forms_cycle1.py  # 14 s on one thread

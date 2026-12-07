@@ -3701,3 +3701,35 @@ HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # (MB of 1e6 bytes, the workstation's budget), the run is refused.
 HEDIN_MEMORY_ARRAYS = 10
 HEDIN_MAX_MEMORY_MB = 4000
+
+# The closed forms of the Hedin cycles (`SingleReference.HedinCycles.closed_forms`).
+# CLOSED_FORMS_CONFLUENT_PAIR: a pair of start levels whose Matsubara denominator i Omega_m + x_b - x_a is smaller than
+# this (in Hartree) takes the confluent weight -beta f (1 - f), as the backend's model line does
+# (`matsubara.backend.Line.model_pair_weights`, which uses 1e-12). The closed forms must use the same rule to agree
+# with the backend to rounding: the term lives at Omega_m = 0 alone and is about 1e-5 of P there at the IP panel's
+# beta (beta gap / 2 = 15, kickoff check of 2026-12-07).
+CLOSED_FORMS_CONFLUENT_PAIR = 1e-12
+# CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
+# equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
+# and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and
+# Ar/6-31G, so 1e-10 merges them and keeps apart any two that a root or a residue can tell apart.
+CLOSED_FORMS_POLE_MERGE = 1e-10
+# CLOSED_FORMS_RANK_TOL: upfolding factorizes each residue matrix by its singular values and keeps those above this
+# fraction of the largest. The residues of Sigma^(1) have rank one at each pole e_k - Omega_S (notes Eq. 261: the right
+# bracket of V_S is (pk|t_S), the GW term's own factor, so s G_S - V_S = (pk|t_S) [s (t_S|kq) - V_S's left bracket]),
+# the rest of their singular values rounding. The confluent residues at finite beta have rank 2 or 4 (H2/6-31G).
+# The same fraction marks a dark pole of the response (`Cycle1.T_poles`): one whose residue in M - 1 is below it
+# relative to the largest, an excitation whose transition density has no overlap with the factors.
+CLOSED_FORMS_RANK_TOL = 1e-13
+# CLOSED_FORMS_REAL_TOL: a pole or a pp residue of a closed-form self-energy counts as real when its imaginary part is
+# below this (Hartree). A stable start's poles come out of the non-Hermitian pair-space eigensolver real to rounding
+# (below 1e-14 Ha on the dimer, H2/6-31G and He/cc-pVDZ), a TDHF instability (MgO/6-31G) gives a purely imaginary pair
+# at +-0.0201i Ha. The quasiparticle root needs real poles and residues (Ha^2 for these), so a self-energy with any
+# above this has none, and at T = 0 such a response pole stops Delta Sigma^(1) (`Cycle1.sigma`).
+CLOSED_FORMS_REAL_TOL = 1e-8
+# CLOSED_FORMS_RESIDUE_TOL: the real axis of a closed form drops the pp residues below this fraction of the largest
+# before a root search. Symmetry-forbidden poles carry residues of rounding (1e-30 on H2O/6-31G's HOMO), and below each
+# lies a true root within 1e-32 Ha of the pole whose weight Z (about 1e-33) floating point cannot resolve: the pole-sum
+# solver read one as Z = 0.95 and kept it over the quasiparticle (2026-12-07). Dropped residues move a root by less than
+# their size over its distance to their poles, below 1e-10 Ha on the panel.
+CLOSED_FORMS_RESIDUE_TOL = 1e-12
