@@ -539,6 +539,20 @@ def check_numerics():
                                       HEDIN_BOSON_BOX_RATIO * M2),
                 "beta_gap = 30 and box_span = 2: beta = 30 / gap and a box of twice the span of the start's levels",
                 f'beta {g2.beta:.3f}, span {span:.3f} Ha, {g2}')
+    r4 = MatsubaraBackend(hubbard_dimer(1.0, 1.0), 'H',
+                          Numerics(hedin=dict(beta_gap=30.0, box_span=2.0, boson_box_ratio=4))).grids
+    ok &= check(r4.m_vertex == M2 and r4.m_boson < g2.m_boson
+                and r4.m_boson == max(int(np.ceil(r4.beta * HEDIN_OMEGA_CUTOFF / (2 * np.pi) - 1e-12)), 4 * M2),
+                'boson_box_ratio = 4: m_boson follows the ratio given (below the default 8), the box as before',
+                f'{r4} against {g2}')
+    refused = []
+    for bad in (0, 2.5, -4):
+        try:
+            Numerics(hedin=dict(boson_box_ratio=bad))
+        except ValueError:
+            refused.append(bad)
+    ok &= check(refused == [0, 2.5, -4], 'boson_box_ratio refuses a ratio that is not a positive whole number',
+                f'refused {refused}')
     # a molecule whose span is not its gap (on the dimer above they are equal, so a box by the gap would pass too)
     mf = scf.RHF(gto.M(atom='He 0 0 0', basis='cc-pvdz', verbose=0)).run(conv_tol=1e-12)
     he = MatsubaraBackend(from_pyscf(mf, 'He/cc-pVDZ', spin_adapted=True), 'HF',

@@ -626,9 +626,11 @@ there they return the inverse of a nearly singular matrix, unflagged.
   and `box_gap` (`HEDIN_BOX_GAP` = 1.8, the vertex box, whose transfers reach that many times the start's
   gap: m_vertex = n_vertex = round(β·box_gap·gap/2π), 16 at the default β), or `box_span` (None by default),
   which sets the box to that many times the span of the start's levels (its highest level minus its lowest)
-  in place of `box_gap`. m_boson is kept at `HEDIN_BOSON_BOX_RATIO` = 8 times
-  m_vertex at least (on H2 the routes' identities lose a factor 10 when the box is a quarter of the boson
-  grid), and n_fermion at n_vertex at least. `n_fermion`, `n_vertex`, `m_boson` and `m_vertex` given as
+  in place of `box_gap`. m_boson is kept at `boson_box_ratio` times m_vertex at least (`HEDIN_BOSON_BOX_RATIO` = 8
+  by default, since on H2 the routes' identities lose a factor 10 when the box is a quarter of the boson grid. For
+  the quasiparticles 4 is the floor measured: it moved those of cycle 2 by at most 1.4 meV on He/cc-pVDZ and
+  0.5 meV on Ne/6-31G at half the time, while the 15 Ha cutoff alone moved Ne's HOMO−1 by 15 meV), and
+  n_fermion at n_vertex at least. `n_fermion`, `n_vertex`, `m_boson` and `m_vertex` given as
   counts override the cutoffs and are taken as given, so the two rules then hold only between the counts
   that follow the cutoffs, and a box from `box_gap` or `box_span` that does not fit an explicit grid is
   refused (`Grids.from_section` also refuses `box_span` without the span, which the backend always gives). Keep
@@ -729,8 +731,8 @@ non-negative integer, that reaches the highest occupied orbital or a core orbita
 splits a degenerate level (closer than `QP_DEGENERACY_TOL`), or that comes with a mean field without
 occupations. The Matsubara backend refuses an
 unknown `w_order`, an `n_workers` that is not None or a positive integer, a `hedin` section (or `Grids`)
-with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a
-vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
+with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a `boson_box_ratio` that is
+not a positive whole number, a vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
 degenerate and half filled), and through `check_cycles` the cycles it has no tangents for (any scheme beyond
 cycle 3, a `NotImplementedError`), before any cycle. Before a run of two or
@@ -826,7 +828,7 @@ covariance (to 1e-16), the SG cycle-2 difference (in either reading of W) and th
 starts (with W(4,1), and the printed W(1,4) breaking it wherever P^(2) is not symmetric), the kernels at
 fixed form against finite differences (to 2e-9), cycle-based Γ/W equal to cycle-based I/L at cycle 2,
 `w_order` changing neither the cycle-1 tangents nor the kernels at fixed form, the `hedin` section (`box_span`
-on He/cc-pVDZ too, whose span of 3.44 Ha is not its gap of 2.31 Ha) and the flag, the triangles at Ω ≠ 0 on the cycle-1 line against brute-force sums (to 1e-9, limited by
+on He/cc-pVDZ too, whose span of 3.44 Ha is not its gap of 2.31 Ha, and `boson_box_ratio` 4 with its refusals) and the flag, the triangles at Ω ≠ 0 on the cycle-1 line against brute-force sums (to 1e-9, limited by
 the brute force's window), and the start from the reference mean field (N2/STO-3G's HF start equal to the
 RHF's levels to 8e-14 Ha in both spin forms, where the core Hamiltonian's aufbau density leads the same SCF to
 a symmetry-broken solution, and a reference with wrong levels raising `'hedin_start_off_reference'` in the

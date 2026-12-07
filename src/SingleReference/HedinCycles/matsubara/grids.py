@@ -36,12 +36,12 @@ class Grids:
         (gap the start line's, in Hartree), and every count the section leaves unset from its cutoffs:
         m_vertex = round(beta box / (2 pi)) (at least 1), the box being box_gap gap, or box_span span when the
         section gives box_span (span the start's highest level minus its lowest, in Hartree), n_vertex = m_vertex,
-        m_boson the least with 2 pi m_boson / beta >= omega_cutoff and at least HEDIN_BOSON_BOX_RATIO m_vertex,
+        m_boson the least with 2 pi m_boson / beta >= omega_cutoff and at least boson_box_ratio m_vertex
+        (HEDIN_BOSON_BOX_RATIO = 8 unless the section sets it),
         and n_fermion the least with (2 n_fermion + 1) pi / beta >= nu_cutoff and at least n_vertex. Counts the
         section gives are taken as given, so those rules then hold only between the counts that follow the
         cutoffs. A box that does not fit inside a given grid is refused, naming the counts to set, and box_span
         without a span is refused."""
-        from src.Base.numerics.constants import HEDIN_BOSON_BOX_RATIO
         beta = float(hedin.beta if hedin.beta is not None else hedin.beta_gap / gap)
         if hedin.box_span is not None:
             if span is None or not span > 0:
@@ -53,7 +53,7 @@ class Grids:
         m_vertex = hedin.m_vertex or max(1, int(round(beta * box / (2 * np.pi))))
         n_vertex = hedin.n_vertex or m_vertex
         m_boson = hedin.m_boson or max(int(np.ceil(beta * hedin.omega_cutoff / (2 * np.pi) - 1e-12)),
-                                       HEDIN_BOSON_BOX_RATIO * m_vertex)
+                                       int(hedin.boson_box_ratio) * m_vertex)
         n_fermion = hedin.n_fermion or max(int(np.ceil((beta * hedin.nu_cutoff / np.pi - 1) / 2 - 1e-12)),
                                            n_vertex, 1)
         if m_vertex > m_boson or n_vertex > n_fermion:

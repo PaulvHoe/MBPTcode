@@ -3503,9 +3503,12 @@ HEDIN_BSE_MAX_ITER = 300
 # HEDIN_OMEGA_CUTOFF (Ha) the boson grid, m_boson the least with 2 pi m_boson / beta >= it, and HEDIN_BOX_GAP
 # the vertex box, whose transfers reach HEDIN_BOX_GAP times the start's gap (m_vertex = n_vertex =
 # round(beta HEDIN_BOX_GAP gap / (2 pi)), 16 at the default beta). Two rules hold the counts: m_boson at least
-# HEDIN_BOSON_BOX_RATIO m_vertex (a transfer near the boson grid's edge loses the internal frequencies whose
-# partner leaves the grid, and the two routes lose them differently: on H2 the SG difference identity misses
-# by 2.3e-4, 1.2e-3 and 2.9e-3 for m_vertex = 4, 8 and 16 with m_boson = 32), and n_vertex >= m_vertex (mirroring
+# HEDIN_BOSON_BOX_RATIO m_vertex, or Numerics.hedin.boson_box_ratio m_vertex when a run sets it (a transfer near
+# the boson grid's edge loses the internal frequencies whose partner leaves the grid, and the two routes lose them
+# differently: on H2 the SG difference identity misses by 2.3e-4, 1.2e-3 and 2.9e-3 for m_vertex = 4, 8 and 16
+# with m_boson = 32. A ratio of 4 moved the cycle-2 quasiparticles by at most 1.4 meV on He/cc-pVDZ and 0.5 meV
+# on Ne/6-31G at half the time, and the 15 Ha cutoff alone moved Ne's HOMO-1 by 15 meV, so 4 is the floor
+# measured), and n_vertex >= m_vertex (mirroring
 # a vertex shears its box by up to m_vertex, and the asymmetry of P^(2) this leaves, where P^(2) should be
 # symmetric, falls as n_vertex grows: 1.5e-3, 8e-5 and 6e-6 for n_vertex = 4, 8 and 16 with m_vertex = 4), equal by
 # default because a wider fermionic box buys nothing for the SG schemes (H2/6-31G from (HF), SG-I/L cycle 2 at

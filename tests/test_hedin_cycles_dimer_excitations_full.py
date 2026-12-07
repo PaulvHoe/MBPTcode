@@ -20,17 +20,16 @@ holds two electrons too: the site energies break the particle-hole symmetry, not
 
 Every row also asserts the slope of d_chi from U = 0.1 to 0.05 within CHI_SLOPE_TOL, and reports the second: the
 vertex box leaves a U^2 part in chi^(2) whose share grows as U falls (SG-I/L's singlet on the asymmetric dimer from
-(HF): 2.75
-and 2.59, cycle-based I/L's triplet from (HF): 2.92 and 2.71), while the poles and centroids, which the box moves
-less, keep their order at every U. Since 2026-12-04 d_chi is measured against the exact response at the cycles' beta
-and the start's chemical potential (chi_T, the fast file's thermal_reference), not at zero temperature: the d_chi
-slopes quoted here were measured against the zero-temperature response, whose thermal floor (about 4.3e-8 in
-chi / U) lowers the second slopes most, and this file has not been rerun since.
+(HF): 2.74 and 2.58, cycle-based I/L's triplet from (HF): 2.92 and 2.78), while the poles and centroids, which the box
+moves less, keep their order at every U. Since 2026-12-04 d_chi is measured against the exact response at the cycles'
+beta and the start's chemical potential (chi_T, the fast file's thermal_reference), not at zero temperature. The d_chi
+slopes quoted here are against chi_T (ADA job 1271839 at 54ebb6d). Against the zero-temperature response they were
+2.75 and 2.59, and 2.92 and 2.71, its thermal floor (about 4.3e-8 in chi / U) lowering the second slopes most.
 
 Run: python tests/test_hedin_cycles_dimer_excitations_full.py, or under pytest, on ADA: cycles 1 and 2 of one run take
 61 s for cycle-based I/L, 72 s for cycle-based Gamma/W and 2 s for an SG scheme on the workstation (measured on the
 asymmetric dimer from (HF) at U = 0.1, one thread), the file makes 19 cycle-based runs, and its one whole run took
-2019 s on one thread on ADA (job 1266733).
+2067 s on one thread on ADA (job 1271839, 2019 s in job 1266733).
 """
 import os
 import sys
@@ -46,8 +45,8 @@ from test_hedin_cycles_dimer_excitations import (CHANNELS, NAMES, SLOPE_TOL, che
 
 #: the three U
 US = (0.1, 0.05, 0.025)
-#: the slope of d_chi from U = 0.1 to 0.05 may miss its order by this much (measured up to 0.25: SG-I/L's singlet on
-#: the asymmetric dimer from (HF), 2.75, the vertex box's U^2 part)
+#: the slope of d_chi from U = 0.1 to 0.05 may miss its order by this much (measured up to 0.26: SG-I/L's singlet on
+#: the asymmetric dimer from (HF), 2.74 against chi_T, the vertex box's U^2 part)
 CHI_SLOPE_TOL = 0.35
 #: cycle-based Gamma/W's chi^(2) against cycle-based I/L's, relative to the cycle-2 change of cycle-based I/L (measured
 #: 2.6e-11 to 1.3e-6)

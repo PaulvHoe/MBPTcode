@@ -73,8 +73,8 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
                                          XC_GRID_LEVEL, XC_GRID_LEVEL_UNRECORDED)
 from src.Base.numerics.constants import (WALK_GROUND_MAX_CYCLE, WALK_GROUND_TRUST_BOHR)
 from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTION
-from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL,
-                                         HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_PADE_POINTS,
+from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER,
+                                         HEDIN_BSE_TOL, HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_PADE_POINTS,
                                          HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL)
 from src.Base.numerics.constants import (ORBITAL_MULTIPLIER_MAX_ITER,
                                          ORBITAL_MULTIPLIER_RESIDUAL_TOL,
@@ -498,7 +498,9 @@ class HedinNumerics:
     frequency-dependent part, n in [-n_vertex, n_vertex) and transfers |m| <= m_vertex) in units of the start's
     gap, or, when box_span is given (None by default), box_span times the span of the start's levels (its
     highest level minus its lowest): cycle 2's quasiparticles need about 2, measured in milestone 4 (the reasons
-    of HEDIN_BOX_GAP). n_fermion, n_vertex, m_boson, m_vertex: counts that
+    of HEDIN_BOX_GAP). boson_box_ratio: the least m_boson / m_vertex of the grid rule (HEDIN_BOSON_BOX_RATIO = 8
+    by default, 4 the floor measured for the quasiparticles, see the constant). n_fermion, n_vertex, m_boson,
+    m_vertex: counts that
     override the cutoffs when given (None follows the cutoffs), taken as given: the rules that tie the counts
     to each other (Grids.from_section) hold only for counts that follow the cutoffs. bse_tol, bse_max_iter: the
     GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
@@ -516,6 +518,7 @@ class HedinNumerics:
     omega_cutoff: float = HEDIN_OMEGA_CUTOFF
     box_gap: float = HEDIN_BOX_GAP
     box_span: Optional[float] = None
+    boson_box_ratio: int = HEDIN_BOSON_BOX_RATIO
     n_fermion: Optional[int] = None
     n_vertex: Optional[int] = None
     m_boson: Optional[int] = None
@@ -547,6 +550,9 @@ class HedinNumerics:
                 continue
             if not finite_positive(value) or int(value) != value:
                 raise ValueError(f'hedin.{name}={value!r}: a positive count')
+        if not finite_positive(self.boson_box_ratio) or int(self.boson_box_ratio) != self.boson_box_ratio:
+            raise ValueError(f'hedin.boson_box_ratio={self.boson_box_ratio!r}: a positive whole number, the least '
+                             f'm_boson / m_vertex of the grid rule (HEDIN_BOSON_BOX_RATIO = 8 by default)')
         if self.factor_cut is not None and not (finite_positive(self.factor_cut) and self.factor_cut < 1):
             raise ValueError(f'hedin.factor_cut={self.factor_cut!r}: None (every factor) or a fraction in (0, 1)')
         if self.qp_pade_points < 4:
