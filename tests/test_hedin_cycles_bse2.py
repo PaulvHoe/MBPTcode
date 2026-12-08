@@ -58,13 +58,16 @@ on a model line, whose sums are exact. The checks:
 5. The schemes: the kernels of both cycle-based schemes at cycle 2 from (HF), delta(Sigma_H + S_1) / delta G with S_1
    on the I/L route (il_level) and on the Gamma/W route (gw_level), minus the second-order kernel
    delta(Sigma_H + Sigma_x + Sigma_c^(2)) / delta G, projected at m = 0 and 1 on the HF line of H2/6-31G with the
-   interaction scaled by lambda = 0.1, 0.05 and 0.025 (System.scaled, the start rerun), at M = 32: the difference
-   scales as lambda^3, read from the extrapolated slope 2 s_2 - s_1 (s_1 and s_2 the slopes of log difference against
-   log lambda between successive lambda) within SLOPE_TOL of 3. Measured for both routes: 8.3e-6, 1.1e-6 and 1.4e-7,
-   slopes 2.92 and 2.96, extrapolated 3.00. The two routes differ at lambda^2 by their cut (reported: 5.1e-4 of the
-   second-order part at lambda = 0.1, falling with the grid, 1.3e-7 at M = 32 and 1.9e-8 at M = 64).
+   interaction scaled by lambda = 0.1, 0.05 and 0.025 (System.scaled, the start rerun), at M = 32 with a boson grid
+   of m_boson = 128 (SCHEMES_M_BOSON, where the projection's grids take 2 M): the difference scales as lambda^3, read
+   from the extrapolated slope 2 s_2 - s_1 (s_1 and s_2 the slopes of log difference against log lambda between
+   successive lambda) within SLOPE_TOL of 3. Measured for both routes: 8.2e-6, 1.1e-6 and 1.4e-7, slopes 2.92 and
+   2.96, extrapolated 3.00. At m_boson = 64 the slopes were the same, while the boson grid's cut left a lambda^2 part in
+   the Gamma/W route's difference, 5.2 % of it at lambda = 0.025 by the coefficients of tests/coupling_orders.py
+   (0.73 % at 128). The two routes differ at lambda^2 by their cut (reported: 1.8e-8 at lambda = 0.1, 6.9e-5 of the
+   second-order part, against 1.3e-7 and 5.1e-4 at m_boson = 64).
 
-Run: python tests/test_hedin_cycles_bse2.py (50 s and 1.4 GB on one thread), or under pytest.
+Run: python tests/test_hedin_cycles_bse2.py (53 s and 1.5 GB on one thread), or under pytest.
 """
 import functools
 import os
@@ -101,6 +104,10 @@ SPIN_TOL = 1e-11
 #: the extrapolated slope of the schemes' difference may miss lambda^3 by this much (as tests/test_hedin_cycles_tier2)
 SLOPE_TOL = 0.12
 LAMBDAS = (0.1, 0.05, 0.025)
+#: check 5's boson grid, four times its fermion grid M = 32 where the projection's grids take 2 M: at m_boson = 64 the
+#: boson grid's cut leaves a lambda^2 part in the Gamma/W route's difference, 5.2 % of it at lambda = 0.025 by the
+#: coefficients of tests/coupling_orders.py, which falls 7 to 8 times per doubling of m_boson (0.73 % at 128)
+SCHEMES_M_BOSON = 128
 
 
 @functools.lru_cache(maxsize=None)
@@ -126,8 +133,8 @@ H2 = ('H 0 0 0; H 0 0 0.74', '6-31g')
 H2O = ('O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587', 'sto-3g')
 
 
-def grids(beta, M, m_vertex=2):
-    return Grids(beta=beta, n_fermion=M, n_vertex=M, m_boson=2 * M, m_vertex=m_vertex)
+def grids(beta, M, m_vertex=2, m_boson=None):
+    return Grids(beta=beta, n_fermion=M, n_vertex=M, m_boson=m_boson or 2 * M, m_vertex=m_vertex)
 
 
 def second_order_correlation(alg):
@@ -355,7 +362,7 @@ def check_schemes():
     diffs = {'cycle-based I/L': [], 'cycle-based Gamma/W': []}
     routes, second = [], []
     for lam in LAMBDAS:
-        alg = MatsubaraBackend(system.scaled(lam), 'HF', grids(60.0, 32, m_vertex=1))
+        alg = MatsubaraBackend(system.scaled(lam), 'HF', grids(60.0, 32, m_vertex=1, m_boson=SCHEMES_M_BOSON))
         S0 = start_level(alg, 'HF')
         S_il, S_gw, S_c2 = il_level(alg, S0), gw_level(alg, S0), second_order_correlation(alg)
 

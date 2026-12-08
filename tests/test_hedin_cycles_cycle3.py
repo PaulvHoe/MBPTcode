@@ -73,7 +73,7 @@ and a vertex tangent's part on the vertex box in the self-energy and the polariz
    any work, each by its own message, and the cycle-based schemes' hartree='linearized' at cycle 3, whose kernels at a
    copy of the line never reach the linearized line, passes validate (cycle 3 of the cycle-based schemes is stage
    D's, tests/test_hedin_cycles_cycle3_kernels.py).
-10. The memory model of three cycles on H2/6-31G (N = 4, N_aux = 10) at test_hedin_cycles_tier2's grids: the
+10. The memory model of three cycles on H2/6-31G (N = 4, N_aux = 10) at Tier 2's grids until 2026-12-08: the
    second-order arrays (second_order_bytes, 0.72 GB) and, for a cycle-based scheme, the inner BSE's Krylov basis and
    nested blocks (MatsubaraBackend._inner_gmres_bytes, 0.49 GB: 61 vectors, 0.33 GB, and 0.17 GB of blocks) are
    counted, each asserted at its size (the model's totals are 40, 755 and 1248 MB for two cycles, three SG cycles and
@@ -551,7 +551,8 @@ def check_cycle_limits():
 
 def check_memory_three_cycles():
     """The memory model of three cycles: the second-order arrays (second_order_bytes, 0.72 GB on H2/6-31G at
-    test_hedin_cycles_tier2's grids) and, for a cycle-based scheme, the inner BSE's
+    beta = 20 / Ha, n_fermion = m_boson = 32, n_vertex = 8, m_vertex = 4, test_hedin_cycles_tier2's grids until
+    2026-12-08) and, for a cycle-based scheme, the inner BSE's
     (MatsubaraBackend._inner_gmres_bytes) are counted, check_memory refuses by them, and a refusal leaves the model as
     it was."""
     from src.Base.utils.parallel import memory

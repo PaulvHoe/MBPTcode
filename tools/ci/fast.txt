@@ -580,7 +580,7 @@ pytest test_hedin_cycles_screening_option.py  # 23 s on one thread
 # the Hedin cycles' speed-ups: the tangent engine's contractions as products, the Coulomb factors cut on the responses only, the transfers over workers bitwise (forked and threaded) and a failing transfer, transfer_workers, the refusals, the transfers -m filled from +m case by case, the blocks of boson frequencies
 pytest test_hedin_cycles_speedups.py  # 22 to 27 s on one thread (two forked workers for a few seconds), 36 s under the tier on ADA at b12ade0 (two BLAS threads, where its backends without n_workers fork two workers too)
 # the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
-pytest test_hedin_cycles_tier2.py  # 19 s on one thread
+pytest test_hedin_cycles_tier2.py  # 38 s on one thread (19 s at m_boson = 32, before 2026-12-08)
 # the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)
 pytest test_hedin_cycles_one_electron.py  # 26 to 44 s on one thread, 43 s under the tier on ADA at b12ade0 (job 1261608)
 # the Hedin cycles' size consistency (two H2/STO-3G 50 and 100 bohr apart), moved from the slow tier (about a minute before the speed-ups)
@@ -590,12 +590,14 @@ pytest test_hedin_cycles_cycle3.py  # 43 s on one thread
 # the Hedin cycles' cycle 3 of the cycle-based schemes (milestone 5, stage D): the general second-order engine against finite differences at O = 0 and its symmetry at O != 0, the cycle-3 kernel (inner GMRES) against finite differences, the mirrored transfers, forked workers bitwise, the two cycle-based routes at cycle 3 and the shift w + O
 pytest test_hedin_cycles_cycle3_kernels.py  # 40 s on one thread (two forked workers for a few seconds)
 # the Hedin cycles against BSE(2)@HF at kernel level (milestone 6): the particle-hole projection of the second-order kernel from (HF) against SecondOrderKernel's A(2)(+-i Omega_m) and B(2) (singlet, triplet, H2/6-31G and H2O/STO-3G, extrapolated in the grids), its TDHF part, and the cycle-based schemes' cycle-2 kernels through lambda^2
-pytest test_hedin_cycles_bse2.py  # 50 s on one thread
+pytest test_hedin_cycles_bse2.py  # 53 s on one thread
 # the Hedin cycles' density responses (milestone 6, stage A): cycle 1 against the Casida forms of TDHF and the RPA, SG-I/L's responses from the cycles' tangents against the tangent engine, the identities at lambda = 1 and Tier 2 of the successive cycles' changes and the schemes' differences
-pytest test_hedin_cycles_responses.py  # 32 s on one thread
+pytest test_hedin_cycles_responses.py  # 40 s on one thread
 # the Hedin cycles' excitation energies (milestone 6, stage B): cycle 1's AAA poles on both routes against the Casida roots of TDHF and the RPA with their strengths, MgO's imaginary mode and the sign test, every flag on synthetic responses, the refusals, and cycle 2 of the SG schemes on H2/6-31G from (HF)
 pytest test_hedin_cycles_excitations.py  # 10 s on one thread
 # the Hedin cycles' excitations on the half-filled Hubbard dimer (milestone 6, stage C): singlet and triplet (spin_response) against a full CI, cycle 1 of every scheme, cycle 2 of the SG schemes one order up in chi and in the centroid of their poles, SG-I/L's start pole kept with its second pole of -+U/4, the SG pair equal in the spin channel, spin_factors and the refusals, and one electron from (HF): the I/L route's spin response equal to its density response, the Gamma/W route refused
 pytest test_hedin_cycles_dimer_excitations.py  # 24 s on one thread
 # the D(0) proxy of the Hedin cycles on the Hubbard dimer (milestone 6, stage D): static_ratio, r^(1) = 1, the modes kept, the Rayleigh quotient on the symmetric dimer, the definition route, synthetic responses with an unstable mode, r^(2) - 1 as U^2 from (HF) and U from (H), static_ratio_of and its thermal flag, against the exact ratio reported
 pytest test_hedin_cycles_static_ratio.py  # 39 s on one thread
+# the least-squares orders in the coupling (tests/coupling_orders.py, for the order checks that read slopes over scaled couplings): a complex polynomial's coefficients and leading orders per element, noise on the values, lambda^3 / (1 - lambda / R) read at R = 2, 1 and 0.6 and unresolved at 0.3, a 1e-3 lambda^2 part that the slopes miss, white noise that never reads as a lower order and a 5 % lower share under noise, the floor model's c_0 and c_1, a term two orders below p, and the interface with the Student-t bar
+pytest test_coupling_orders.py  # under a second on one thread

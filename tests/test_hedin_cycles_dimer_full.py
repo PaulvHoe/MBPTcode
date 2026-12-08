@@ -2,10 +2,14 @@
 
 As tests/test_hedin_cycles_dimer.py, for cycle-based Gamma/W with the kernel at fixed form K[G^(1), W[G^(1)]]
 (the strict kernel, equal to cycle-based I/L by tests/test_hedin_cycles_matsubara.py 7). The error of
-[G^(2)]^-1 in the bonding orbital against exact diagonalization scales as U^3 from (H) and as U^4 from (HF).
-These need the larger grid of the SG checks (beta = 20, 64 fermionic and 128 bosonic frequencies, a vertex box
-of 16 by 65): on a quarter of it the boson grid's U^2 remainder (7e-8 at U = 0.05) bends the (HF) slope to
-3.68.
+[G^(2)]^-1 in the bonding orbital against exact diagonalization scales as U^3 from (H) and as U^4 from (HF). These
+need the larger grid of the SG checks (beta = 20, 64 fermionic and 128 bosonic frequencies, a vertex box of 16 by
+65): on a quarter of it the boson grid's U^2 remainder (7e-8 at U = 0.05) bends the (HF) slope to 3.68. On the full
+grid the coefficient fits of 2026-12-08 (seven U from 0.15 to 0.025) find the fast file's two remainders in the (HF)
+row: the boson grid's U^2, whose coefficient falls from 4.0e-6 to 5.0e-7 and 6.7e-8 at m_boson = 128, 256 and 512,
+and the transfer box's U^3, from 3.5e-4 to 8.5e-6 and 3.7e-6 at m_vertex = 16, 32 and 64 (at m_boson = 128, both by
+the fit from U^2). At U = 0.05 they are at most 6e-9 and 8e-10 beside an error of 1.4e-7, and the U^2 bends the (HF)
+slope by 0.03 (3.95 at m_boson = 512).
 
 Measured on one thread, each point run alone (35 s from (H), 70 s from (HF)):
 

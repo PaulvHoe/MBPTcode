@@ -14,8 +14,10 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
    on one molecule equals the single molecule's to below 1e-6 (measured 2.7e-7), against above 1e-4 with the
    line (measured 3.8e-4).
 3. Cycle 2 keeps its order of exactness: from 'H' the error against exact diagonalization (the Frobenius norm
-   of [G^(2)]^-1 - [G_exact]^-1 at the four lowest frequencies, beta = 72 / Ha, the default box) scales as
-   lambda^3 for SG-I/L and SG-Gamma/W (extrapolated slopes 2 s_2 - s_1 measured 3.06 and 3.01).
+   of [G^(2)]^-1 - [G_exact]^-1 at the four lowest frequencies, beta = 72 / Ha, the default box, a boson grid of
+   m_boson = 256) scales as lambda^3 for SG-I/L and SG-Gamma/W (extrapolated slopes 2 s_2 - s_1 measured 3.02 and
+   3.00). At m_boson = 128 the boson grid's cut left a lambda^2 part in SG-I/L's error, 3.4 % of it at
+   lambda = 0.025 by the coefficients of tests/coupling_orders.py (0.42 % at 256), and the slopes 3.06 and 3.01.
 4. The option changes cycle 2 at lambda^3 from 'H' and lambda^5 from 'HF' (the Frobenius norm of the difference
    of the two Sigma^(2) at the four lowest frequencies, extrapolated slopes measured 3.00 and 5.00), with lambda
    the scale of the two-electron integrals (v -> lambda v), and cycle 1 not at all: its Hartree term is the
@@ -54,7 +56,10 @@ from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 
 COLD = Grids(beta=80.0, n_fermion=128, n_vertex=8, m_boson=128, m_vertex=8)
-EXACT = Grids(beta=72.0, n_fermion=128, n_vertex=16, m_boson=128, m_vertex=16)
+#: check 3's grids, the default box at beta = 72 / Ha with a boson grid of 256: at m_boson = 128 its cut leaves a
+#: lambda^2 part in SG-I/L's error, 3.4 % of it at lambda = 0.025 by the coefficients of tests/coupling_orders.py,
+#: which falls 8 times per doubling of m_boson (0.42 % at 256)
+EXACT = Grids(beta=72.0, n_fermion=128, n_vertex=16, m_boson=256, m_vertex=16)
 SMALL = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
 #: the extrapolated slope may miss its power by this much (measured within 0.06)
 SLOPE_TOL = 0.15

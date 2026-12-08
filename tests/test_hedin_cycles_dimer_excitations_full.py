@@ -20,11 +20,19 @@ holds two electrons too: the site energies break the particle-hole symmetry, not
 
 Every row also asserts the slope of d_chi from U = 0.1 to 0.05 within CHI_SLOPE_TOL, and reports the second: the
 vertex box leaves a U^2 part in chi^(2) whose share grows as U falls (SG-I/L's singlet on the asymmetric dimer from
-(HF): 2.74 and 2.58, cycle-based I/L's triplet from (HF): 2.92 and 2.78), while the poles and centroids, which the box
-moves less, keep their order at every U. Since 2026-12-04 d_chi is measured against the exact response at the cycles'
-beta and the start's chemical potential (chi_T, the fast file's thermal_reference), not at zero temperature. The d_chi
-slopes quoted here are against chi_T (ADA job 1271839 at 54ebb6d). Against the zero-temperature response they were
-2.75 and 2.59, and 2.92 and 2.71, its thermal floor (about 4.3e-8 in chi / U) lowering the second slopes most.
+(HF): 2.74 and 2.58, cycle-based I/L's triplet from (HF): 2.92 and 2.78), while the poles and centroids, which the
+box moves less, keep their order at every U. The coefficient fits of 2026-12-08 (seven U from 0.15 to 0.025) put
+that part on the box's fermion side, as in the fast file: on the asymmetric dimer from (HF) the U^2 coefficient of
+d_chi (the fit from U^2) falls 4.2 to 4.6 times from n_vertex = 32 to 64 in the SG rows (3.79e-4 to 9.0e-5 in
+SG-I/L's singlet) and 6.0 and 6.3 times from 16 to 32 in cycle-based I/L's, while m_boson = 256 moves it by under
+0.4 %. The centroid of SG-I/L's (HF) singlet on the asymmetric dimer carries a U^2 part too, 1.8 % of its error at
+U = 0.025 (c_2 = 8.2e-6 at 154 standard errors), which m_boson = 256 lowers to 2.7e-6 (19 standard errors, under the
+fit's bar), a fall of 3.1 where the boson grid's cut falls about 8 times elsewhere, and n_vertex = 64 to 5.6e-6 (12
+standard errors): the boson grid is its source on the evidence of one doubling, and the vertex box moves it too.
+Since 2026-12-04 d_chi is measured against the exact response at the cycles' beta and the start's chemical potential
+(chi_T, the fast file's thermal_reference), not at zero temperature. The d_chi slopes quoted here are against chi_T
+(ADA job 1271839 at 54ebb6d). Against the zero-temperature response they were 2.75 and 2.59, and 2.92 and 2.71, its
+thermal floor (about 4.3e-8 in chi / U) lowering the second slopes most.
 
 Run: python tests/test_hedin_cycles_dimer_excitations_full.py, or under pytest, on ADA: cycles 1 and 2 of one run take
 61 s for cycle-based I/L, 72 s for cycle-based Gamma/W and 2 s for an SG scheme on the workstation (measured on the

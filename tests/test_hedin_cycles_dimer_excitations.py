@@ -18,10 +18,18 @@ Fock states (exact_thermal). The cycles' responses are finite-temperature ones, 
 response d_chi would hold their thermal part, a floor of about 4.3e-8 at m = 0 that no cycle removes (beta f (1 - f)
 with f = exp(-20) the occupation of a level 1 Ha from mu), which flattens the slopes once the cycles' own error
 comes near it. A slope is log2 of an error at U = 0.1 over the same error at U = 0.05. Half filling, beta = 20 / t,
-and n_fermion = 64, m_boson = 128 and a vertex box of 32 fermionic frequencies by 32 transfers. The grids leave a U^2
-part in chi^(2) that falls as the box grows: the slope of SG-I/L's singlet d_chi from (HF) is 2.1, 2.5, 2.8 and 2.9 at
-n_vertex = 8, 16, 32 and 64, that of the cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C
-prototypes against the zero-temperature response, in ~/Documents/Soft mode GW/hedin_cycles_2026-11/m6_stage_c).
+and n_fermion = 64, m_boson = 128 and a vertex box of 32 fermionic frequencies by 32 transfers. The grids leave a
+U^2 part in chi^(2) that falls as the box grows: the slope of SG-I/L's singlet d_chi from (HF) is 2.1, 2.5, 2.8 and
+2.9 at n_vertex = 8, 16, 32 and 64, that of the cycle-based schemes 2.4 at 8 and 2.9 at 32 (measured in the stage C
+prototypes against the zero-temperature response, in ~/Documents/Soft mode GW/hedin_cycles_2026-11/m6_stage_c). The
+coefficient fits of 2026-12-08 (tests/coupling_orders.py: sum_k c_k U^k fitted to each element at seven U from 0.15
+to 0.025) put that part on the box's fermion side, n_vertex. In SG-I/L's singlet d_chi from (HF) its coefficient is
+2.7e-3, 4.4e-4, 9.9e-5 and 1.5e-5 at n_vertex = 16, 32, 64 and 128 (the last at n_fermion = 128, the fit from U^2),
+4 to 7 times less per doubling, while n_fermion = 128 alone lowers it by 9 % and m_vertex = 64 or m_boson = 512 by
+under 1 %. At these grids it holds 26 % of that d_chi at U = 0.025, and 4 % to 7 % in the other (HF) cycle-2 rows.
+The centroid of SG-I/L's (HF) singlet carries a U^2 part of 1.6 % that the boson grid sets (its coefficient 6.3e-6
+at 61 standard errors at m_boson = 128, unmoved by the vertex box and n_fermion, and under the fit's bar at 256 and
+512, 6.3e-7 at 7 and 7.4e-8 at 1 standard error).
 
 1. Cycle 1 of every scheme is the start's response in both channels: the poles sqrt(4 + 2U) and sqrt(4 - 2U) (TDHF,
    from (HF)), sqrt(4 + 4U) and 2 (the RPA, from (H), whose triplet kernel vanishes), each with the strength

@@ -12,9 +12,17 @@ Lehmann G of `ExactSelfEnergy`. The slope between U = 0.1 and 0.05 must be the s
 beta = 20: the start gap 2t keeps the thermal error near exp(-20). The grids are small (n_fermion = 64,
 m_boson = 128, n_vertex = 8, m_vertex = 32: the dimer at half filling has a symmetric P^(2) whatever the box's
 shape), and the transfer box and the boson grid converge as their cutoffs cubed thanks to the tails of
-backend._three_point_sigma. The slopes then carry the next order of each
-scheme (the U^5 term of SG-I/L, about -0.06 U^5, makes its slope 3.9) and the boson grid's U^2 remainder (3e-9
-at U = 0.05).
+backend._three_point_sigma. The slopes then carry the next order of each scheme (from (H), the U^5 term of SG-I/L,
+about -0.06 U^5, makes its slope 3.9) and two remainders of the grids, which the coefficient fits of 2026-12-08
+separate in the (HF) cycle-2 rows (tests/coupling_orders.py: sum_k c_k U^k fitted to the error at each frequency,
+at seven U from 0.15 to 0.025). At half filling the next order bends the (HF) slopes by 0.05 (SG-I/L, whose U^5
+term is -0.72 U times its U^4 term) and 0.08 (SG-Gamma/W, -1.07 U). The
+boson grid leaves a U^2 remainder of at most 6e-9 at U = 0.05, whose coefficient falls 8 times per doubling of
+m_boson, and it bends the (HF) slopes by 0.02 to 0.12 more: at m_boson = 512 they read 3.95 (SG-I/L) and 3.92
+(SG-Gamma/W) at half filling and 4.03 and 3.98 off it, against 3.89, 3.90, 3.91 and 3.94 here. The transfer box
+leaves a U^3 remainder of at most 1e-9 at U = 0.05, whose coefficient falls from 3.5e-4 at m_vertex = 16 to
+8.1e-6 at 32 (half-filling SG-I/L at m_boson = 128, the fit from U^2) and lies under the fit's bar from 64 on
+(3.1e-6 at 26 and 2.6e-7 at 2 standard errors), and it moves the slopes by less than 0.02.
 
 Where the dimer report's large box is converged, the coefficients agree with it: SG-Gamma/W from (H) 0.054 U^3
 at U = 0.1 (the report's 0.054), and from (HF) SG-I/L 0.0110 U^4 (0.0108) and SG-Gamma/W 0.0301 U^4 (0.0305).

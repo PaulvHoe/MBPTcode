@@ -62,8 +62,8 @@ def second_order_bytes(N, naux, bosons, transfers, n_box):
     second-order coupling), two of t b N_aux^4 (the second-order polarizability and screening), the first-order vertex
     tangents at every inner transfer, t b N_aux^2 N^2, the self-energy's products, 2 n_box b N_aux^2 N^2, and the
     result twice (BoxVertexTangent and SG-Gamma/W's copy through its vertex, R7), 2 (b + t n_box) N_aux^2 N^2.
-    H2/6-31G at test_hedin_cycles_tier2's grids (N = 4, N_aux = 10): 0.72 GB, where SG-I/L's cycle 3 raised the
-    process's peak resident memory from 0.17 GB (cycle 2) to 0.95 GB."""
+    H2/6-31G at beta = 20 / Ha, n_fermion = m_boson = 32, n_vertex = 8 and m_vertex = 4 (N = 4, N_aux = 10): 0.72 GB,
+    where SG-I/L's cycle 3 raised the process's peak resident memory from 0.17 GB (cycle 2) to 0.95 GB."""
     big = transfers * bosons * naux ** 2
     return 16 * (3 * big * naux * N ** 2 + 2 * big * naux ** 2 + big * N ** 2
                  + 2 * n_box * bosons * naux ** 2 * N ** 2 + 2 * (bosons + transfers * n_box) * naux ** 2 * N ** 2)

@@ -446,17 +446,18 @@ time reversal fills the transfers −m from +m at cycle 3 too (to 8e-16), and th
 grid while the tangent of Σ^(1) is the functional's (7.3e-5 and 2.1e-5 absolute at 16 and 24 fermion
 frequencies, falling as their cube).
 
-Cost, one BLAS thread at test_hedin_cycles_tier2's grids (β = 20 / Ha, 32 fermion and boson frequencies, a box of 8
-by 4): on H2/STO-3G (N = 2, N_aux = 3) cycle 3 takes 0.8 s for SG-I/L and 1.4 s for SG-Γ/W, about 40 times cycles 1
-and 2 together. On H2/6-31G (N = 4, N_aux = 10) SG-I/L's cycle 3 takes 41 s, 570 times cycles 1 and 2, and raises
-the peak resident memory from 0.17 to 0.95 GB. 35 of the 41 s go to the second-order pair densities
-(`SecondTangents._pair2`), whose products with the four-propagator weights are elementwise and do not run as matrix
-products. `check_memory` counts the second-order arrays of a three-cycle run (`second_order.second_order_bytes`,
-0.72 GB on H2/6-31G, with (2 m_vertex + 1)(2 m_boson + 1) N_aux³ N² complex numbers three times and N_aux⁴ twice
-the largest), and the workers with them. For the cycle-based schemes it adds R4's inner GMRES (below): its Krylov
-basis, `HEDIN_BSE_RESTART` + 1 = 61 vectors of (2 m_boson + 1 + (2 m_vertex + 1) 2 n_vertex) N_aux² N² complex
-numbers (0.33 GB a worker on H2/6-31G at these grids), and the nested engine's arrays on N_aux² sources, one of its
-blocks at a time (`MatsubaraBackend._inner_gmres_bytes`). A refused run leaves the backend's model as it was.
+Cost, one BLAS thread at β = 20 / Ha, 32 fermion and boson frequencies and a box of 8 by 4
+(test_hedin_cycles_tier2's grids until 2026-12-08): on H2/STO-3G (N = 2, N_aux = 3) cycle 3 takes 0.8 s for SG-I/L and
+1.4 s for SG-Γ/W, about 40 times cycles 1 and 2 together. On H2/6-31G (N = 4, N_aux = 10) SG-I/L's cycle 3 takes 41 s,
+570 times cycles 1 and 2, and raises the peak resident memory from 0.17 to 0.95 GB. 35 of the 41 s go to the
+second-order pair densities (`SecondTangents._pair2`), whose products with the four-propagator weights are elementwise
+and do not run as matrix products. `check_memory` counts the second-order arrays of a three-cycle run
+(`second_order.second_order_bytes`, 0.72 GB on H2/6-31G, with (2 m_vertex + 1)(2 m_boson + 1) N_aux³ N² complex
+numbers three times and N_aux⁴ twice the largest), and the workers with them. For the cycle-based schemes it adds R4's
+inner GMRES (below): its Krylov basis, `HEDIN_BSE_RESTART` + 1 = 61 vectors of (2 m_boson + 1 + (2 m_vertex + 1) 2
+n_vertex) N_aux² N² complex numbers (0.33 GB a worker on H2/6-31G at these grids), and the nested engine's arrays on
+N_aux² sources, one of its blocks at a time (`MatsubaraBackend._inner_gmres_bytes`). A refused run leaves the
+backend's model as it was.
 
 **Cycle 3 of the cycle-based schemes (milestone 5, stage D).** Cycle 3 applies K2 = δS2/δG at G^(2), and S2 holds a
 vertex solved with the frequency-dependent K1 = δS1/δG (the Γ/W route) or K1 applied to L (the I/L route), so each
@@ -861,7 +862,11 @@ error of [G^(n)]^(−1) in the bonding orbital at the four lowest frequencies (�
 | SG-Γ/W, cycle 2 | 0.054 U³, slope 2.81 | 0.0301 U⁴, slope 3.90 |
 | cycle-based Γ/W, cycle 2 | 0.026 U³, slope 2.79 | 0.021 U⁴, slope 3.92 |
 
-The slopes carry each scheme's next order (SG-I/L from `'H'` has a U⁵ term of about −0.06 U⁵). SG-Γ/W
+The slopes carry each scheme's next order (SG-I/L from `'H'` has a U⁵ term of about −0.06 U⁵) and two remainders
+of the grids, which the coefficient fits of `tests/coupling_orders.py` separate in the `'HF'` rows (2026-12-08, seven
+U from 0.15 to 0.025). The boson grid's U², at most 6e-9 at U = 0.05, bends those slopes by 0.02 to 0.12 (at
+m_boson = 512 they read 3.95 and 3.92 at half filling), and the transfer box's U³, at most 1e-9, moves them by under
+0.02. SG-Γ/W
 from `'H'`, both SG schemes from `'HF'` and the dimer report's own cycle-based kernel K[G^(1), W[h]] (W
 from the start line, built in the test from the algebra) agree with the report's large box to 2 %. SG-I/L
 from `'H'` gives 0.049 U⁴ where the report has 0.034 U⁴. Here it is converged in every cutoff and at
@@ -873,7 +878,7 @@ every scheme just past the RHF crossing (U = 2.0002t, with the largest eigenvalu
 1 at 2.0t and above it there) and at 3t from `'HF'`, every scheme at 8t and both SG schemes at 16t from
 `'H'`. The slow file also asserts that no GMRES stopped short.
 
-`tests/test_hedin_cycles_tier2.py` (fast, 19 s, in spatial orbitals): TEST_PLAN's Tier 2 on small
+`tests/test_hedin_cycles_tier2.py` (fast, 38 s, in spatial orbitals): TEST_PLAN's Tier 2 on small
 molecules, which needs no reference. The two-electron integrals are scaled, v → λv, the start is rerun at
 λ = 0.1, 0.05 and 0.025, and ‖X‖ is the Frobenius norm of X over the four lowest frequencies and all
 orbitals of the run (the spatial orbitals of one spin block, 1/√2 of the spin-orbital norm) (the largest element is not smooth in λ once the element that holds it changes). Then
@@ -883,51 +888,77 @@ the exact ones through v² and v³. The two cycle-based schemes are equal at cyc
 With s₁ the slope of log ‖X‖ against log λ between 0.1 and 0.05 and s₂ the slope between 0.05 and 0.025,
 the extrapolated slope 2s₂ − s₁ removes the next order, and the successive cycles are read from it (within
 0.01 on H2/STO-3G and H2/6-31G). The scheme differences are read from s₂ alone, with a bar that still
-separates their power from the one below, since the two routes' cut enters them one order early: from
-`'H'` SG-I/L against the cycle-based schemes carries a λ² part 1.6e-3 of the cycle's own λ² change on the
-file's grids (s₁ = 2.84, s₂ = 2.71). The measured s₂ run from 2.71 to 2.96 from `'H'` and from 3.93 to 4.01
-from `'HF'`. On He/cc-pVDZ the `'HF'` difference of the SG schemes carries a λ³ part (slopes 3.93 and 3.88),
-reported and not asserted: the transfer box cuts a λ³ term from both schemes
-(next paragraph), and He's box of 4 transfers reaches 1.26 Ha, below its lowest excitation at 1.96 Ha.
-Boxes of 8 and 12 take its extrapolated slope from 3.72 to 3.91 and 3.96 (largest element, on ADA). On ADA the cycle-based schemes on H2/6-31G and He/cc-pVDZ follow the same orders
-(largest element: successive cycles within 0.01, differences extrapolated to 2.96 to 3.01 and 4.00 to
-4.03). Cycle 3 of the SG schemes on H2/STO-3G (milestone 5) runs at λ = 0.05, 0.025 and 0.0125: ‖Σ^(3) − Σ^(2)‖
-scales as λ³ from `'H'` (extrapolated 2.98 for SG-I/L and 3.00 for SG-Γ/W) and as λ⁴ from `'HF'` (4.00 and 4.00), and
-the two schemes differ at cycle 3 one order above cycle 2, as λ⁴ from `'H'` (s₂ = 3.93) and λ⁵ from `'HF'` (s₂ =
-4.78, the routes' cut entering one order early again). SG-I/L's cycle-3 change from `'H'` carries a large λ⁴ part
-(about −4λ relative), so that at cycles 1 and 2's λ it extrapolates to 2.90, and to 2.98 and 2.99 at the smaller
-pairs. A vertex box of 32 frequencies in place of 8 leaves it unchanged to three digits. All four schemes ran to
-cycle 3 at these λ on ADA (job 1263876 at 7972ca7, the largest element at the four lowest frequencies): every
-successive cycle extrapolates to its power (cycle 3 from 2.98 to 3.00 from `'H'` and from 3.99 to 4.00 from `'HF'`),
-the cycle-based schemes differ from the SG schemes at cycle 3 one order above cycle 2 (s₂ = 3.92 from `'H'` and 4.95
-and 5.00 from `'HF'`), and the two cycle-based routes differ at cycle 3 by 1.5e-10 to 1.6e-12 as λ³ (s₂ = 3.12 and
-3.17), as they do at cycle 2, the vertex box's truncation (on the fixed code s₂ = 3.00 and 3.01). The SG pair's
-cycle-3 difference from `'HF'` has there, on the largest element, s₁ = 4.76 and s₂ = 4.36, and the same rows on the
-fixed code (ADA job 1264980 at 18325a8) give the same to two digits (4.77 and 4.36), so the coupling tails were not the
-cause. The pair is two parts. The lag's own effect, SG-Γ/W without its lag minus with it, is λ⁵ (extrapolated 5.00 for
-both norms at m_vertex = 4 and 8, measured on the workstation). The other part is SG-I/L minus SG-Γ/W without its
-lag, which the two routes give equal but for their truncations: it scales as λ³ (9.6e-11 to 1.5e-12 on the largest
-element at m_vertex = 4), falls 8 times when m_boson doubles to 64 and doubles when m_vertex doubles at m_boson = 32,
-so it is the boson grid's cut, met differently by the two routes and growing as the shifted transfers near the grid's
-edge. Below λ = 0.025 that cut is as large as the λ⁵ part, which is what bends the pair's slope. A vertex box of 16 or
-32 fermion frequencies in place of 8 leaves the pair unchanged to three digits.
-Cycle-based cycle 3 takes 84 to 312 s there on 7 workers,
-about 1 s for the SG schemes.
+separates their power from the one below. The boson grid's cut enters the `'HF'` differences one order early,
+and from `'H'` SG-I/L against the cycle-based schemes nears λ³ slowly (s₁ = 2.84, s₂ = 2.71, 2s₂ − s₁ = 2.59).
+Its slope between neighbouring λ falls to 2.68 and rises again to 2.86 between λ = 0.0175 and 0.0125, and the
+coefficient fits find no λ² part above 1 % of it: fitted element by element from λ² on λ = 0.075 to 0.0125
+(m_boson = 32), it reads the order, with c₂ at 0.13 % of the difference at λ = 0.0125 and 3.7 standard errors. On
+those λ its norm is Kλ³(1 + aλ + bλ²) within 5e-4, with K = 1.29e-2, a = −9.9 and b = 57, and a λ² term fitted beside
+these
+three takes −0.45 % of the fitted norm at λ = 0.0125, a sign that a norm's lowest order cannot have. Over all eleven
+couplings from 0.15 that norm fit misses by up to 2 % and its λ² term takes +6.2 %, and on the seven couplings from
+0.15 the element fit reads 'unresolved' (c₂ at 1.1 % and 4 standard errors).
+The measured s₂ run from 2.71 to 2.96 from `'H'` and from 3.93 to 4.01 from `'HF'`. The grids are β = 20 / Ha,
+n_fermion = 32, a vertex box of 8 by 4 and m_boson = 64, or 128 on He/cc-pVDZ. There the `'HF'` difference of the
+SG schemes carries the boson grid's λ³ cut, which falls 9.8 and 8.7 times from m_boson = 32 to 64 and 128 and holds
+27 %, 3.6 % and 0.4 % of the difference at λ = 0.025, by the coefficient fits of `tests/coupling_orders.py`
+(2026-12-08). At 128 the fit reads λ⁴ (s₂ = 3.98), and the row is asserted. At m_boson = 32 it was reported
+(slopes 3.93 and 3.88) and blamed on the transfer box, from an ADA scan that grew m_boson with the box. On
+H2/6-31G the same cut holds 1.6 % at m_boson = 32 and 0.2 % at 64. On ADA the cycle-based schemes on H2/6-31G and
+He/cc-pVDZ follow the same orders (largest element: successive cycles within 0.01, differences extrapolated to 2.96 to
+3.01 and 4.00 to 4.03). Cycle 3 of the SG schemes on H2/STO-3G (milestone 5) runs at λ = 0.05, 0.025 and 0.0125:
+‖Σ^(3) − Σ^(2)‖ scales as λ³ from `'H'` (extrapolated 2.98 for SG-I/L and 3.00 for SG-Γ/W) and as λ⁴ from `'HF'` (4.00
+and 4.00), and the two schemes differ at cycle 3 one order above cycle 2, as λ⁴ from `'H'` (s₂ = 3.93) and λ⁵ from
+`'HF'` (s₂ = 4.97 at m_boson = 64, where the routes' λ³ cut of the boson grid holds 6.5 % of the difference at λ =
+0.0125, against 37 % and s₂ = 4.80 at m_boson = 32, so that the fit from λ³ reads `'lower 3'` on the test's grid. At
+m_boson = 128 that fit reads the order, with the cut at 0.7 % and 9 standard errors and s₂ = 4.96). SG-I/L's cycle-3
+change from `'H'` carries a large λ⁴ part (about
+−4λ relative), so that at cycles 1 and 2's λ it extrapolates to 2.90, and to 2.98 and 2.99 at the smaller pairs. A
+vertex box of 32 frequencies in place of 8 leaves it unchanged to three digits. All four schemes ran to cycle 3 at
+these λ on ADA (job 1263876 at 7972ca7, the largest element at the four lowest frequencies): every successive cycle
+extrapolates to its power (cycle 3 from 2.98 to 3.00 from `'H'` and from 3.99 to 4.00 from `'HF'`), the cycle-based
+schemes differ from the SG schemes at cycle 3 one order above cycle 2 (s₂ = 3.92 from `'H'` and 4.95 and 5.00 from
+`'HF'`), and the two cycle-based routes differ at cycle 3 by 1.5e-10 to 1.6e-12 as λ³ (s₂ = 3.12 and 3.17), as they do
+at cycle 2, the vertex box's truncation (on the fixed code s₂ = 3.00 and 3.01). The SG pair's cycle-3 difference from
+`'HF'` has there, on the largest element, s₁ = 4.76 and s₂ = 4.36, and the same rows on the fixed code (ADA job
+1264980 at 18325a8) give the same to two digits (4.77 and 4.36), so the coupling tails were not the cause. The pair is
+two parts. The lag's own effect, SG-Γ/W without its lag minus with it, is λ⁵ (extrapolated 5.00 for both norms at
+m_vertex = 4 and 8, measured on the workstation). The other part is SG-I/L minus SG-Γ/W without its lag, which the two
+routes give equal but for their truncations: it scales as λ³ (9.6e-11 to 1.5e-12 on the largest element at m_vertex =
+4), falls 8 times when m_boson doubles to 64 and doubles when m_vertex doubles at m_boson = 32, so it is the boson
+grid's cut, met differently by the two routes and growing as the shifted transfers near the grid's edge. At m_boson =
+32 and below λ = 0.025 that cut is as large as the λ⁵ part, which is what bent the pair's slope. A vertex box of 16 or
+32 fermion frequencies in place of 8 leaves the pair unchanged to three digits. Cycle-based cycle 3 takes 84 to 312 s
+there on 7 workers, about 1 s for the SG schemes.
 
-`tests/test_hedin_cycles_two_electrons.py` (slow, about 7 minutes, on ADA): two-electron molecules against
+`tests/test_hedin_cycles_two_electrons.py` (slow, about 28 minutes on ADA): two-electron molecules against
 exact diagonalization, the dimer's Tier 4 on molecules, in spatial orbitals (the exact problem is set up in
 spin orbitals and one spin block taken). The interaction is scaled as in Tier 2, and the
-error of a cycle is the Frobenius norm of [G^(n)]^(−1) − [G_exact]^(−1) at the four lowest frequencies,
-with G_exact the T = 0 Lehmann G. It must scale as the cycle's first wrong order: λ² (cycle 1) and λ³
-(cycle 2) from `'H'`, λ³ and λ⁴ from `'HF'`. The dynamic part of the cycle-2 vertex is second order, so
+error of a cycle is E^(n) = [G^(n)]^(−1) − [G_exact]^(−1) at the four lowest frequencies, with G_exact the
+T = 0 Lehmann G, carried to the system's orbitals (C X Cᵀ with C the start's orbitals, which move with λ).
+It must scale as the cycle's first wrong order p: λ² (cycle 1) and λ³ (cycle 2) from `'H'`, λ³ and λ⁴ from
+`'HF'`. The file reads p from coefficients (`tests/coupling_orders.py`): E^(n) at seven couplings from 0.15 to
+0.025 is fitted element by element as Σ_k c_k λ^k over k = p − 1 to p + 3, and the check passes only on the
+verdict `'order'`. No order below p may make more than 1 % of E^(n) at λ = 0.025 (a significant one, above 31.6
+standard errors, and stable reads `'lower k'`, any other `'unresolved'`, and both fail, with the floor model's c₀ and
+c₁, the same fit over the orders 0 to 4, counted when that model fits better), no order above p may lead, and c_p
+must be significant and moved by less than 5 %. The slopes of the Frobenius norm, which the file read until
+2026-12-08, missed a λ² part of 11.8 % in
+He's cycle 1 from `'HF'` at m_boson = 128 that lay nearly at right angles to its λ³ part over the elements.
+That part, and the λ² parts of 2 % to 8 % in eight more rows, are the boson grid's cut: c_2 falls about 8 times per
+doubling of m_boson, and at m_boson = 512, the file's grid on every molecule, the order below p makes 0.01 % to
+0.21 % (ADA job 1273563). The dynamic part of the cycle-2 vertex is second order, so
 the transfer box cuts a λ³ term, the order that cycle 2 from `'HF'` must get right. At the default box
 cycle 2 from `'HF'` on H2/STO-3G therefore scales as λ³ (extrapolated slopes 2.84 and 2.94 for the two SG
 schemes), and with the error extrapolated to an infinite box from the boxes 24, 36 and 54 (Richardson with
-the measured exponent, 2.7) it scales as λ⁴. The file checks cycles 1 and 2 from `'H'` and cycle 1 from
-`'HF'` at the default box (16 transfers) on H2/STO-3G (cycle-based Γ/W included) and H2/6-31G, on a box of 8
-at β = 30/Ha on He/cc-pVDZ, and cycle 2 from `'HF'` on H2/STO-3G on the extrapolated box. Every extrapolated slope comes within 0.06 of its order.
-He needs a larger boson grid than H2 (m_boson = 128 at β = 30/Ha): with 64, cycle 1 from `'HF'` carries a λ²
-cut of 1.2 % of its second-order self-energy (extrapolated slope 2.41 where 3 is due).
+the measured exponent, 2.7) it scales as λ⁴, read from the extrapolated slope over λ = 0.1, 0.05 and 0.025
+(4.02 and 4.01). The Richardson step removes only the box's leading part, so the coefficient fits still find a λ³
+part of 2.3 % (SG-I/L) and 1.3 % (SG-Γ/W) of that error at λ = 0.025. On the boxes 36, 54 and 81 it falls ten times
+(0.23 % and 0.13 %) and the fit reads λ⁴, at about three times the boxes' cost (ADA job 1273663), so the file keeps
+the boxes and the slopes. The file checks cycles 1 and 2 from `'H'` and cycle 1 from `'HF'` at the default box (16
+transfers) on H2/STO-3G (cycle-based Γ/W included) and H2/6-31G, on a box of 8 at β = 30/Ha on He/cc-pVDZ,
+and cycle 2 from `'HF'` on H2/STO-3G on the extrapolated box. With m_boson = 64, He's cycle 1 from `'HF'`
+missed its order even by the slopes (extrapolated 2.41 where 3 is due).
 
 `tests/test_hedin_cycles_one_electron.py` (fast, 44 s): H/6-31G and H2+/STO-3G from `'HF'` at
 β = 90/Ha, at full coupling (the start's gap closes with the interaction, so these systems are not scaled).
@@ -950,7 +981,9 @@ Dyson lines, and the 1/R² term of SG-Γ/W's cycle-2 screening.
 `tests/test_hedin_cycles_hartree_option.py` (fast, 16 s): `hartree='linearized'` on H2/STO-3G. Its density
 holds the electron count (1e-11 against +0.019 for the line), two H2 50 bohr apart give one H2's cycle 2
 without correction (2.7e-7 against 3.8e-4), cycle 2 from `'H'` stays exact through v² against exact
-diagonalization, the option changes cycle 2 at λ³ from `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
+diagonalization (on a boson grid of m_boson = 256, where 128 left a λ² cut of 3.4 % of SG-I/L's error at
+λ = 0.025 by the coefficients of `tests/coupling_orders.py`, 0.42 % at 256), the option changes cycle 2 at λ³ from
+`'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
 the refusals, and `other_hartree` against the second run, both ways, for every scheme from both starts (to
 5e-15), its numerical flags the second run's (its own Dyson line's: until 2026-12-01 the 8 cases from `'H'` kept the
 source run's), with its refusals.
@@ -1009,19 +1042,18 @@ taken). SG-Γ/W without its lag against SG-I/L at cycle 3 from `'H'` (to 1e-4 re
 scale, and 2.2e-16 and 5.4e-7 at cycle 2, where the shifted sums lose the frequencies near the grid's edge). The
 refusals of cycle 4, of the SG and of the cycle-based schemes, and of the SG schemes' linearized options at cycle 3,
 each by its own message, and `hartree='linearized'` allowed at cycle 3 of the cycle-based schemes. The memory model of
-three cycles on H2/6-31G at the Tier 2 grids: `second_order_bytes` 0.72 GB and the inner BSE's term 0.49 GB (61
-Krylov vectors, 0.33 GB, and the nested blocks), the model's totals 40, 755 and 1248 MB for two cycles, three SG cycles
-and three cycle-based cycles, `check_memory` refusing three cycles by them and naming the second-order part, and a
-refused run leaving the model at two cycles. The tails where a known range ends at w = 0: `end_tails`' cases, the
-one-sided tail weights adding up to the two-sided ones and matching the finite sums between two ranges (to 1e-10,
-measured 9.6e-15), and SG-Γ/W from `'HF'` and cycle-based Γ/W from `'H'` at cycle 3 with the transfer box over the
-whole boson grid (m_vertex = m_boson = 4 and 2), completing with their diagnostics and a finite Σ^(3) (they did not
-before the second-order coupling's range was clamped to hold w = 0). Measured outside the file at
-7972ca7: the lag identity at cycle 3
-falls as the transfer box grows (2.6e-5 to 1.4e-5 at half filling from `'H'`, 1.7e-4 to 8.2e-5 off it from `'HF'`,
-for m_vertex = 4 and 8) and at those boxes does not move when the boson grid doubles off half filling (at m_vertex = 32
-it fell from 1.6e-5 to 5.1e-6 when m_boson doubled to 128). Reading Λ at Ω in place of
-Ω + O in R7 gives 7.6e-4, and leaving out R7's Hartree feedback 7.7e-3.
+three cycles on H2/6-31G at Tier 2's grids until 2026-12-08 (m_boson = 32): `second_order_bytes` 0.72 GB and the inner
+BSE's term 0.49 GB (61 Krylov vectors, 0.33 GB, and the nested blocks), the model's totals 40, 755 and 1248 MB for two
+cycles, three SG cycles and three cycle-based cycles, `check_memory` refusing three cycles by them and naming the
+second-order part, and a refused run leaving the model at two cycles. The tails where a known range ends at w = 0:
+`end_tails`' cases, the one-sided tail weights adding up to the two-sided ones and matching the finite sums between
+two ranges (to 1e-10, measured 9.6e-15), and SG-Γ/W from `'HF'` and cycle-based Γ/W from `'H'` at cycle 3 with the
+transfer box over the whole boson grid (m_vertex = m_boson = 4 and 2), completing with their diagnostics and a finite
+Σ^(3) (they did not before the second-order coupling's range was clamped to hold w = 0). Measured outside the file at
+7972ca7: the lag identity at cycle 3 falls as the transfer box grows (2.6e-5 to 1.4e-5 at half filling from `'H'`,
+1.7e-4 to 8.2e-5 off it from `'HF'`, for m_vertex = 4 and 8) and at those boxes does not move when the boson grid
+doubles off half filling (at m_vertex = 32 it fell from 1.6e-5 to 5.1e-6 when m_boson doubled to 128). Reading Λ at Ω
+in place of Ω + O in R7 gives 7.6e-4, and leaving out R7's Hartree feedback 7.7e-3.
 
 `tests/test_hedin_cycles_cycle3_kernels.py` (fast, 40 s, milestone 5, stage D): the cycle-based schemes' kernels of
 kernels on the asymmetric dimer's G^(1) at β = 5. `GeneralSecondTangents` at O = 0 against fourth-order central
@@ -1038,7 +1070,7 @@ cycles 2 and 3 on the smallest grids (n_fermion = 4, m_boson = 8, a box of 4 fer
 1e-4 and 1e-3 relative to Σ^(n) − Σ^(0), measured 3.2e-5 and 2.8e-4), which reads R4 and R5 at every outer transfer,
 and `Tangents._shifted_apply` at O = 1 against K1.apply on the direction placed at w + O (equal bitwise).
 
-`tests/test_hedin_cycles_bse2.py` (fast, 50 s, milestone 6): the cycle-2 kernel from `'HF'` against BSE(2)@HF at the
+`tests/test_hedin_cycles_bse2.py` (fast, 53 s, milestone 6): the cycle-2 kernel from `'HF'` against BSE(2)@HF at the
 level of the kernel (the section on BSE(2)@HF below). The particle-hole projection of the TDHF part,
 δ(Σ_H + Σ_x)/δG, at m = 0, 1, 2 against A(1) − Δ and B(1) (Δ the diagonal of the level differences) on H2/6-31G in
 spatial and spin orbitals, singlet and triplet (to 1e-11 of the largest entry, measured 8.0e-13, the HF line
@@ -1054,11 +1086,13 @@ molecule comes from one RHF run, as the pairs are labelled in its orbitals, whos
 job 1266733, on two threads, returned one of H2/6-31G's two orbitals that are odd under inversion with the other sign in
 a second run, and this comparison missed by 2.8e-2, twice the largest entry. Both cycle-based schemes' cycle-2 kernels
 from `'HF'`, δ(Σ_H + S_1)/δG on the I/L route and on the Γ/W route, minus the second-order kernel δ(Σ_HF + Σ_c^(2))/δG
-on H2/6-31G at λ = 0.1, 0.05 and 0.025 (System.scaled): extrapolated slope 3.00 for both, where λ³ is due (within 0.12).
-The two routes differ at λ² by their cut, 5.1e-4 of the second-order part at λ = 0.1 and n_fermion = 32, which falls
-with the grid (1.3e-7 at n_fermion = 32, 1.9e-8 at n_fermion = 64).
+on H2/6-31G at λ = 0.1, 0.05 and 0.025 (System.scaled), at n_fermion = 32 on a boson grid of m_boson = 128:
+extrapolated slope 3.00 for both, where λ³ is due (within 0.12). At m_boson = 64 the slopes were the same, while the
+boson grid's cut left a λ² part of 5.2 % in the Γ/W route's difference at λ = 0.025 by the coefficients of
+`tests/coupling_orders.py` (0.73 % at 128). The two routes differ at λ² by that cut, 1.8e-8 at λ = 0.1 (6.9e-5 of
+the second-order part), against 1.3e-7 (5.1e-4) at m_boson = 64.
 
-`tests/test_hedin_cycles_responses.py` (fast, 32 s, milestone 6, stage A): the density responses χ^(n)(iΩ_m) (the
+`tests/test_hedin_cycles_responses.py` (fast, 40 s, milestone 6, stage A): the density responses χ^(n)(iΩ_m) (the
 section on density responses below). Cycle 1 of every scheme against the Casida forms of TDHF from `'HF'` and the RPA
 from `'H'`, χ_PQ(iΩ) = −4 B_P^T [(A + B) + Ω²(A − B)⁻¹]⁻¹ B_Q with A and B the Casida blocks on the start's levels, at
 m = 0 to 5 on H2/STO-3G and H2/6-31G at β = 300/Ha (to 1e-13 of the largest entry, measured 2.3e-16 to 4.2e-15, where
@@ -1068,11 +1102,13 @@ Dyson lines (to 1e-14, measured 1.9e-16), `other_hartree`'s χ^(2) equal to its 
 λ = 1 on H2/STO-3G (β = 60/Ha, n_fermion = m_boson = 32) over m = 0 to 3, relative to χ^(2) − χ^(1): SG-Γ/W without its
 lag against SG-I/L (4.3e-4 from `'H'` and 1.4e-3 from `'HF'` at a box of 8 by 4, falling to 2.7e-4 and 9.1e-4 at 16 by
 8) and cycle-based Γ/W against cycle-based I/L (6.3e-5 and 9.4e-4), below 3e-3, with SG-I/L 0.22 and 0.13 away from
-cycle-based I/L. Tier 2 on H2/STO-3G at λ = 0.1, 0.05 and 0.025 over m = 0 to 3, χ in the whitened factors divided by
-λ: χ^(n) − χ^(n−1) as λ^(n−1) from `'H'` and λ^n from `'HF'` for cycle 2 of every scheme and cycle 3 of the SG schemes
+cycle-based I/L. Tier 2 on H2/STO-3G at λ = 0.1, 0.05 and 0.025 over m = 0 to 3 (β = 20/Ha, n_fermion = 32 and
+m_boson = 64, where 32 left a λ² cut of 0.84 % in the (HF) difference of SG-I/L and cycle-based Γ/W at λ = 0.025
+by the coefficients of `tests/coupling_orders.py`, 0.11 % at 64), χ in the whitened factors divided by λ:
+χ^(n) − χ^(n−1) as λ^(n−1) from `'H'` and λ^n from `'HF'` for cycle 2 of every scheme and cycle 3 of the SG schemes
 (extrapolated slopes 0.99, 1.99 and 2.00 from `'H'`, 2.00 and 3.00 from `'HF'`), the schemes' differences at cycle 2 as
-λ² and λ³ (1.98 to 2.00 and 3.00), and the cycle-based routes' difference reported (λ², a millionth of the change at
-λ = 0.1).
+λ² and λ³ (1.98 to 2.00 and 3.00), and the cycle-based routes' difference reported (λ² by the slopes, 1.3e-7 of the
+change at λ = 0.1, a cut of the boson grid that falls 8 times per doubling of m_boson toward the noise of the runs).
 
 `tests/test_hedin_cycles_excitations.py` (fast, 10 s, milestone 6, stage B): the excitation energies (the section on
 excitation energies below). Cycle 1 of SG-I/L and SG-Γ/W (the two routes' reading of the same response) against the
@@ -1127,8 +1163,11 @@ near-null one and an unstable one (6.7e-16 and 1.3e-15), where the unstable mode
 as U² from `'HF'` and as U from `'H'` for SG-I/L, SG-Γ/W and cycle-based I/L at U = 0.1, 0.05 and 0.025 (slopes within
 0.25, measured 1.90 to 2.02 and 0.88 to 1.01), and `static_ratio_of` equal to `static_ratio` of a run's responses,
 with `'hedin_static_thermal'` raised at β = 10/t (β gap = 20, two modes kept) and not at β = 20/t. Reported: r^(n)
-against the exact ratio, which from `'HF'` misses by U² at cycle 1 and by slopes 2.4 to 2.9 at cycle 2 (the vertex box
-of 16 leaving a U² part).
+against the exact ratio, which from `'HF'` misses by U² at cycle 1 and by slopes 2.03 to 2.87 at cycle 2, where the
+vertex box's fermion side (n_vertex = 16) leaves a U² part. Its coefficient, 1.1e-3 in every scheme and channel at
+half filling (9.8e-4 and 1.2e-3 in the singlet and the triplet with site energies), falls 4.1 to 6.3 times per doubling
+of n_vertex, and at half filling it lies under the fit's bar at n_vertex = 64 (the coefficient fits of 2026-12-08, from
+U²).
 
 `tests/test_aaa_fit.py` (fast, under a second): `AAAFit` on six pole pairs shared by five columns (the poles to
 3.4e-12, the residues to 2.0e-11 of the largest, the values off the samples to 4.3e-12, the support points exact),
@@ -1587,7 +1626,10 @@ means depends on the scheme:
   U = 0.05, `'hedin_exc_negative_weight'`), since the RPA's triplet pole and the pair energy of G^(1) are both 2t + O(U²).
 - χ's error at |m| ≤ 3, divided by U (each factor carries √U), falls one order per cycle in every scheme. The grids
   leave a U² part in χ^(2) that falls as the box grows (SG-I/L's singlet slope from `'HF'` 2.1, 2.5, 2.8 and 2.9 at
-  n_vertex = 8, 16, 32 and 64), so the box of 32 is the smallest that shows the order.
+  n_vertex = 8, 16, 32 and 64), so the box of 32 is the smallest that shows the order. The coefficient fits of
+  2026-12-08 tie it to n_vertex alone: its coefficient in that d_chi is 2.7e-3, 4.4e-4, 9.9e-5 and 1.5e-5 at
+  n_vertex = 16, 32, 64 and 128 (the fit from U²), n_fermion, m_vertex and m_boson move it by 9 % at most, and at
+  n_vertex = 32 it holds 26 % of d_chi at U = 0.025.
 
 So "each cycle's error one order up" holds for the excitation energies of the cycle-based schemes and for the first
 moment of the SG schemes' strength, not for the SG schemes' poles. Checked in

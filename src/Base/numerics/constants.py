@@ -3636,8 +3636,9 @@ HEDIN_STATIC_RATIO_RCOND = 1e-6
 # keeps the Krylov basis (61 vectors of the vertex's size, scipy keeping restart + 1) small next to the tangents' own
 # arrays. That no longer holds for the inner BSE of the cycle-based schemes' cycle 3 (Tangents._kernel_solve), whose
 # vectors have N_aux times the vertex's sources: its basis of 61 vectors takes 0.33 GB a worker on H2/6-31G at
-# test_hedin_cycles_tier2's grids, beside the second-order arrays' 0.72 GB, and the memory model counts it
-# (MatsubaraBackend._inner_gmres_bytes, since milestone 5's review).
+# beta = 20 / Ha, n_fermion = m_boson = 32, n_vertex = 8 and m_vertex = 4 (Tier 2's grids until 2026-12-08), beside
+# the second-order arrays' 0.72 GB, and the memory model counts it (MatsubaraBackend._inner_gmres_bytes, since
+# milestone 5's review).
 HEDIN_BSE_RESTART = 60
 # HEDIN_CONFLUENT: two Matsubara poles of the Hedin backend closer than this (in Hartree) are treated as one
 # in a divided difference (the triangle weights of tangents.py and the tail of two lines of backend.py).

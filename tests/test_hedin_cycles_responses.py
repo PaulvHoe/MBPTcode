@@ -29,18 +29,22 @@ on closed shells in spatial orbitals:
    their internal boson sums, as for their self-energies (tests/test_hedin_cycles_matsubara): it falls with the
    boson grid at the lowest transfers. SG-I/L differs from cycle-based I/L by more than 1e-2 of the change (measured
    0.22 and 0.13), so the identities are not met by accident.
-4. Tier 2 on H2/STO-3G (beta = 20 / Ha, n_fermion = m_boson = 32, a box of 8 by 4) at lambda = 0.1, 0.05 and 0.025,
+4. Tier 2 on H2/STO-3G (beta = 20 / Ha, n_fermion = 32, m_boson = 64, a box of 8 by 4) at lambda = 0.1, 0.05 and 0.025,
    with chi taken in the whitened factors divided by lambda (the factors scale as sqrt(lambda), so its orders are those
    of the orbital response) over m = 0 to 3: successive cycles' changes chi^(n) - chi^(n-1) scale as lambda^(n-1) from
    (H) and lambda^n from (HF), one order below Sigma's (chi^(1) from (H), the RPA, is wrong at lambda^1), for cycle 2
    of every scheme and cycle 3 of the SG schemes, and the schemes' differences at cycle 2 as lambda^2 and lambda^3, read
    from the extrapolated slope 2 s_2 - s_1 (s_1 and s_2 the slopes of log norm against log lambda between successive
    lambda) within SLOPE_TOL. Measured: 0.99 for cycle 2 of every scheme and 1.99 and 2.00 for cycle 3 of the SG
-   schemes from (H), 2.00 and 3.00 from (HF), the schemes' differences 1.98 to 2.00 from (H) and 3.00 from (HF). The two
-   cycle-based routes differ by their cut, at lambda^2 from both starts and a millionth of the change at
-   lambda = 0.1 (reported).
+   schemes from (H), 2.00 and 3.00 from (HF), the schemes' differences 1.98 to 2.00 from (H) and 3.00 from (HF). The
+   boson grid is twice the fermion grid: at m_boson = 32 its cut leaves a lambda^2 part in the cycle-2 difference of
+   SG-I/L and cycle-based Gamma/W from (HF), 0.84 % of it at lambda = 0.025 (1.7 % at 0.0125) by the coefficients of
+   tests/coupling_orders.py, which falls 8 times per doubling of m_boson. The two cycle-based routes differ by their
+   cut, at lambda^2 from both starts by the slopes (reported): 1.3e-7 of the change at lambda = 0.1 from (H), eight
+   times less than at m_boson = 32. The coefficients leave this cut unresolved at m_boson = 64 (a lambda part of 1.6 %
+   at 1.5 standard errors beside c_2 at 59 and 60 from (H) and (HF)), as it falls toward the noise of the runs.
 
-Run: python tests/test_hedin_cycles_responses.py (30 s and 0.2 GB on one thread), or under pytest.
+Run: python tests/test_hedin_cycles_responses.py (40 s and 0.2 GB on one thread), or under pytest.
 """
 import itertools
 import os
@@ -72,7 +76,10 @@ IDENTITY_TOL = 3e-3
 #: the extrapolated slopes may miss their powers by this much (as tests/test_hedin_cycles_tier2)
 SLOPE_TOL = 0.12
 LAMBDAS = (0.1, 0.05, 0.025)
-TIER2_GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=32, m_vertex=4)
+#: Tier 2's grids, the boson grid twice the fermion grid: at m_boson = 32 its cut leaves a lambda^2 part in the cycle-2
+#: difference of SG-I/L and cycle-based Gamma/W from (HF), 0.84 % of it at lambda = 0.025 and 1.7 % at 0.0125 by the
+#: coefficients of tests/coupling_orders.py, which falls 8 times per doubling of m_boson (0.11 % and 0.22 % at 64)
+TIER2_GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=8, m_boson=64, m_vertex=4)
 NAMES = {'sg_il': 'SG-I/L', 'sg_gw': 'SG-Gamma/W', 'cb_gw': 'cycle-based Gamma/W', 'cb_il': 'cycle-based I/L'}
 
 

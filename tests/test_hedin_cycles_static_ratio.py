@@ -22,9 +22,15 @@ n_fermion 32, n_vertex 16, m_boson 64 and m_vertex 4, at half filling and with s
 3. The orders: r^(2) - 1 scales as U^2 from (HF) and as U from (H) for SG-I/L, SG-Gamma/W and cycle-based I/L at
    U = 0.1, 0.05 and 0.025 (both slopes within SLOPE_TOL): the cycle-2 change of the response at the pairs, the
    factors' own U dividing out. Measured: slopes 1.90 to 2.02 from (HF), 0.88 to 1.01 from (H).
-4. Reported: r^(1) - r_exact and r^(2) - r_exact at the three U. From (HF) r^(1) - r_exact falls as U^2 and
-   r^(2) - r_exact with slopes 2.4 to 2.9 (U^3 is due, the vertex box of 16 leaving a U^2 part, as stage C's d_chi),
-   from (H) as U and U^2 (slopes 1.86 to 2.04).
+4. Reported: r^(1) - r_exact and r^(2) - r_exact at the three U. From (HF) r^(1) - r_exact falls as U^2 and r^(2) -
+   r_exact with slopes 2.03 to 2.87, where U^3 is due: the vertex box's fermion side leaves a U^2 part in it, as in
+   stage C's d_chi. The coefficient fits of 2026-12-08 (tests/coupling_orders.py: sum_k c_k U^k fitted at seven U
+   from 0.15 to 0.025, from U^2) give its coefficient at half filling as 5.3e-3, 1.1e-3 and 2.4e-4 at n_vertex = 8,
+   16 and 32, the same in every scheme and channel and 4.6 to 4.8 times less per doubling, and 2.6e-5 at 64 (at
+   n_fermion = 64), under the fit's bar at 10 standard errors. With the site energies it is 9.8e-4 in the singlet
+   and 1.2e-3 in the triplet at 16 and falls 4.1 to 6.3 times per doubling, to 3.8e-5 and 4.3e-5 at 64. At half
+   filling n_fermion = 64 alone lowers it by 8 % and m_vertex = 2 leaves it. From (H) the two errors fall as U and
+   U^2 (slopes 1.86 to 2.04).
 5. Synthetic responses with known ratios: chi^(1) = -Q diag(s) Q^T and chi^(n) = -K W diag(r) W^T K^T plus an
    arbitrary block on the other modes, with Q and W random orthogonal matrices, K the first three columns of Q scaled
    by the square roots of their s, r = (1.3, 0.9, 0.7) and s = (3, 1, 0.5, 1e-9), then the same with a fifth mode
