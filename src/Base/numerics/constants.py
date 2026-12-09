@@ -3792,3 +3792,38 @@ CLOSED_FORMS_REAL_TOL = 1e-8
 # solver read one as Z = 0.95 and kept it over the quasiparticle (2026-12-07). Dropped residues move a root by less than
 # their size over its distance to their poles, below 1e-10 Ha on the panel.
 CLOSED_FORMS_RESIDUE_TOL = 1e-12
+# CLOSED_FORMS_DEFECTIVE_COND: SG-Gamma/W's cycle 2 in closed form (`closed_forms.sg_gw_cycle2`) diagonalizes the boson
+# matrix of its re-screening, which is not symmetric. A condition number of its eigenvectors (estimated in the 1-norm)
+# above this marks a defective matrix, two coincident eigenvalues with one eigenvector between them, whose double pole
+# of W^(2) is not carried. Measured in the 2-norm (2026-12-08): 38 on H4/STO-3G and 120 on H2O/STO-3G.
+CLOSED_FORMS_DEFECTIVE_COND = 1e10
+# CLOSED_FORMS_SPAN_TOL: the re-screening of SG-Gamma/W's cycle 2 cancels the poles of milestone 2's vertex in the
+# self-energy (the family (iii) of the derivation) when the vertex's residue at each of its poles depends on the end
+# only through the right factors of the response change's residue there. The part of the vertex's residues outside
+# that span, relative to the largest of them, above this refuses the system. Measured (2026-12-08): at most 3.1e-12 on
+# H4, LiH and H2O/STO-3G. A pole of the vertex where the response change has no residue gives 1.
+CLOSED_FORMS_SPAN_TOL = 1e-8
+# CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES, CLOSED_FORMS_CD_TAIL_NODES and
+# CLOSED_FORMS_CD_Z_STEP: SG-Gamma/W's cycle 2 by contour deformation (`closed_forms.sg_gw_cycle2.SGGWContour`, route C)
+# integrates the closure over the imaginary transferred frequency i nu on a fixed grid: Gauss-Legendre with
+# CLOSED_FORMS_CD_TAIL_NODES nodes on [0, nu_lo], CLOSED_FORMS_CD_NODES nodes on each panel of equal width at most
+# CLOSED_FORMS_CD_PANEL in ln(nu) up to nu_hi, and CLOSED_FORMS_CD_TAIL_NODES nodes in hi / nu beyond, with
+# nu_lo = CLOSED_FORMS_CD_NEAR / 4 and nu_hi twice the spread of the poles of G^(1) and its satellites. A pole of G^(1)
+# within CLOSED_FORMS_CD_NEAR (Ha) of the point, or crossed by the deformation, is subtracted with its numerator at
+# the pole, so the grid never resolves its width. Z is the four-point difference with the step CLOSED_FORMS_CD_Z_STEP
+# (Ha). Measured on H4, LiH and H2O/STO-3G (2026-12-09, 64 to 88 nodes): Sigma_c within 1.3e-10 of the pole list at 11
+# real points each (median 4e-13 to 6e-12), the HOMO and LUMO roots within 4.0e-13 Ha and Z within 3.3e-10. With 10
+# nodes per panel the real points reach 2.4e-10 and with 8 nodes 1.6e-7.
+CLOSED_FORMS_CD_NEAR = 0.02
+CLOSED_FORMS_CD_PANEL = 2.0
+CLOSED_FORMS_CD_NODES = 12
+CLOSED_FORMS_CD_TAIL_NODES = 8
+CLOSED_FORMS_CD_Z_STEP = 1e-3
+# CLOSED_FORMS_CD_SECANT_TOL, CLOSED_FORMS_CD_SECANT_MAX_ITER: route C's quasiparticle root
+# (`SGGWContour.quasiparticle`) by the secant method from SG-I/L's root stops when a step moves the energy by less
+# than CLOSED_FORMS_CD_SECANT_TOL (Ha), or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, which only a search that
+# wanders reaches (a pole of Sigma between the guess and the root). On He/cc-pVDZ, H2/cc-pVDZ and Ne/6-31G
+# (2026-12-09, the HOMO, a deeper level and the LUMO) SG-Gamma/W, L and SG-I/L from 0.01 Ha off took 2 to 4 steps,
+# with residuals of the root's equation below 1.6e-16 Ha.
+CLOSED_FORMS_CD_SECANT_TOL = 1e-12
+CLOSED_FORMS_CD_SECANT_MAX_ITER = 40

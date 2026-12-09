@@ -86,7 +86,10 @@ class ConfluentPoles(ValueError):
     """Two poles of one of the derivation's partial fractions lie within CLOSED_FORMS_CONFLUENT_GAP."""
 
 
-def _gap_check(gaps, what):
+def gap_check(gaps, what):
+    """Raise ConfluentPoles when two poles of a partial fraction lie closer than CLOSED_FORMS_CONFLUENT_GAP: gaps holds
+    their distances (Ha) and what names the pair in the message. SG-Gamma/W's cycle 2 (sg_gw_cycle2) makes the same
+    check."""
     gaps = np.asarray(gaps)
     if gaps.size and np.abs(gaps).min() < CLOSED_FORMS_CONFLUENT_GAP:
         raise ConfluentPoles(f'{what}: two poles {np.abs(gaps).min():.2e} Ha apart (confluent case, not carried)')
@@ -644,7 +647,7 @@ class SGILCycle2:
         E, R = E[order], R[:, order]
         # complex conjugate pairs (Sigma^(1)'s negative residues allow them) keep the T = 0 occupation of their real
         # part, the limit of the Fermi function at complex E. A pole whose real part is at mu has none
-        _gap_check(E.real - self.mu, 'a pole of G^(1) at the chemical potential')
+        gap_check(E.real - self.mu, 'a pole of G^(1) at the chemical potential')
         self.n_complex = int(np.sum(np.abs(E.imag) > CLOSED_FORMS_REAL_TOL))
         self.E, self.R = E, R
         self.L = np.linalg.inv(R).T
@@ -806,7 +809,7 @@ class SGILCycle2:
         poles = []
         a = Om[:, None] + Om[None, :]
         if 'c' in parts:
-            _gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
+            gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
             Pm = Pm.reshape(npart, k, nS, nS)
             Ppt = Ppt.reshape(npart, k, nS, nS)
         for S in range(nS):
@@ -858,7 +861,7 @@ class SGILCycle2:
                 continue
             # F3 coefficients: (f_m - h_nu) / (D_k - E_m + w_nu)
             den = self.D[None, :] - E[ms, None] + w_nu
-            _gap_check(den, 'E_m - w_nu against a satellite D_k')
+            gap_check(den, 'E_m - w_nu against a satellite D_k')
             acc += np.einsum('xpm,mk,xmk->kp', FR[:, :, ms], c[ms, None] / den, Y[:, ms, n:], optimize=True)
             # F1 at z = E_m - w_nu
             z = E[ms] - w_nu
@@ -932,7 +935,7 @@ class SGILCycle2:
         W_u = np.concatenate([self.kap, self.kapt]).astype(complex)
         linu, Pmu, Pptu = self._linear(Dr_u, W_u, ('pp', 'b', 'c'))
         a = Om[:, None] + Om[None, :]
-        _gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
+        gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
 
         def unit(j):
             return Blocks(n, nS, self.nocc, **{fld: None if getattr(linu, fld) is None
@@ -1048,7 +1051,7 @@ class SGILCycle2:
         for w_nu, H, _ in poles:
             M = H.sandwich(self.L, self.R)[:, mm, nn]
             den = bub_pos - w_nu
-            _gap_check(den, 'a bubble pole E_m - E_n against a pole of H')
+            gap_check(den, 'a bubble pole E_m - E_n against a pole of H')
             bub += M / den[None, :]
             pos.append(w_nu)
             res.append(s * np.einsum('Pj,j,Qj->PQ', dens[:, mm, nn], occ[mm, nn] / (w_nu - bub_pos), M, optimize=True))
