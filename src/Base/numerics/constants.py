@@ -3797,9 +3797,11 @@ CLOSED_FORMS_REAL_TOL = 1e-8
 # their size over its distance to their poles, below 1e-10 Ha on the panel.
 CLOSED_FORMS_RESIDUE_TOL = 1e-12
 # CLOSED_FORMS_DEFECTIVE_COND: SG-Gamma/W's cycle 2 in closed form (`closed_forms.sg_gw_cycle2`) diagonalizes the boson
-# matrix of its re-screening, which is not symmetric. A condition number of its eigenvectors (estimated in the 1-norm)
-# above this marks a defective matrix, two coincident eigenvalues with one eigenvector between them, whose double pole
-# of W^(2) is not carried. Measured in the 2-norm (2026-12-08): 38 on H4/STO-3G and 120 on H2O/STO-3G.
+# matrix of its re-screening, which is not symmetric. A condition number of its eigenvectors V in the 1-norm,
+# ||V||_1 ||V^-1||_1, above this marks a defective matrix, two coincident eigenvalues with one eigenvector between
+# them, whose double pole of W^(2) is not carried. Below it a condition number c costs about c times 1e-16 of relative
+# accuracy in the residues of M_D, so about 1e-6 at the bar. Measured in the 1-norm (2026-12-09, review finding A4):
+# 285 on H4/STO-3G and 934 on H2O/STO-3G, which are 38 and 120 in the 2-norm (2026-12-08).
 CLOSED_FORMS_DEFECTIVE_COND = 1e10
 # CLOSED_FORMS_SPAN_TOL: the re-screening of SG-Gamma/W's cycle 2 cancels the poles of milestone 2's vertex in the
 # self-energy (the family (iii) of the derivation) when the vertex's residue at each of its poles depends on the end
@@ -3813,7 +3815,8 @@ CLOSED_FORMS_SPAN_TOL = 1e-8
 # CLOSED_FORMS_CD_TAIL_NODES nodes on [0, nu_lo], CLOSED_FORMS_CD_NODES nodes on each panel of equal width at most
 # CLOSED_FORMS_CD_PANEL in ln(nu) up to nu_hi, and CLOSED_FORMS_CD_TAIL_NODES nodes in hi / nu beyond, with
 # nu_lo = CLOSED_FORMS_CD_NEAR / 4 and nu_hi twice the spread of the poles of G^(1) and its satellites. A pole of G^(1)
-# within CLOSED_FORMS_CD_NEAR (Ha) of the point, or crossed by the deformation, is subtracted with its numerator at
+# whose real part lies within CLOSED_FORMS_CD_NEAR (Ha) of the point's, or within CLOSED_FORMS_CD_NEAR_RATIO times
+# their imaginary distance if that is larger, or which the deformation crosses, is subtracted with its numerator at
 # the pole, so the grid never resolves its width. Z is the four-point difference with the step CLOSED_FORMS_CD_Z_STEP
 # (Ha). Measured on H4, LiH and H2O/STO-3G (2026-12-09, 64 to 88 nodes): Sigma_c within 1.3e-10 of the pole list at 11
 # real points each (median 4e-13 to 6e-12), the HOMO and LUMO roots within 4.0e-13 Ha and Z within 3.3e-10. With 10
@@ -3823,6 +3826,15 @@ CLOSED_FORMS_CD_PANEL = 2.0
 CLOSED_FORMS_CD_NODES = 12
 CLOSED_FORMS_CD_TAIL_NODES = 8
 CLOSED_FORMS_CD_Z_STEP = 1e-3
+# CLOSED_FORMS_CD_NEAR_RATIO: route C also subtracts a pole E_m of G^(1) whose real part lies within this many times
+# |Im(z - E_m)| of the point z's. A pole left in the integrand has its singularity at the angle
+# arctan(|Re(z - E_m)| / |Im(z - E_m)|) from the grid's line in ln(nu) (pi / 2 for a real pole at a real z), and the
+# window keeps that angle above arctan(3) = 1.25. Measured on the default grid (2026-12-09, review finding A1,
+# m2b_dev/review_fixes/a1_quadrature.txt beside the closed forms' notes): the grid's value of the integral of
+# 1 / (z - E_m + i nu) over nu / 2 pi at the window's edge within 1.8e-12 of its exact value sign(Re(z - E_m)) / 2 for
+# |Im E_m| from 0.02 to 3 Ha, against 4.1e-7 at |Im E_m| = 0.04 Ha and 6.6e-3 at 0.1 Ha with CLOSED_FORMS_CD_NEAR
+# alone at 0.02 Ha.
+CLOSED_FORMS_CD_NEAR_RATIO = 3.0
 # CLOSED_FORMS_CD_SECANT_TOL, CLOSED_FORMS_CD_SECANT_MAX_ITER: route C's quasiparticle root
 # (`SGGWContour.quasiparticle`) by the secant method from SG-I/L's root stops when a step moves the energy by less
 # than CLOSED_FORMS_CD_SECANT_TOL (Ha), or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, which only a search that

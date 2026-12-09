@@ -1,13 +1,15 @@
 """Closed forms of the Hedin cycles: finite pole sums with energy denominators, the exact reference of the Matsubara
 backend (docs/methods/hedin-closed-forms.md). Milestone 1: cycle 1 from (HF) and (H). Milestone 2: SG-I/L's cycle 2 from
-(HF) at T = 0."""
+(HF) at T = 0. Milestone 2b: SG-Gamma/W's cycle 2 from (HF) at T = 0, by its pole list (SGGWCycle2) and by contour
+deformation (SGGWContour)."""
 from src.SingleReference.HedinCycles.closed_forms.casida import PairResponse, UnstableStart, casida_t0
 from src.SingleReference.HedinCycles.closed_forms.cycle1 import Cycle1
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum, upfold
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, qp_root
+from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import SGGWContour, SGGWCycle2
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (Blocks, ConfluentPoles, PairedPoleSum,
                                                                        SGILCycle2)
 from src.SingleReference.HedinCycles.closed_forms.start import Start
 
-__all__ = ['Blocks', 'ConfluentPoles', 'Cycle1', 'PairResponse', 'PairedPoleSum', 'PoleSum', 'Root', 'SGILCycle2',
-           'Start', 'UnstableStart', 'casida_t0', 'qp_root', 'upfold']
+__all__ = ['Blocks', 'ConfluentPoles', 'Cycle1', 'PairResponse', 'PairedPoleSum', 'PoleSum', 'Root', 'SGGWContour',
+           'SGGWCycle2', 'SGILCycle2', 'Start', 'UnstableStart', 'casida_t0', 'qp_root', 'upfold']

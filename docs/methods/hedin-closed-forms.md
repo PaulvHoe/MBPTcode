@@ -6,11 +6,12 @@ and the eigenpairs of finite matrices, and is valid at every complex frequency. 
 of the Matsubara backend on its grids, and it gives the real axis (roots, weights, spectral functions, negative
 weight) without an analytic continuation.
 
-Status: milestone 1, cycle 1 from both starts (`'H'` and `'HF'`), at T = 0 and at the backend's temperature, in
-either of the backend's readings of W (`w_order`), which agree at cycle 1. Milestone 2, SG-I/L's cycle 2 from `'HF'`
-at T = 0 (Σ^(2) and χ^(2)), with full residue matrices on small systems and one orbital at a time on the IP panel
-(the sections below). The diagram sets of the schemes (milestone 3) and the cycle-based cycle 2 as a closed
-expression (milestone 4) are the next stages.
+Status: milestone 1, cycle 1 from both starts (`'H'` and `'HF'`), at T = 0 and at the backend's temperature, in either
+of the backend's readings of W (`w_order`), which agree at cycle 1. Milestone 2, SG-I/L's cycle 2 from `'HF'` at T = 0
+(Σ^(2) and χ^(2)), with full residue matrices on small systems and one orbital at a time on the IP panel. Milestone 2b,
+SG-Γ/W's cycle 2 from `'HF'` at T = 0 (W^(2) and Σ^(2)), as a pole list on small systems and by contour deformation on
+all the IP panel's labels, with its linearized re-screening L as an option (the sections below). The diagram sets of the
+schemes (milestone 3) and the cycle-based cycle 2 as a closed expression (milestone 4) are the next stages.
 
 **Notation.** The start line has the levels e_p (sorted, in Ha), the chemical potential μ (the backend's mid-gap
 value), x_p = e_p − μ, the occupations f_p (the Fermi function at the inverse temperature β, or 1 and 0 at T = 0),
@@ -222,6 +223,158 @@ box of about 100 at ν ≈ 2 Ha on the dimer at β = 25 (rates 1.2 to 1.3 betwee
 288). χ^(2) falls at rates 2.81 and 2.89 on H2 and 2.68 to 2.89 on the dimer, and H4 is still before its asymptotic
 rate at box 60.
 
+## SG-Γ/W's cycle 2
+
+`closed_forms.sg_gw_cycle2` gives SG-Γ/W's cycle 2 from `'HF'` at T = 0 by two routes, `SGGWCycle2` (route A, a pole
+list) and `SGGWContour` (route C, contour deformation). Both build on milestone 2's `SGILCycle2` of the same start and
+coupling and leave it unchanged. The derivation is section 11 of the same PDF. Symbols beyond those of the sections
+above: χ^(1) is cycle 1's density response in the factors, χ^(1)_PQ(w) = s Σ_ab B^P_ab δρ[B^Q](w)_ab (the first index
+at the density end, the second at the vertex), and M^(1) = 1 + χ^(1) is cycle 1's screening there, so that
+W^(1) = Σ_PQ B^P M^(1)_PQ B^Q. χ^(2)_IL is SG-I/L's density response at cycle 2 (`SGILCycle2.chi`),
+Δχ = χ^(2)_IL − χ^(1) its change from cycle 1, and M_Δ = (1 − Δχ)^−1 the re-screening. f_m = 1 for Re E_m < μ and 0
+above is the occupation of the pole E_m of G^(1), w_ν are the poles of SG-I/L's upfolded vertex H, and H_ν[B^Q] is
+its residue at w_ν for the end B^Q.
+
+SG-Γ/W's vertex at the end B^P is Σ_Q M^(1)_QP times SG-I/L's vertex at the end B^Q (the derivation's per-end
+identity). Its screening at cycle 2 is therefore M^(2) = M^(1) M_Δ, and W^(2) = Σ_PQ B^P M^(2)_PQ B^Q.
+Σ^(2) − Σ^(0) is the change of Σ_H + Σ_x on G^(1)'s density, as in SG-I/L, plus SG-I/L's closure term Σ^(2)_c with
+the re-screened ends Σ_Q B^Q M_Δ(w)_QP in place of the ends B^P.
+
+Route A, the pole list (`SGGWCycle2`). Δχ is a pole sum, Δχ(w) = Σ_j a_j b_jᵀ / (w − d_j). Its poles closer than
+CLOSED_FORMS_POLE_MERGE are merged with their residues summed, each merged residue is factored by its singular values
+into vectors a_j at the density end and unit vectors b_j at the vertex end, and singular values below
+CLOSED_FORMS_RANK_TOL of the largest of all residues are dropped (residues that vanish by symmetry). The boson matrix
+𝔹_ij = d_i δ_ij + b_iᵀ a_j (`boson_matrix()`, n_P × n_P with n_P the number of pairs a_j, b_j) has the eigenvalues
+Ω^(2)_x and the right and left eigenvectors r_x and l_x, with l_xᵀ r_y = δ_xy. With p_x = Σ_j (r_x)_j a_j and
+q_x = Σ_j (l_x)_j b_j,
+
+    M_Δ(w) = 1 + Σ_x p_x q_xᵀ / (w − Ω^(2)_x),   M^(2)(w) = 1 + Σ_x M^(1)(Ω^(2)_x) p_x q_xᵀ / (w − Ω^(2)_x).
+
+The Ω^(2)_x are the poles of W^(2), SG-Γ/W's neutral excitations at cycle 2, and `screening_poles()` gives M^(2) − 1
+as a pole sum over them. By the derivation's lemma, b_jᵀ M_Δ(d_j) = 0 at each pole d_j of Δχ. So M^(2) has no pole at
+the TDHF energies ±Ω_S, where M^(1) and Δχ have one, and W^(2) holds no TDHF pole. For the same reason the poles w_ν
+of the vertex cancel in Σ^(2)_c (the derivation's family (iii)), provided H_ν[B^Q], as a vector over Q, lies in the
+span of the vectors b_j of Δχ's residue at w_ν. The span test checks this at construction: `span_residual` is the part
+of the H_ν outside that span relative to the largest H_ν, and above CLOSED_FORMS_SPAN_TOL the system is refused. What
+remains of Σ^(2)_c is a pole sum, with the family (i) at E_m − Ω^(2)_x for f_m ≠ h_x (the boson occupation h_x is 1
+for Re Ω^(2)_x < 0 and 0 above) and the family (ii) at the satellites D_k. Each Ω^(2)_x needs one vertex H of the end
+Σ_Q (p_x)_Q B^Q and its product with the left eigenvectors L_m.
+
+𝔹 is not symmetric and the residues of Δχ have both signs, so some Ω^(2)_x come in complex conjugate pairs, also
+where G^(1) has no complex pole: 14 of the 228 on linear H4/STO-3G and 6 of 1082 on LiH/STO-3G, and 102 of 2001 on
+H2O/STO-3G, none within 0.6 Ha of zero (2026-12-09). SG-Γ/W's density response at cycle 2, M^(2) − 1, then has no
+Lehmann form (real poles with residues of one sign). h_x follows the real part, as f_m does for G^(1), and Σ^(2) has
+complex poles in conjugate pairs, which `paired_root` takes as a smooth part on the real axis.
+
+Refused and confluent cases. An Ω^(2)_x within CLOSED_FORMS_POLE_MERGE of a pole w_ν of the vertex, where SG-I/L's
+family F1 returns, raises ConfluentPoles, and so does a pole E_m − Ω^(2)_x within CLOSED_FORMS_CONFLUENT_GAP of a
+satellite D_k in the full residue matrices (the one-orbital path keeps such a pair whole as a pair term, as SG-I/L's
+does). An Ω^(2)_x whose real part lies within CLOSED_FORMS_CONFLUENT_GAP of zero, a pole of W^(2) on the path of the
+transferred frequency's integral, raises UnstableScreening. A defective 𝔹, whose eigenvectors' condition number
+exceeds CLOSED_FORMS_DEFECTIVE_COND, and a failed span test raise ValueError. Farther from w_ν the residue at
+Ω^(2)_x is a ratio of two small numbers that loses about 1e-16/|Ω^(2)_x − w_ν| of its digits. LiH/STO-3G has an
+Ω^(2)_x 1.3e-8 Ha from a pair sum Ω_V + Ω_T, and H2O/STO-3G one 1.2e-8 Ha from one.
+
+Ne and Ar, where the span test fails. Ne/6-31G and Ar/6-31G with the IP panel's frozen cores (1s, and 1s to 2p) have a
+threefold TDHF multiplet of excitations from the occupied p shell to the virtual one, coupled to the angular momentum 1
+(Ω = 1.84643 Ha on Ne and 0.91927 Ha on Ar). With the p orbitals x_i R(r) and x_j R′(r) of the two shells (x_i the
+Cartesian coordinates, R and R′ one radial function per shell), its transition density Σ_ij (X + Y)_ij x_i x_j R(r)
+R′(r) vanishes at every point, since its amplitudes are antisymmetric in i and j. So W^(1) has no pole at Ω, and Δχ has
+no residue at the two-boson energies ±2Ω of the multiplet's six pairs, where the vertex, through its exchange part,
+keeps residues of 4.1e-2 to 4.7e-2 (Ne) and 3.0e-2 to 3.1e-2 (Ar) of its largest, the value depending on the run
+(on one thread or four, presumably through the basis the eigensolver picks inside degenerate multiplets, not checked).
+The span test fails by these amounts, against at most
+3.1e-12 on H4, LiH and H2O in STO-3G, and route A refuses both labels. There the vertex's poles stay in Σ^(2), with
+their residues re-screened by M_Δ(±2Ω), which route A does not list. Route C makes no assumption on the vertex's poles
+and reaches both labels.
+
+Cost. n_P ≤ 2 N1_o N1_v + 2 n_S + 2 n_S (n_S + 1), with N1_o and N1_v the numbers of poles of G^(1) below and above μ.
+The dense eigensolver holds about 48 n_P² bytes (the complex matrix and both sets of eigenvectors), 47 GB at n_P = 3.1e4
+on one ADA node. That covers the small systems and 8 labels of the IP panel, He/cc-pVDZ, H2/cc-pVDZ, He/cc-pVTZ, and Ar,
+Ne, BeH2, HCl and HF in 6-31G. Of these route A refuses Ne, Ar and HF by the span test and HCl by the confluence rule of
+milestone 2's χ^(2) (the section on the IP panel at cycle 2). Measured, n_P (its bound) is 228 (248) on H4, 1082 (1456)
+on LiH and 2001 (2660) on H2O in STO-3G, 130 (248) on He/cc-pVDZ, 1578 (1998) on H2/cc-pVDZ, 2358 (5486) on He/cc-pVTZ
+and 9608 (18520) on BeH2/6-31G, and before their refusal 1090 (9824) on Ne/6-31G and 1102 (9824) on Ar/6-31G. `sigma()`
+gives the full residue matrices, for small systems (2280 poles of the family (i) and 16 of (ii) on H4, 25968 and 48 on
+LiH). `sigma_diagonals(ps)` gives the pp elements of the orbitals ps in one pass over the Ω^(2)_x, with the N Coulomb
+ends (pt|··) in place of the N_aux factors as in SG-I/L's one-orbital path, and `quasiparticles(ps)` their roots by
+`paired_root`.
+
+Route C, contour deformation (`SGGWContour`). It gives the pp element of Σ^(2)_c at a real point ω without the boson
+matrix, from the closure over the imaginary transferred frequency iν. With G^(1)(z) = Σ_m R_m L_mᵀ / (z − E_m) on its
+first N rows and columns,
+
+    (Σ^(2)_c)_pp(ω) = Σ_m ∫ dν/2π N_m(iν) / (ω − E_m + iν) − Σ_m s_m(ω) N_m(E_m − ω),
+    N_m(w) = −Σ_Q (B^Q R_m)_p [L_mᵀ Y^Q(w) J(ω)]_p,
+
+with (B^Q R_m)_p = Σ_u B^Q_pu (R_m)_u over the orbital rows u of R_m, Y^Q(w) the vertex H(w) of the re-screened end
+Σ_P B^P M_Δ(w)_PQ less the bare end B^Q in its orbital block (that part is Σ_x's), J the incoming leg of the SG-I/L
+section, and s_m(ω) = −1 for ω < Re E_m < μ, +1 for μ < Re E_m < ω and 0 otherwise (the poles of G^(1) that the
+deformation crosses). The poles of W^(2) do not move with ω and never cross, the complex ones included.
+
+A pole of G^(1) is subtracted when the deformation crosses it or when its real part lies within the larger of
+CLOSED_FORMS_CD_NEAR and CLOSED_FORMS_CD_NEAR_RATIO |Im(ω − E_m)| of Re ω. The grid then integrates
+[N_m(iν) − N_m(E_m − ω)] / (ω − E_m + iν), and the part taken out joins the residue as N_m(E_m − ω)(f_m − ½) exactly,
+since ∫ dν/2π (y + iν)^−1 = sign(Re y)/2 for a complex y as for a real one (a shift of ν by Im y). The code adds
+N_m(E_m − ω)[(f_m − ½) − σ(ω − E_m)] to the grid's sum, with σ(y) the grid's value of that integral, so the result is
+continuous across the poles of G^(1), the complex ones included, and the grid never resolves a width set by ω − E_m.
+The grid (`contour_grid`) is
+Gauss–Legendre, with CLOSED_FORMS_CD_TAIL_NODES nodes on [0, ν_lo], CLOSED_FORMS_CD_NODES on each panel of width at
+most CLOSED_FORMS_CD_PANEL in ln ν up to ν_hi, and CLOSED_FORMS_CD_TAIL_NODES in ν_hi/ν beyond. ν_lo is
+CLOSED_FORMS_CD_NEAR/4 = 0.005 Ha, and ν_hi is twice the largest of the spread of the poles of G^(1) and its
+satellites, 2 max Ω_S and CLOSED_FORMS_CD_NEAR, which gives 64 to 88 nodes on the systems of the checks. At a real ω
+the integrand's pole of a real E_m lies on the imaginary ν axis, at the distance π/2 from the real axis in ln ν at
+every scale, so the error per panel is the same from 0.005 Ha to the core levels. A complex E_m puts it at
+ν = Im(E_m − ω) + i Re(ω − E_m), at the angle arctan(|Re(ω − E_m)| / |Im(ω − E_m)|) from the real axis in ln ν, which
+the window keeps above arctan 3 = 1.25. On the default grid a pole at the window's edge leaves at most 1.8e-12 of
+error in ∫ dν/2π (y + iν)^−1 for |Im E_m| from 0.02 to 3 Ha, while the real distance below CLOSED_FORMS_CD_NEAR alone
+leaves 4.1e-7 at |Im E_m| = 0.04 Ha and 6.6e-3 at 0.1 Ha (the review of 2026-12-09, finding A1, which also found that
+the window had been the complex distance |ω − E_m| < CLOSED_FORMS_CD_NEAR, blind to a pole with |Im E_m| above it).
+
+Δχ at the nodes is computed once, one χ^(2)_IL by milestone 2's bubble form (`chi_at`, about 2 N_aux N1³ operations)
+and one N_aux × N_aux inverse per node. Each point ω costs one more of each per group of subtracted poles within
+CLOSED_FORMS_POLE_MERGE of each other (degenerate levels). `contour_grid` and `response_change_at` (Δχ at one
+frequency) may run outside the class, in parallel over the nodes, and pass the grid and Δχ at its nodes to
+`SGGWContour.from_cycle`. `with_rescreening` reuses Δχ at the nodes, the most of the build's cost. The coupling must
+be real and positive, since M_Δ(−iν) is taken as the complex conjugate of M_Δ(iν).
+
+`quasiparticle(p)` solves w = e_p + (Σ^(2) − Σ^(0))_pp(w) by the secant method, from SG-I/L's root with the first
+slope 1/Z_IL (Z_IL that root's weight). It stops when a step moves w by less than CLOSED_FORMS_CD_SECANT_TOL or after
+CLOSED_FORMS_CD_SECANT_MAX_ITER steps, and takes Z from a four-point difference with the step CLOSED_FORMS_CD_Z_STEP.
+Without a pole list this replaces the root rule of the real axis (the root of largest Z among all roots). The search
+assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, which holds for the frontier orbitals of the checks, and no
+bracket guards it. Route A checks it where it runs. Route C gives no pole list and no test of the instability (a
+complex pair of W^(2) changes nothing on the imaginary axis). It makes no assumption on the vertex's poles, so it
+reaches Ne and Ar unchanged. With `rescreening='none'` (M_Δ = 1) it is SG-I/L's cycle 2 by the same deformation, a
+check against milestone 2's exact pole list that keeps every pole of the vertex.
+
+The linearized re-screening L (`rescreening='linear'`, an option of route C). L keeps the first two terms of M_Δ = 1 +
+Δχ + Δχ² + …, M_Δ,L = 1 + Δχ. With P^(1) and P^(2) the polarizabilities of cycle 1 and of SG-Γ/W's cycle 2 in the
+factors, Δχ = (P^(2) − P^(1)) M^(1), so that W^(2)_L = W^(1) + W^(1) δP W^(1) with δP = P^(2) − P^(1). Everything else
+is SG-Γ/W's. W^(2) − W^(2)_L = W^(1) δP W^(1) δP W^(2) is of order λ⁷ from (HF), so L equals SG-Γ/W through λ⁶. L has no
+boson matrix and no complex pole that G^(1) does not give it. Its screening M^(1)(1 + Δχ) has a double pole at each ±Ω_S
+that SG-Γ/W moves at first order, the first term of the expansion of the moved pole. 1 + Δχ has no zero along Δχ's
+residues, so the vertex's poles stay in Σ^(2)_L, as double poles at E_m − w_ν, with simple poles at E_m − d_j for the
+other poles d_j of Δχ. Σ^(2)_L is then not a sum of simple poles, and route A does not carry it. Route C needs only
+M_Δ,L in place of M_Δ. On H4, LiH and H2O in STO-3G the HOMO root of L less SG-Γ/W's is −0.93, +0.28 and +0.93 meV,
+where SG-Γ/W less SG-I/L is +37.5, +48.7 and −16.7 meV, and on eight rows of five IP panel labels (He and H2 in cc-pVDZ,
+Ne, BeH2 and HF in 6-31G) L stays within 0.97 meV of SG-Γ/W (2026-12-09). L needs no n_P × n_P eigenproblem, route A's
+memory wall, and by route C it costs SG-Γ/W's less one N_aux × N_aux inverse per node.
+
+```python
+from src.SingleReference.HedinCycles.closed_forms import SGGWContour, SGGWCycle2, SGILCycle2
+
+il = SGILCycle2.from_backend(alg)            # or SGILCycle2(start) for an 'HF' Start
+gw = SGGWCycle2.from_cycle(il)               # route A, also SGGWCycle2(start) or SGGWCycle2.from_backend(alg)
+W2 = gw.screening_poles()                    # M^(2) - 1, a PoleSum over (N_aux, N_aux) at the poles of W^(2)
+sigma2 = gw.sigma()                          # Sigma^(2) - Sigma^(0), a PoleSum (small systems)
+[(root, sigma_pp)] = gw.quasiparticles([p])  # one orbital: the root and the 1 x 1 PairedPoleSum it solved
+c = SGGWContour.from_cycle(il)               # route C, rescreening='resummed' (SG-Gamma/W)
+root_c, steps = c.quasiparticle(p)           # the secant root from SG-I/L's with its Z, and the number of steps
+value = c.sigma_at(p, w)                     # (Sigma^(2) - Sigma^(0))_pp at a real point w
+lin = c.with_rescreening('linear')           # L on the same grid, reusing dchi at the nodes
+```
+
 ## Conventions against the notes
 
 | item | notes (real time, T = 0) | the backend and the closed forms | status |
@@ -303,6 +456,53 @@ from both starts:
   the density) equal those of the exact self-energy in determinant space (`exact_oracle.py`), both by a complex-λ
   circle, to 4e-13 on H2/STO-3G and linear H4/STO-3G, and differ at λ⁴, cycle 2's first order of its own.
 
+`tests/test_hedin_closed_forms_sggw.py` (fast, 48 s and a peak footprint of 0.61 GB on one thread), SG-Γ/W's cycle 2:
+- Its own code paths, on linear H4/STO-3G (spacing 1.4 Bohr) and LiH/STO-3G (bond 1.6 Bohr) with exact factors. Δχ from
+  its factors against its bubble form, det(1 − Δχ(w)) = det(w − 𝔹)/det(w − d) with d = diag(d_j), M_Δ by 𝔹's eigenpairs
+  against the inverse of 1 − Δχ, and on H4 the null vector p_x of 1 − Δχ at the 30 real Ω^(2)_x farther than 1e-3 Ha
+  from Δχ's poles (2.4e-14 to 1.1e-11). The lemma at ±Ω_S, b_jᵀ M_Δ(±Ω_S) = 0, and M^(2) − 1 by its poles against M^(1)
+  M_Δ − 1 (to 4.2e-11). The span test (1.8e-15 and 2.9e-15), and on H4 the vertex's residue at the re-screened ends, Σ_Q
+  H_ν[B^Q] M_Δ(w_ν)_QP (9.1e-13). LiH's, 7.4e-9, is not asserted: an Ω^(2)_x lies 1.3e-8 Ha from a pair sum there, where
+  M_Δ's pole form loses digits. Σ^(2)_c's pole list against its body form (to 4.9e-15), and on H4 against the closure's
+  integral over the imaginary transferred frequency with (1 − Δχ)^−1 by the bubble form, without the boson matrix and
+  with the vertex's poles left in the integrand (8.1e-13). The one-orbital path against the full list's pp elements (to
+  8.9e-15), its HOMO and LUMO roots solving the equation on the full list, and Z against a four-point difference.
+- Orders on H4. The coupling circle (radius 0.3, 32 points): the λ² and λ³ coefficients of Σ_ΓW − Σ_IL, the
+  difference of SG-Γ/W's and SG-I/L's Σ^(2), are 2.7e-12 of Σ^(2)_c's λ² coefficient, and its λ⁴ coefficient is 0.12
+  of it, the first order of its own. By route C at μ, Σ_ΓW − Σ_L falls as λ⁷ (slopes 7.17 and 7.09 between λ = 0.4,
+  0.2 and 0.1), Σ_ΓW − Σ_IL as λ⁴ (4.06 and 4.03).
+- Route C against route A on H4 and LiH. The HOMO and LUMO elements at 10 real points (the route-A roots, 0.05 Ha below
+  and above them, −1 Ha, which crosses poles of G^(1), and 1e-4 Ha below and above the HOMO's pole of G^(1)) to
+  1.4e-12 relative, the roots to 6.0e-14 Ha and Z to 3.3e-10, in at most 4 secant steps. Without re-screening, from
+  0.01 Ha off, milestone 2's exact SG-I/L roots to 7.0e-15 Ha and Z to 4.5e-10, and on Ne/6-31G, which route A refuses
+  by the span test, the HOMO root to rounding and Z to 1.3e-14. L by route C against the same deformation by adaptive
+  quadrature (scipy's `quad_vec` with the dense vertex) on H4 (3.7e-13).
+- Route C at a complex pole of G^(1). On H2O/STO-3G, at the pair E_c with Im E_c = 0.0173 Ha, route C without
+  re-screening and with CLOSED_FORMS_CD_NEAR at 0.005 Ha against SG-I/L's exact Σ^(2)_c for the O 1s orbital, at
+  Re E_c and 0.01 and 0.04 Ha above it, to 2.9e-14 relative. The rule before the review of 2026-12-09 was off by 0.13
+  at Re E_c, and the real distance without the window CLOSED_FORMS_CD_NEAR_RATIO |Im E_c| by 2.2e-5 at 0.01 Ha above.
+- Against the backend, on the dimer (two sites, hopping 1, on-site repulsion 1, β 25, boxes 24 and 36) and H2/STO-3G
+  (bond 1.4 Bohr, β 50, boxes 36 and 48). The backend's vertex of the end B^R contracted with M^(1) equals milestone 2's
+  vertex of B^R at six points inside the box, the difference falling as box⁻³ (rates 2.99 to 3.04), and beyond the box
+  its static part (2.9e-11 and 5.9e-14). From the same runs, M^(2) at m = 0 and 1 and Σ^(2) − Σ^(0) at n = 0 fall with
+  the box (M^(2) at the rates 2.64 on the dimer and 2.81 on H2, Σ at 5.07 and 2.80). On linear H4 at β 70 and box 16 the
+  backend's M^(2) is M^(1) M_Δ, not M_Δ M^(1): their antisymmetric parts differ from the backend's by 0.29 and 3.04 of
+  the largest.
+
+Checked beside the test (the project's notes of 2026-12-09):
+- H2O/STO-3G (O–H 1.81 Bohr, angle 104.4°) through the derivation's checks, to 3.8e-11 at most, and route C against
+  route A on H4, LiH and H2O at 11 real points each, to 1.3e-10 relative at worst, with the HOMO and LUMO roots within
+  4.0e-13 Ha. With 10 nodes per panel instead of 12 the worst point is 2.4e-10, and with 8 it is 1.6e-7. On the IP
+  panel's He/cc-pVDZ and H2/cc-pVDZ the two routes' roots agree to 4.4e-15 and 2.2e-13 Ha.
+- The λ⁴ coefficient of Σ_ΓW − Σ_IL on H2/STO-3G against the backend's, at four Matsubara points. The backend scales the
+  Coulomb integrals by λ and solves HF again at each λ, while `coupling` keeps the (HF) start's levels and orbitals, so
+  the two series have different λ⁴ coefficients (and none at λ² and λ³). The check therefore puts the closed form at
+  full coupling on the backend's own start at each λ and fits both the same way. With the backend's box extrapolated
+  from 24, 36 and 54 the two λ⁴ coefficients differ by 9.2e-4 relative, and from 36, 54 and 81 by 4.6e-4.
+- L's poles on H4, in the HOMO's element by route C at E_m − Ω_S, with E_m the HOMO's pole of G^(1) and Ω_S = 0.96259
+  and 1.57097 Ha: the element grows as δ^−k at the distance δ, with k about 1 for SG-I/L, 0 for SG-Γ/W and 2 for L, the
+  double pole above.
+
 ## The IP panel at cycle 1
 
 Milestone 1's panel note (the project's notes, 2026-12-07) sets the exact cycle-1 roots of the 26 labels of the IP
@@ -334,9 +534,9 @@ Milestone 2's panel note (the project's notes, 2026-12-07) sets SG-I/L's exact c
   exact data the difference would be below 0.9 meV, and the rest is the error of the backend's data (the transfer
   box, the boson grid and the temperature, not split) seen through its continuation. On the dimer and H2 the box's
   cut of the closure is the largest part of that error (m2_code), on the panel's labels it was not measured.
-- **Against FCI.** On the 42 kept rows with an FCI reference the exact cycle 2 has MAE 56.4 meV and MSE +32.9 meV,
-  the backend 58.9 and +34.0 meV, and the exact cycle 1 185.9 and −20.1 meV. Cycle 2 is closer to FCI than cycle 1 on
-  39 of the 42.
+- **Against FCI.** On the 42 kept rows with an FCI reference the exact cycle 2 has a mean absolute error (MAE) of 56.4
+  meV and a mean signed error (MSE) of +32.9 meV, the backend 58.9 and +34.0 meV, and the exact cycle 1 185.9 and −20.1
+  meV. Cycle 2 is closer to FCI than cycle 1 on 39 of the 42.
 - **The left-out rows.** The rule leaves 8 rows out. On 4 (AlH3/6-31G, Ar/6-31G and Ar/cc-pVDZ HOMO−1, BH3/6-31G HOMO)
   the Padé is stable on exact values, so the backend's data raise the flag. They include the panel's largest
   differences, +44.3 meV on BH3's HOMO and +19.3 meV on Ar/6-31G's HOMO−1. On BeO/6-31G's HOMO−1 the Padé moves on
@@ -353,31 +553,80 @@ Milestone 2's panel note (the project's notes, 2026-12-07) sets SG-I/L's exact c
 - **Cost.** One thread, 0.1 to 114 s and at most 1.23 GB per row, up to 751080 poles (SiH4/6-31G), before the
   compressed root search. With it the root of the slowest rows takes about 1 s (the section on one orbital above).
 
+Milestone 2b's panel note (the project's notes, 2026-12-09) adds SG-Γ/W's cycle-2 roots at T = 0 on the same rows, by
+route C on all 72 and by route A on the 9 rows of He/cc-pVDZ, H2/cc-pVDZ, He/cc-pVTZ and BeH2/6-31G (ADA jobs 1275373
+and 1275374 at d9b51ef).
+- **Checks.** Route C minus route A is at most 1.1e-10 Ha on those 9 rows, and route C without re-screening gives
+  SG-I/L's exact roots to 3.3e-11 Ha on all 72. Every secant search of route C converged, with a residual of at most
+  1e-10 Ha and Z in (0, 1].
+- **Against FCI.** On the 47 FCI rows with a cycle-2 root the MAEs are 67.7 meV for SG-I/L (56.4 on the 42 of them the
+  backend keeps, as above), 77.5 for SG-Γ/W and 82.6 for L, against 220.6 for cycle 1 and 209.9 for G0W0@HF. The MSEs
+  are +43.4, −10.8, −16.5, +18.0 and +32.7 meV. SG-Γ/W is closer to FCI than SG-I/L on 19 of the 47. On the 20 HOMOs
+  outside NaF, LiF, NaCl, LiCl and BeO in 6-31G the MAE moves little, from 33.9 to 36.1 meV. On these five ionic labels
+  the re-screening moves the IPs by −77 to −542 meV and overshoots FCI, with the MSE of their 10 rows going from +116.6
+  to −133.8 meV. It narrows the HOMO–LUMO gap on 18 of the 25 labels, by up to 0.56 eV (NaF/6-31G) and by 7 meV on
+  Ar/6-31G, and widens it by 3 to 57 meV on the other 7 (He and Ne in both bases, Ar/cc-pVDZ, H2/cc-pVDZ and HF/6-31G*).
+- **L.** L − SG-Γ/W is at most 3.7 meV outside the five ionic labels and up to 69 meV on them (NaF/6-31G HOMO), so there
+  the terms of M_Δ beyond the linear one matter near the root.
+- **Against the backend.** On the 58 rows where the backend keeps both its SG-Γ/W and its SG-I/L root, the closed form
+  lies 4.4 meV from the backend's SG-Γ/W root on average and 29.2 meV at most (NaF/6-31G LUMO), against 1.7 and 13.6
+  meV for SG-I/L. The backend leaves out 11 of
+  SG-Γ/W's FCI rows, 7 of them on the ionic labels, and the closed form gives all 11 with Z from 0.78 to 0.94.
+- **Cost.** On the labels with N1 = 784, Δχ at 64 to 76 nodes takes 5.1 to 6.0 min on 4 workers of one thread, then each
+  SG-Γ/W root 2.3 to 4.4 min on one thread (L's 2.3 to 4.1 min, and SG-I/L's by route C 0.9 to 1.4 min), at most 32 min
+  per label in all. The main process peaked at 2.2 to 2.6 GB and each of the 4 workers at 2.1 to 2.5 GB, their sum not
+  measured. The panel took 47 min on one ADA node.
+
 ## Tolerances
 
 In `src/Base/numerics/constants.py`, each with its reason there:
 
 | constant | value | meaning |
 |---|---|---|
+| CLOSED_FORMS_CD_NEAR | 0.02 | route C subtracts each pole of G^(1) whose real part lies within this distance (Ha) of the point's, or within CLOSED_FORMS_CD_NEAR_RATIO times their imaginary distance if that is larger, and each pole the deformation crosses |
+| CLOSED_FORMS_CD_NEAR_RATIO | 3.0 | route C's window for a complex pole of G^(1), in units of its imaginary distance to the point: it keeps a pole left in the integrand at least arctan 3 = 1.25 from the grid's line in ln ν |
+| CLOSED_FORMS_CD_NODES | 12 | Gauss–Legendre nodes on each panel of route C's imaginary grid |
+| CLOSED_FORMS_CD_PANEL | 2.0 | the largest width of a panel of route C's grid in ln ν |
+| CLOSED_FORMS_CD_SECANT_MAX_ITER | 40 | the most secant steps of route C's root |
+| CLOSED_FORMS_CD_SECANT_TOL | 1e-12 | route C's secant search stops when a step moves the root by less than this (Ha) |
+| CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
+| CLOSED_FORMS_CD_Z_STEP | 1e-3 | step (Ha) of route C's four-point difference for Z |
 | CLOSED_FORMS_COMPRESS_MIN | 10000 | above this many real poles `paired_root` searches a compressed list first |
 | CLOSED_FORMS_COMPRESS_NODES | 12 | nodes of the Gauss rule that replaces one bin of far poles |
 | CLOSED_FORMS_COMPRESS_RATIO | 1.5 | ratio of the geometric bins of far poles |
 | CLOSED_FORMS_COMPRESS_TOL | 1e-8 | the largest move (Ha) of the polish on the whole sum that keeps the compressed root |
 | CLOSED_FORMS_COMPRESS_WINDOW | 2.0 | poles within this distance (Ha) of the level stay exact in the compressed list |
 | CLOSED_FORMS_CONFLUENT_PAIR | 1e-12 | a pair whose level difference is below this is confluent: no pole, the backend's Ω = 0 term |
-| CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital path |
+| CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital path, and a pole of W^(2) whose real part lies this close to zero is refused (UnstableScreening) |
+| CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
 | CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles |
-| CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) |
-| CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, and the residue of M − 1 below which a pole is dark |
+| CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
+| CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, and the singular values of Δχ's residues kept by SG-Γ/W (relative to the largest) |
 | CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
+| CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
 
 ## What it leaves out
 
-- The other schemes' cycle 2, cycle 3 and the diagram sets (milestones 3 and 4). At cycle 1 the backend's two
-  readings of W (`w_order`) agree, and both are accepted. SG-I/L's cycle 2 runs at T = 0 from `'HF'` only, so an
-  unstable start (MgO/6-31G) has none. Its full residue matrices refuse confluent partial fractions, which the
-  one-orbital path keeps whole as pair terms. At complex coupling it refuses degenerate Casida spectra.
+- The cycle-based schemes' cycle 2, cycle 3 and the diagram sets (milestones 3 and 4). At cycle 1 the backend's two
+  readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 from `'HF'` only,
+  so an unstable start (MgO/6-31G) has none. Their full residue matrices refuse confluent partial fractions, which the
+  one-orbital paths keep whole as pair terms. At complex coupling both refuse degenerate Casida spectra.
+- SG-Γ/W's route A lists the families (i) and (ii) only. It refuses a system whose span test fails, among the panel's
+  labels Ne/6-31G and Ar/6-31G (the dark multiplet above) and HF/6-31G (one TDHF excitation at 1.45683 Ha whose Coulomb
+  end vanishes), where poles of the vertex stay in Σ^(2) with residues re-screened by M_Δ there. Route A also needs
+  milestone 2's χ^(2) as a pole list, which refuses a bubble pole within CLOSED_FORMS_CONFLUENT_GAP of a pole of the
+  vertex, whatever the pair's weight. On the panel such pairs come by chance: HCl/6-31G is refused at 4.4e-7 Ha, and the
+  closest pairs of H2O/6-31G and NaF/6-31G lie 3.7e-8 and 6.7e-8 Ha apart, so route A stays a check on small systems.
+  Listing the surviving poles and carrying near-confluent pairs are not built, and route C reaches these systems. A
+  defective boson matrix, a pole of W^(2) at zero and a pole of W^(2) at one of the vertex are refused too.
+- Route C takes a real positive coupling only, and gives no pole list, no test of the instability and no root rule.
+  Its secant search assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, without a bracket. L has no pole list.
+  Δχ at route C's nodes comes from milestone 2's full bubble, although only the pairs of poles of G^(1) with
+  f_m ≠ f_n contribute, about 2.7 times the cost on the panel's labels with 48 TDHF excitations.
+- SG-Γ/W's λ⁴ coefficient in the closed forms' own coupling (`coupling`, the (HF) start kept) against an independent
+  reference, which is milestone 3's evaluator. The backend's coupling series differs at λ⁴, so its fit checks the
+  closed form only on the backend's own starts (the section Checked).
 - The split of the backend's cycle-2 difference on the panel into the transfer box, the boson grid and the
   temperature. It needs backend runs at larger boxes.
 - The notes' form (`notes_residues`) needs a stable Casida problem, so a spin-orbital start past a triplet

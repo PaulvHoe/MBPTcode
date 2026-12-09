@@ -21,11 +21,14 @@ milestone 3, fast).
    away). With the Thiele-Pade they were not flagged on ADA (full fast tier, job 1261608): its greedy order breaks
    near-ties apart differently on the two machines, so what a dense set of weak poles does is the machine's. The
    AAA's half fit (at most 16 support points) has not run on ADA yet.
-   The choice of the fit (Numerics.hedin.qp_continuation): on cycle 1 of H2/STO-3G from 'HF' the default gives the
-   root of the AAA fit through the lowest 64 points (relative tolerance AAA_RTOL, at most 32 support points, as ADA
-   job 1273616 built it) and 'pade' that of the Thiele-Pade fit, each fit built here on the same points, to the
-   last bit (the two roots agree to 1e-10 Ha there). An unknown fit, and a grid of 3 Matsubara points with nu > 0
-   (the half fit would hold one point, and the AAA needs two), are refused.
+   The choice of the fit (Numerics.hedin.qp_continuation): on SG-I/L's cycle 2 of H2/STO-3G from 'HF' the default
+   gives the root of the AAA fit through the lowest 64 points (relative tolerance AAA_RTOL, at most 32 support
+   points, as ADA job 1273616 built it) and 'pade' that of the Thiele-Pade fit, each fit built here on the same
+   points, to the last bit. The two fits' roots differ there by 5.1e-6 Ha (HOMO) and 3.4e-6 Ha (LUMO), and the check
+   asserts a difference above 1e-7 Ha, so that it tells the fits apart. On cycle 1 the two roots are equal to the
+   last bit (review of 2026-12-09, finding A6). The flags are reported, not asserted, since cycle 2's are the self-
+   energy's. An unknown fit, and a grid of 3 Matsubara points with nu > 0 (the half fit would hold one point, and the
+   AAA needs two), are refused.
    top_occupied names one orbital per distinct occupied level, highest first, as the FCI vertex split does:
    the 2p and 2s levels of Ne/6-31G in both spin forms, the one level of H2/STO-3G, and the levels -1.0, -0.50015,
    -0.50008 and -0.5 Ha as the split's default_orbitals names them (the three close ones chain into one level, which
@@ -170,26 +173,30 @@ def check_flags():
 def check_continuation_option():
     """Numerics.hedin.qp_continuation picks the fit: the default gives the root of the AAA fit as ADA job 1273616
     built it (relative tolerance AAA_RTOL, at most half the points as support points) and 'pade' that of the
-    Thiele-Pade fit, each built here through the same lowest points, on cycle 1 of H2/STO-3G from 'HF'. An unknown
+    Thiele-Pade fit, each built here through the same lowest points, on SG-I/L's cycle 2 of H2/STO-3G from 'HF',
+    where the two fits' roots differ by more than 1e-7 Ha (on cycle 1 they are equal to the last bit). An unknown
     fit and a grid of 3 Matsubara points with nu > 0 (the half fit would hold one) are refused."""
     mol = molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G')
     ok = True
-    for kind, numerics, build in (
-            ('aaa', Numerics(), lambda z, f: AAAFit(z, f, rtol=AAA_RTOL, max_terms=len(z) // 2)),
-            ('pade', Numerics(hedin={'qp_continuation': 'pade'}), PadeFit)):
+    fits = {'aaa': lambda z, f: AAAFit(z, f, rtol=AAA_RTOL, max_terms=len(z) // 2), 'pade': PadeFit}
+    for kind, numerics in (('aaa', Numerics()), ('pade', Numerics(hedin={'qp_continuation': 'pade'}))):
         alg = MatsubaraBackend(mol, 'HF', numerics)
-        hist = run_cycles(alg, 'sg_il', 'HF', 1)
-        d_sigma = hist.sigmas[1] - hist.sigmas[0]
+        hist = run_cycles(alg, 'sg_il', 'HF', 2)
+        d_sigma = hist.sigmas[2] - hist.sigmas[0]
         g = alg.grids
         n = np.arange(min(g.n_fermion, alg.numerics.hedin.qp_pade_points))
         z = 1j * g.nu(n) + alg.ctx.mu
         for p in (alg.start.nocc - 1, alg.start.nocc):
-            q = quasiparticle(alg, hist, 1, p)
+            q = quasiparticle(alg, hist, 2, p)
             a = float(alg.e[p] + d_sigma.static[p, p].real)
-            w = qp_module._solve(a, build(z, d_sigma.dyn[n + g.n_fermion, p, p]))[0]
-            ok &= check(q.energy == w and q.quasiparticle and not q.flags,
+            vals = d_sigma.dyn[n + g.n_fermion, p, p]
+            w = qp_module._solve(a, fits[kind](z, vals))[0]
+            other = qp_module._solve(a, fits['pade' if kind == 'aaa' else 'aaa'](z, vals))[0]
+            ok &= check(q.energy == w and abs(w - other) > 1e-7,
                         f"qp_continuation = {kind!r}{' (the default)' if kind == 'aaa' else ''}: orbital {p} has the "
-                        f'root of that fit through the lowest {len(n)} points', f'{q.energy:.10f} against {w:.10f} Ha')
+                        f'root of that fit through the lowest {len(n)} points, apart from the other fit\'s',
+                        f'{q.energy:.10f} against {w:.10f} Ha, the other fit {other - w:+.1e} Ha away, flags '
+                        f'{names(q) or "none"}')
     try:
         Numerics(hedin={'qp_continuation': 'thiele'})
         unknown = False
