@@ -571,8 +571,8 @@ pytest test_hedin_cycles_diagnostics.py  # 2 s on one thread
 pytest test_hedin_cycles_hartree_option.py  # 12 to 16 s on one thread
 # the Hedin cycles in spatial orbitals (spin adaptation) against the spin-orbital runs, every scheme from both starts
 pytest test_hedin_cycles_spin_adapted.py  # 8 s on one thread
-# the Hedin cycles' quasiparticles by Pade continuation: cycle 1 against the house pole sums, the flags on known self-energies, top_occupied as the FCI split groups levels
-pytest test_hedin_cycles_quasiparticles.py  # 12 s on one thread
+# the Hedin cycles' quasiparticles by continuation (AAA by default, Thiele-Pade by option): cycle 1 against the house pole sums, the flags on known self-energies, the choice of the fit, top_occupied as the FCI split groups levels
+pytest test_hedin_cycles_quasiparticles.py  # 6 s on one thread
 # the Hedin cycles on a frozen-core active space (from_pyscf ncore) against the FCI vertex split's, cycle 1 there, the refusals (density fitting among them)
 pytest test_hedin_cycles_active_space.py  # 2 s on one thread
 # the Hedin cycles' screening on the linearized line (screening='linearized'): against the Dyson bubble, the charge it conserves, exactness, the refusals

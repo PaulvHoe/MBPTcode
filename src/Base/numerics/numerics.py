@@ -74,7 +74,8 @@ from src.Base.numerics.constants import (BSE_ADJOINTS, BSE_DAVIDSON_CONV_TOL,
 from src.Base.numerics.constants import (WALK_GROUND_MAX_CYCLE, WALK_GROUND_TRUST_BOHR)
 from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTION
 from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER, HEDIN_BSE_TOL,
-                                         HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_PADE_POINTS,
+                                         HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_CONTINUATION,
+                                         HEDIN_QP_CONTINUATIONS, HEDIN_QP_PADE_POINTS,
                                          HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL)
 from src.Base.numerics.constants import (ORBITAL_MULTIPLIER_MAX_ITER,
                                          ORBITAL_MULTIPLIER_RESIDUAL_TOL,
@@ -504,11 +505,13 @@ class HedinNumerics:
     GMRES solve of the vertex (or L) BSE of a kernel at fixed form, a relative residual. scf_tol, scf_max_iter:
     the start line's aufbau SCF (the commutator FD - DF and the density change below scf_tol). qp_pade_points: the
     lowest Matsubara points with nu > 0 through which the quasiparticle module continues a cycle's self-energy
-    (all of them when the grid has fewer), at least 4. factor_cut: None keeps every Coulomb factor, a fraction in
-    (0, 1) cuts the factors of every response (the kernels, the polarizabilities and the screening, the vertex's
-    sources and every tangent) to those whose eigenvalue of the integrals' (pq),(rs) matrix is above it times the
-    largest, while the start line and the values of the Hartree and exchange self-energies keep all of them
-    (MatsubaraBackend, leading_factors).
+    (all of them when the grid has fewer), at least 4, whichever fit continues it. qp_continuation: that fit, one
+    of HEDIN_QP_CONTINUATIONS, 'aaa' the AAA rational fit (the default since 2026-12-08) or 'pade' the Thiele-Pade
+    fit (the backend's before, which reproduces the quasiparticles continued then). factor_cut: None keeps every
+    Coulomb factor, a fraction in (0, 1) cuts the factors of every response (the kernels, the polarizabilities and
+    the screening, the vertex's sources and every tangent) to those whose eigenvalue of the integrals' (pq),(rs)
+    matrix is above it times the largest, while the start line and the values of the Hartree and exchange
+    self-energies keep all of them (MatsubaraBackend, leading_factors).
     """
     beta: Optional[float] = None
     beta_gap: float = HEDIN_BETA_GAP
@@ -525,6 +528,7 @@ class HedinNumerics:
     scf_tol: float = HEDIN_SCF_TOL
     scf_max_iter: int = HEDIN_SCF_MAX_ITER
     qp_pade_points: int = HEDIN_QP_PADE_POINTS
+    qp_continuation: str = HEDIN_QP_CONTINUATION
     factor_cut: Optional[float] = None
 
     def __post_init__(self):
@@ -552,6 +556,8 @@ class HedinNumerics:
         if self.qp_pade_points < 4:
             raise ValueError(f'hedin.qp_pade_points={self.qp_pade_points!r}: at least 4 (the stability check fits '
                              f'half of them)')
+        if self.qp_continuation not in HEDIN_QP_CONTINUATIONS:
+            raise ValueError(f'hedin.qp_continuation={self.qp_continuation!r} not in {HEDIN_QP_CONTINUATIONS}')
         if ((self.n_vertex is not None and self.n_fermion is not None and self.n_vertex > self.n_fermion)
                 or (self.m_vertex is not None and self.m_boson is not None and self.m_vertex > self.m_boson)):
             raise ValueError('hedin: the vertex box must lie inside the one-particle and boson grids')

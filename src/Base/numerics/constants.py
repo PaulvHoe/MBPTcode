@@ -3565,10 +3565,11 @@ HEDIN_THERMAL_FACTOR = 10.0
 # smallest eigenvalue of 1 - K chi(0). Above it start_bse_min and start_bse_lowest are (None, None).
 HEDIN_DIAGNOSTICS_MAX_N = 40
 # HEDIN_QP_PADE_POINTS: the default of Numerics.hedin.qp_pade_points, the Matsubara points with nu > 0, lowest
-# first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles) fits
-# the Thiele-Pade continuation of the frequency-dependent part of a cycle's dSigma_pp = (Sigma^(n) - Sigma^(0))_pp
-# (all of them when the grid has fewer). With 64 the roots of cycle 1 equal the house pole sums' to the grid's own
-# error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ, both starts). HEDIN_QP_ETA (Ha), HEDIN_QP_WINDOW (Ha),
+# first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles)
+# continues the frequency-dependent part of a cycle's dSigma_pp = (Sigma^(n) - Sigma^(0))_pp by the fit
+# HEDIN_QP_CONTINUATION names (all of them when the grid has fewer, the name being the Pade's and the count that of
+# either fit). With 64 the roots of cycle 1 equal the house pole sums' to the grid's own error (2.4e-6 to 3.6e-5 Ha
+# on H2/STO-3G and He/cc-pVDZ, both starts, with either fit). HEDIN_QP_ETA (Ha), HEDIN_QP_WINDOW (Ha),
 # HEDIN_QP_CAUSAL_TOL: the continued dSigma_pp is read on w + i HEDIN_QP_ETA at 4001 points within HEDIN_QP_WINDOW
 # of the root (5e-4 Ha apart, so that eta spans 20 of them and a pole near the axis is resolved, and a window about
 # a valence gap wide, which holds the satellites near the root), and a positive Im whose integral is above
@@ -3579,12 +3580,25 @@ HEDIN_DIAGNOSTICS_MAX_N = 40
 # marks the fit as much as the vertex. It is reported, not used to leave rows out. HEDIN_QP_STABILITY_TOL (Ha):
 # a root that moves by more when the fit keeps the lowest half of its points, or a fit without a root, raises
 # 'hedin_qp_unstable': stable roots move by 0 (cycle 1) to 5e-6 Ha (cycle 2 on H2/STO-3G and H2/6-31G), an
-# unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27.
+# unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27 with the Thiele-Pade fit.
 HEDIN_QP_PADE_POINTS = 64
 HEDIN_QP_ETA = 0.01
 HEDIN_QP_WINDOW = 1.0
 HEDIN_QP_CAUSAL_TOL = 1e-2
 HEDIN_QP_STABILITY_TOL = 1e-4
+# HEDIN_QP_CONTINUATION: the default of Numerics.hedin.qp_continuation, the fit by which the quasiparticle module of
+# the Hedin cycles continues the frequency-dependent part of a cycle's dSigma_pp (above) from the Matsubara axis, one
+# of HEDIN_QP_CONTINUATIONS: 'aaa', the AAA rational fit (AAAFit, stopped at the relative error AAA_RTOL or at half
+# the points as support points, 32 of the 64), or 'pade', the Thiele-Pade fit in greedy order (PadeFit), the
+# backend's until 2026-12-08, which reproduces the quasiparticles continued before then. Set by ADA job 1273616
+# (2026-12-08), both fits through the same 64 saved points of SG-I/L's cycle 2 from the Hartree-Fock start on 16
+# molecules of the ionization-energy panel (46 rows: the highest occupied level, the next lower one and the lowest
+# empty one). The AAA kept the 44 rows the Pade keeps and one more (Ar/cc-pVDZ's second highest occupied level,
+# 0.85 meV from its exact root), its mean absolute error against the exact roots (the closed form of the cycle at
+# T = 0) on the 44 rows was 1.7 meV against the Pade's 1.8, and relative noise of 1e-14 on the 64 values moved its
+# roots by a median 0.004 meV (at most 0.29) against the Pade's 0.008 (at most 0.46).
+HEDIN_QP_CONTINUATIONS = ('aaa', 'pade')
+HEDIN_QP_CONTINUATION = 'aaa'
 # The excitation module of the Hedin cycles (HedinCycles.matsubara.excitations), which continues the diagonal of a
 # cycle's density response chi^(n)(i Omega_m) over the whitened Coulomb factors by one set-valued AAA fit (AAAFit)
 # through the transfers -M .. M (Omega_m = 2 m pi / beta) and reads its poles. Measured 2026-12-03 at beta = 100 / Ha
