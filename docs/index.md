@@ -36,7 +36,8 @@
   counts
 - [Closed forms of the Hedin cycles](methods/hedin-closed-forms.md) — the
   cycles as finite pole sums, the Matsubara backend's exact reference and its
-  real axis without continuation (cycle 1 from both starts)
+  real axis without continuation (cycle 1 from both starts, SG-I/L's and
+  SG-Γ/W's cycle 2 from (HF))
 - [The FCI vertex split](methods/fci-vertex-split.md) — on a frozen-core
   active space, the exact ionization energy against G0W@HF with RPA, TDHF,
   static-BSE and exact (FCI) screening, and the density-relaxation terms
