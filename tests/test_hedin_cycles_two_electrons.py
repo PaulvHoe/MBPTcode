@@ -68,10 +68,9 @@ boxes 36, 54 and 81 (ADA job 1273663) the coefficient is ten times smaller (1.4e
 reads 'order' (slopes 3.95 and 3.97, extrapolated 4.00, for SG-I/L, 3.92 and 3.96, extrapolated 4.00, for
 SG-Gamma/W, exponent 2.81 to 2.87), at about three times the boxes' cost (14 minutes in place of 5 on ADA).
 
-Run: python tests/test_hedin_cycles_two_electrons.py (about 28 minutes on one thread, estimated from ADA job 1273563's
-parts at the seven couplings with 16 runs sharing a node, so probably high: checks 1 and 3 take 24 minutes, 12 of
-them for cycle-based Gamma/W, and the boxes 5. The workstation took 7 minutes at m_boson = 128 and three couplings.
-On a cluster), or under pytest.
+Run: python tests/test_hedin_cycles_two_electrons.py, or under pytest, on ADA: the whole file took 805 s on one thread
+there (job 1274025, beside four shards of the fast tier). At m_boson = 128 and three couplings, before the coefficient
+fits, the workstation took 7 minutes.
 """
 import os
 import sys

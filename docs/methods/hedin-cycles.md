@@ -931,7 +931,7 @@ grid's cut, met differently by the two routes and growing as the shifted transfe
 32 fermion frequencies in place of 8 leaves the pair unchanged to three digits. Cycle-based cycle 3 takes 84 to 312 s
 there on 7 workers, about 1 s for the SG schemes.
 
-`tests/test_hedin_cycles_two_electrons.py` (slow, about 28 minutes on ADA): two-electron molecules against
+`tests/test_hedin_cycles_two_electrons.py` (slow, 805 s on ADA, job 1274025): two-electron molecules against
 exact diagonalization, the dimer's Tier 4 on molecules, in spatial orbitals (the exact problem is set up in
 spin orbitals and one spin block taken). The interaction is scaled as in Tier 2, and the
 error of a cycle is E^(n) = [G^(n)]^(−1) − [G_exact]^(−1) at the four lowest frequencies, with G_exact the
