@@ -54,17 +54,43 @@ def diagonal(sigma, p):
     return complex(s0), z[keep], r[keep]
 
 
+def pole_groups(poles):
+    """The group of each pole (an index array) and the number of groups, for poles closer than
+    CLOSED_FORMS_POLE_MERGE (Ha) to share one. In the order of the real and then the imaginary part, a pole joins the
+    earliest group that has a pole within that distance of it, and otherwise starts a group, so the groups are
+    numbered in that order. Only poles whose real parts lie within that distance of each other are compared. So the
+    poles of two coincident complex conjugate pairs, which alternate between the half planes in that order, give one
+    group in each half plane."""
+    poles = np.asarray(poles)
+    order = np.lexsort((poles.imag, poles.real))
+    s = poles[order]
+    first = np.arange(len(s))               # the sorted index of the first pole of each pole's group
+    # runs of poles whose real parts follow each other within the distance: only inside a run can two poles be close
+    cut = np.flatnonzero(np.diff(s.real) >= CLOSED_FORMS_POLE_MERGE) + 1
+    for a, b in zip(np.concatenate([[0], cut]), np.concatenate([cut, [len(s)]])):
+        for i in range(a + 1, b):
+            reach = [first[j] for j in range(a, i) if s[i].real - s[j].real < CLOSED_FORMS_POLE_MERGE
+                     and abs(s[i] - s[j]) < CLOSED_FORMS_POLE_MERGE]
+            if reach:
+                first[i] = min(reach)
+    _, group_sorted = np.unique(first, return_inverse=True)
+    group = np.empty(len(s), dtype=int)
+    group[order] = group_sorted
+    return group, int(group_sorted.max(initial=-1)) + 1
+
+
 def _merged(z, r):
-    """Poles closer than CLOSED_FORMS_POLE_MERGE (a run, each within it of the previous, sorted by real and then
-    imaginary part) replaced by their mean with their residues summed."""
+    """Poles closer than CLOSED_FORMS_POLE_MERGE (pole_groups) replaced by their mean with their residues summed, in
+    the order of the real and then the imaginary part."""
     if len(z) == 0:
         return z, r
-    order = np.lexsort((z.imag, z.real))
-    z, r = z[order], r[order]
-    cut = np.flatnonzero(np.abs(np.diff(z)) > CLOSED_FORMS_POLE_MERGE) + 1
-    starts = np.concatenate([[0], cut])
-    counts = np.diff(np.concatenate([starts, [len(z)]]))
-    return np.add.reduceat(z, starts) / counts, np.add.reduceat(r, starts)
+    group, n = pole_groups(z)
+    count = np.bincount(group, minlength=n)
+    zm = np.zeros(n, dtype=np.result_type(z, float))
+    np.add.at(zm, group, z)
+    rm = np.zeros((n,) + r.shape[1:], dtype=np.result_type(r, float))
+    np.add.at(rm, group, r)
+    return zm / count, rm
 
 
 def is_real(poles, residues):

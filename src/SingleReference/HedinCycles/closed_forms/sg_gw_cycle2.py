@@ -16,7 +16,8 @@ X_IJ, I at the density end and J at the vertex, and (q . F) = sum_I q_I F^I for 
   screening in the factors, W^(1) = sum_IJ F^I M^(1)_IJ F^J.
 - chi^(2)_IL is SG-I/L's density response at cycle 2 (`SGILCycle2.chi`), dchi = chi^(2)_IL - chi^(1) its change from
   cycle 1 and M_D = (1 - dchi)^-1 the re-screening. SG-Gamma/W's screening at cycle 2 is M^(2) = M^(1) M_D, because
-  its vertex at the end F^J is sum_I M^(1)_IJ times SG-I/L's vertex at F^I (the derivation's per-end identity).
+  SG-I/L's vertex at the end F^J is SG-Gamma/W's vertex at the end that cycle 1 screens, sum_I M^(1)_IJ times
+  SG-Gamma/W's vertex at F^I (the derivation's per-end identity).
 - dchi(w) = A (w - d)^-1 B^T. The poles of dchi closer than CLOSED_FORMS_POLE_MERGE are merged with their residues
   summed, each residue is factored by its singular values into the columns a_j of A (the density end) and b_j of B
   (the vertex end, unit vectors), and d_j is the pole of column j. Singular values below CLOSED_FORMS_RANK_TOL of the
@@ -53,7 +54,9 @@ the transferred frequency's integral, UnstableScreening) are refused.
 
 Cost. n_P <= 2 N1_o N1_v + 2 n_S + 2 n_S (n_S + 1), N1_o and N1_v the poles of G^(1) below and above mu. The
 diagonalization holds about 48 n_P^2 bytes, and each Omega2_x needs one vertex H of one end and its product with the
-left eigenvectors L_m. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH, H2O).
+left eigenvectors L_m. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH). They
+refuse H2O/STO-3G by the rule above, at a pole E_m - Omega2_x 4.7e-7 Ha from a satellite D_k, whose pair term
+A / ((z - a)(z - b)) in the one-orbital path has |A| = 2e-49 Ha^3 (review of 2026-12-09, finding A5).
 
 Route C (`SGGWContour`), contour deformation: diagonal elements of Sigma^(2)_c at chosen points z without the boson
 matrix, from the closure over the imaginary transferred frequency. With G^(1)(z) = sum_m R_m L_m^T / (z - E_m),
@@ -64,10 +67,15 @@ matrix, from the closure over the imaginary transferred frequency. With G^(1)(z)
 with Y^I(w) the vertex H(w) of the re-screened end sum_S F^S M_D(w)_SI less the bare end F^I in its PP block. The
 deformation adds N_m(E_m - z) for an occupied pole with Re z < Re E_m < mu and -N_m(E_m - z) for an empty pole with
 mu < Re E_m < Re z. The integral is taken on a fixed grid in nu (CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES and
-CLOSED_FORMS_CD_TAIL_NODES). A pole of G^(1) within CLOSED_FORMS_CD_NEAR of z, or crossed, is subtracted: its
-integrand becomes [N_m(i nu) - N_m(E_m - z)] / (z - E_m + i nu), smooth on the scale of the excitations, and the
-part taken out, with the residue, gives N_m(E_m - z) (f_m - 1/2) exactly. So the grid resolves no width set by
-z - E_m, and the result is continuous across the poles of G^(1). The re-screening at the nodes is computed once (one
+CLOSED_FORMS_CD_TAIL_NODES). A pole of G^(1) is subtracted when the deformation crosses it or when its real part
+lies within max(CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO |Im(z - E_m)|) of Re z: its integrand becomes
+[N_m(i nu) - N_m(E_m - z)] / (z - E_m + i nu), smooth on the scale of the excitations, and the part taken out, with
+the residue, gives N_m(E_m - z) (f_m - 1/2) exactly, since the integral of 1 / (z - E_m + i nu) over nu / 2 pi is
+sign(Re(z - E_m)) / 2 for a complex E_m as for a real one. A pole left in the integrand has its singularity at
+nu = Im(E_m - z) + i Re(z - E_m), at the angle arctan(|Re(z - E_m)| / |Im(z - E_m)|) from the grid's line in ln(nu)
+(pi / 2 for a real pole at a real z), which the window keeps above arctan(CLOSED_FORMS_CD_NEAR_RATIO). So the grid
+resolves no width set by z - E_m, and the result is continuous across the poles of G^(1), the complex ones
+included. The re-screening at the nodes is computed once (one
 dchi by milestone 2's bubble form, `chi_at`, about 2 N_aux N1^3 operations, and one inverse each), and each point z
 costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE, degenerate levels). The
 grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the class, in parallel
@@ -80,14 +88,15 @@ W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^
 """
 import numpy as np
 
-from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NODES, CLOSED_FORMS_CD_PANEL,
+from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO, CLOSED_FORMS_CD_NODES,
+                                         CLOSED_FORMS_CD_PANEL,
                                          CLOSED_FORMS_CD_SECANT_MAX_ITER, CLOSED_FORMS_CD_SECANT_TOL,
                                          CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_Z_STEP,
                                          CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DEFECTIVE_COND,
                                          CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
                                          CLOSED_FORMS_SPAN_TOL)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
-from src.SingleReference.HedinCycles.closed_forms.realaxis import Root
+from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, pole_groups
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (ConfluentPoles, PairedPoleSum, SGILCycle2,
                                                                        gap_check, paired_root)
 from src.SingleReference.HedinCycles.closed_forms.start import Start
@@ -97,20 +106,6 @@ SVD_CHUNK = 2000            # residues of dchi factored at a time, 48 N_aux^2 by
 
 class UnstableScreening(ValueError):
     """A pole of W^(2) with its real part at zero: an instability of SG-Gamma/W's cycle 2, not carried."""
-
-
-def _groups(pos):
-    """The group of each pole and the number of groups. In the order of the real and then the imaginary part, a pole
-    joins the current group when it lies within CLOSED_FORMS_POLE_MERGE of the group's first pole."""
-    order = np.lexsort((pos.imag, pos.real))
-    group = np.empty(len(pos), dtype=int)
-    g, first = -1, None
-    for j in order:
-        if first is None or abs(pos[j] - first) >= CLOSED_FORMS_POLE_MERGE:
-            g += 1
-            first = pos[j]
-        group[j] = g
-    return group, g + 1
 
 
 def _flat(blocks):
@@ -180,7 +175,7 @@ class SGGWCycle2:
         cp, cm = il.proj(il.F)                                                     # (N_aux, n_S)
         res[0:2 * nS:2] -= s * np.einsum('IS,JS->SIJ', cp, cp)
         res[1:2 * nS:2] += s * np.einsum('IS,JS->SIJ', cm, cm)
-        group, n_groups = _groups(pos)
+        group, n_groups = pole_groups(pos)
         count = np.bincount(group, minlength=n_groups)
         mpos = np.zeros(n_groups, dtype=complex)
         np.add.at(mpos, group, pos)
@@ -579,11 +574,14 @@ class SGGWContour:
 
     def subtracted(self, z):
         """The poles of G^(1) whose closure terms route C takes by subtraction at the point z: the bright poles with
-        Re E_m between Re z and mu (crossed by the deformation) or within `near` of z."""
+        Re E_m between Re z and mu (crossed by the deformation) or with Re E_m within max(near,
+        CLOSED_FORMS_CD_NEAR_RATIO |Im(z - E_m)|) of Re z (module docstring)."""
         il = self.il
-        x, mu, Er = complex(z).real, il.mu, il.E.real
+        z = complex(z)
+        x, mu, Er = z.real, il.mu, il.E.real
         crossed = ((x < Er) & (Er < mu)) | ((mu < Er) & (Er < x))
-        return np.flatnonzero(il.bright & (crossed | (np.abs(z - il.E) < self.near)))
+        window = np.maximum(self.near, CLOSED_FORMS_CD_NEAR_RATIO * np.abs((z - il.E).imag))
+        return np.flatnonzero(il.bright & (crossed | (np.abs(x - Er) < window)))
 
     def sigma_c_at(self, p, z):
         """(Sigma^(2)_c)_pp at the point z by contour deformation: the grid's pole sum plus, for each subtracted pole
@@ -598,7 +596,7 @@ class SGGWContour:
         S = self.subtracted(z)
         if len(S):
             Jp = il.J(z)[:, p]
-            group, count = _groups(il.E[S])
+            group, count = pole_groups(il.E[S])
             for g in range(count):
                 ms = S[group == g]
                 w = il.E[ms[0]] - z

@@ -63,6 +63,13 @@ Tier 1 on a panel label (Ne/6-31G, the 1s frozen, factor cut 1e-4, as the IP pan
     bosons within it), where the vertex has, so the re-screening leaves those poles of the vertex in Sigma, route A
     (which assumes that the family (iii) cancels) refuses by the span test, and route C without re-screening equals
     SG-I/L's exact HOMO root and Z from 0.01 Ha off (route C makes no assumption on the family (iii)).
+
+Tier 1 on a complex pole of G^(1) (H2O/STO-3G, all electrons, as milestone 2's test builds it)
+14. Route C at the complex pair E_c of G^(1) (Im E_c = 0.0173 Ha), without re-screening and with near 0.005 Ha (below
+    a third of Im E_c), against SG-I/L's exact Sigma^(2)_c (its body form) for the O 1s orbital at Re E_c and 0.01 and
+    0.04 Ha above it, where route C subtracts E_c by its real part and the window CLOSED_FORMS_CD_NEAR_RATIO Im E_c
+    (review of 2026-12-09, finding A1). Measured 2.9e-14 relative. Without that window the point 0.01 Ha above is off
+    by 2.2e-5, and with the complex distance |z - E_c| < near (the rule until the review) the point at Re E_c by 0.13.
 """
 import os
 import sys
@@ -94,6 +101,7 @@ H2 = ('H 0 0 0; H 0 0 1.4', 'sto-3g')
 H4 = ('H 0 0 0; H 0 0 1.4; H 0 0 2.8; H 0 0 4.2', 'sto-3g')
 LIH = ('Li 0 0 0; H 0 0 1.6', 'sto-3g')
 NE = ('Ne 0 0 0', '6-31g')
+H2O = ('O 0 0 0; H 0 1.4305 1.1093; H 0 -1.4305 1.1093', 'sto-3g')
 
 
 def rhf(atom, basis):
@@ -438,6 +446,23 @@ def check_blind_channel():
                  'and Z', f'{d:.1e} Ha, {dz:.1e}, {it} secant steps')
 
 
+def check_complex_pole():
+    """14. Route C at the complex pair E_c of G^(1) on H2O/STO-3G against SG-I/L's exact Sigma^(2)_c."""
+    il = SGILCycle2(start_from_mf(rhf(*H2O), 'H2O/STO-3G'))
+    m = np.flatnonzero(np.abs(il.E.imag) > 1e-8)
+    c = m[np.argmax(il.E[m].imag)]
+    none = SGGWContour.from_cycle(il, rescreening='none', near=0.005)
+    errs, taken = [], []
+    for delta in (0.0, 0.01, 0.04):
+        z = il.E[c].real + delta
+        ref = il.sigma_c_at(np.array([z]))[0, 0, 0]
+        errs.append(abs(none.sigma_c_at(0, z) - ref) / abs(ref))
+        taken.append(c in none.subtracted(z))
+    return check(max(errs) < 1e-10 and all(taken),
+                 f'H2O/STO-3G: route C at the complex pole E_c = {il.E[c]:.4f} Ha of G^(1) (near 0.005 Ha) = SG-I/L\'s '
+                 f'exact Sigma_c at Re E_c and 0.01 and 0.04 Ha above, E_c subtracted at each', f'{max(errs):.1e}')
+
+
 def run():
     warnings.simplefilter('ignore')
     t0 = time.time()
@@ -455,6 +480,8 @@ def run():
     ok &= check_linear_order(starts['H4/STO-3G'])
     print('check_blind_channel')
     ok &= check_blind_channel()
+    print('check_complex_pole')
+    ok &= check_complex_pole()
     for f in (check_backend, check_order):
         print(f.__name__)
         ok &= f()
