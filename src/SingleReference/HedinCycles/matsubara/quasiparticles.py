@@ -7,23 +7,35 @@ approximation the quasiparticle energy of the start orbital p solves
     w = e_p + dSigma_pp^static + Re dSigma_pp^dyn(w + i0),
 
 with the static part exact and the frequency-dependent part continued from the lowest Numerics.hedin.qp_pade_points
-Matsubara points with nu > 0 (HEDIN_QP_PADE_POINTS by default) by a Thiele-Pade fit (`PadeFit`, greedy order). The
-root of largest weight Z = 1/(1 - d Re dSigma_pp / dw), a dimensionless number, is kept
-(`solve_qp_equation_pole_strength`, which raises 'z_outside' and 'no_root'). Two checks of the continuation, each a
-named flag with a HedinContinuationWarning:
+Matsubara points with nu > 0 (HEDIN_QP_PADE_POINTS by default, a name kept from the Pade for the points of either
+fit) by the fit Numerics.hedin.qp_continuation names (HEDIN_QP_CONTINUATION by default):
+
+- 'aaa', the AAA rational fit (`AAAFit`), stopped at the relative error AAA_RTOL or at half the points as support
+  points (32 of the default 64), the default since 2026-12-08. On the saved Matsubara values of ADA job 1273616
+  (SG-I/L's cycle 2 from the Hartree-Fock start on 16 molecules) it kept every root the Pade keeps and one more,
+  and rounding of the values moved its roots about half as much (the reasons of HEDIN_QP_CONTINUATION).
+- 'pade', the Thiele-Pade fit in greedy order (`PadeFit`), the backend's until 2026-12-08, which reproduces the
+  quasiparticles continued before then.
+
+The root of largest weight Z = 1/(1 - d Re dSigma_pp / dw), a dimensionless number, is kept
+(`solve_qp_equation_pole_strength`, which raises 'z_outside' and 'no_root'). Two checks of the continuation, made on
+the chosen fit, each a named flag with a HedinContinuationWarning:
 
 - 'hedin_qp_negative_weight': within HEDIN_QP_WINDOW of the root, the continued dSigma_pp on w + i eta (eta =
   HEDIN_QP_ETA) has a positive Im whose integral is above HEDIN_QP_CAUSAL_TOL of the integral of |Im|. A
   retarded self-energy of positive spectral weight has Im <= 0, so the fit holds negative weight. Vertex
   corrections can give a cycle's self-energy such weight, and a poor fit can too: the flag reports it and leaves
-  the root. The integral is taken rather than the largest value: a Pade carries spurious pole-zero pairs near
-  the real axis whose peaks are sharp but whose weight is small.
-- 'hedin_qp_unstable': the root of the fit on the lowest half of the points differs from the root of the full
-  fit by more than HEDIN_QP_STABILITY_TOL, or either fit has no root. (A fit on every other point is no check:
-  it drops low frequencies the root depends on, and on H2/STO-3G it moves a stable root by 0.2 eV.)
+  the root. The integral is taken rather than the largest value: a rational fit (either one) carries spurious
+  pole-zero pairs near the real axis whose peaks are sharp but whose weight is small.
+- 'hedin_qp_unstable': the root of the same kind of fit on the lowest half of the points differs from the root of
+  the full fit by more than HEDIN_QP_STABILITY_TOL, or either fit has no root. (A fit on every other point is no
+  check: it drops low frequencies the root depends on, and on H2/STO-3G it moved a stable root of the Pade by
+  0.2 eV.)
 
 Every named flag raised for the quasiparticle, the root solver's included, is kept in Quasiparticle.flags as a
-{'flag', 'message'} entry. The half fit's own root flags are not: its root only serves the stability check.
+{'flag', 'message'} entry. The half fit's own root flags are not: its root only serves the stability check. A grid
+of fewer than 4 Matsubara points with nu > 0 is refused, as qp_pade_points below 4 is: the half fit would hold one
+point or none, and the AAA needs two.
 
 The orbitals are the start's (occupied first), spin orbitals or the spatial orbitals of a closed shell.
 """
@@ -33,9 +45,9 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from src.Base.numerical_flags import collecting, flag, gathered
-from src.Base.numerics.constants import (HEDIN_QP_CAUSAL_TOL, HEDIN_QP_ETA, HEDIN_QP_STABILITY_TOL, HEDIN_QP_WINDOW,
-                                         QP_DEGENERACY_TOL, QP_WINDOW_Z_MIN)
-from src.Base.utils.grids.analytic_continuation import PadeFit
+from src.Base.numerics.constants import (AAA_RTOL, HEDIN_QP_CAUSAL_TOL, HEDIN_QP_ETA, HEDIN_QP_STABILITY_TOL,
+                                         HEDIN_QP_WINDOW, QP_DEGENERACY_TOL, QP_WINDOW_Z_MIN)
+from src.Base.utils.grids.analytic_continuation import AAAFit, PadeFit
 from src.SingleReference.GW.qp_selection import degenerate_blocks
 from src.Solvers.qp_equation import pole_strength, solve_qp_equation_pole_strength
 
@@ -56,17 +68,24 @@ class Quasiparticle:
     flags: list = field(default_factory=list)
 
 
-def _pade(alg, d_sigma, p, points):
+def _fit(alg, d_sigma, p, points):
+    """The fit Numerics.hedin.qp_continuation names through dSigma_pp^dyn at the lowest `points` Matsubara points
+    with nu > 0 (all of them when the grid has fewer): the AAA to the relative error AAA_RTOL with at most half the
+    points as support points, as ADA job 1273616 built it, or the Thiele-Pade in greedy order."""
     g = alg.grids
     n = np.arange(min(g.n_fermion, points))
     z = 1j * g.nu(n) + alg.ctx.mu
-    return PadeFit(z, d_sigma.dyn[n + g.n_fermion, p, p])
+    values = d_sigma.dyn[n + g.n_fermion, p, p]
+    if alg.numerics.hedin.qp_continuation == 'pade':
+        return PadeFit(z, values)
+    return AAAFit(z, values, rtol=AAA_RTOL, max_terms=len(z) // 2)
 
 
 def continued_sigma(alg, d_sigma, p):
-    """The Pade of dSigma_pp^dyn through the lowest Numerics.hedin.qp_pade_points Matsubara points with nu > 0
-    (all of them when the grid has fewer), as a callable of the complex frequency z."""
-    return _pade(alg, d_sigma, p, alg.numerics.hedin.qp_pade_points)
+    """The continuation of dSigma_pp^dyn through the lowest Numerics.hedin.qp_pade_points Matsubara points with
+    nu > 0 (all of them when the grid has fewer) by the fit Numerics.hedin.qp_continuation names (an AAAFit or a
+    PadeFit), a callable of an array of complex frequencies z."""
+    return _fit(alg, d_sigma, p, alg.numerics.hedin.qp_pade_points)
 
 
 def _solve(a, fit):
@@ -93,6 +112,9 @@ def quasiparticle(alg, hist, n, p):
     if d_sigma.dyn is None:
         return Quasiparticle(p, a, 1.0, True)
     points = min(alg.grids.n_fermion, alg.numerics.hedin.qp_pade_points)
+    if points < 4:
+        raise ValueError(f'the grid holds {points} Matsubara points with nu > 0, and the continuation\'s stability '
+                         f'check fits half of them: at least 4 are needed (a larger n_fermion or nu_cutoff)')
     entries = []
     with collecting(entries):
         fit = continued_sigma(alg, d_sigma, p)
@@ -107,7 +129,7 @@ def quasiparticle(alg, hist, n, p):
         keep = len(entries)
         with warnings.catch_warnings(), collecting([]):
             warnings.simplefilter('ignore')
-            half = _solve(a, _pade(alg, d_sigma, p, points // 2))[0]
+            half = _solve(a, _fit(alg, d_sigma, p, points // 2))[0]
         del entries[keep:]
         if not (found and np.isfinite(half) and abs(half - root) <= HEDIN_QP_STABILITY_TOL):
             if not found:

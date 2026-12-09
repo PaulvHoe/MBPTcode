@@ -110,6 +110,33 @@ W_ORDERS = ('4,1', '1,4')
 _ids = itertools.count()
 
 
+def fermi_difference(x, beta):
+    """d[a, b] = f(x_b) - f(x_a), with f(x) = 1 / (exp(beta x) + 1), to full relative precision for every pair.
+
+    The plain difference of two Fermi functions loses its digits where both are near 1 or near each other. For two
+    occupied levels split by delta, f is near 1 and the exact difference beta f (1 - f) delta falls below the rounding
+    of 1 once delta is below about 1e-10 Ha at beta gap / 2 = 15, so that the pair's weight, and with it the confluent
+    term at Omega = 0, was lost (measured 2026-12-07: a root moved by 3.9e-7 Ha on Ne/6-31G at beta = 11.6/Ha and by
+    5.7e-6 Ha at beta = 2/Ha, one 2p level split by 1e-12 Ha). Here a near pair, |beta (x_a - x_b)| < 1, takes
+    (1 - f_b) f_a expm1(beta (x_a - x_b)), with 1 - f_b and f_a each a logistic function of full relative
+    precision. A pair further apart takes the difference from the side where f is small (as tangents._fdiff), so that
+    it keeps its relative precision too."""
+    x = np.asarray(x, dtype=float)
+    f, g = expit(-beta * x), expit(beta * x)                      # f and 1 - f
+    arg = beta * (x[:, None] - x[None, :])
+    near = np.abs(arg) < 1.0
+    occupied = (x[:, None] < 0) & (x[None, :] < 0)
+    far = np.where(occupied, g[:, None] - g[None, :], f[None, :] - f[:, None])
+    return np.where(near, g[None, :] * f[:, None] * np.expm1(np.where(near, arg, 0.0)), far)
+
+
+def fermi_slope(x, beta):
+    """df/dx = -beta f (1 - f) at the levels x, with f and 1 - f each a logistic function of full relative
+    precision (the confluent limit of fermi_difference(x, beta)[a, b] / (x_b - x_a))."""
+    x = np.asarray(x, dtype=float)
+    return -beta * expit(-beta * x) * expit(beta * x)
+
+
 class Context:
     """What every object of one run shares: the grids, mu, the factors in the start's orbitals, and spin, the
     factor of a closed fermion loop (1 in spin orbitals, 2 for a closed shell in spatial orbitals). B holds the
@@ -180,16 +207,18 @@ class Line:
         return 0.5 * (rho + rho.conj().T)
 
     def model_pair_weights(self, m):
-        """F_ab(Omega_m) = (1/beta) sum_nu 1/((i nu + i Omega - x_a)(i nu - x_b)) for the model levels."""
+        """F_ab(Omega_m) = (1/beta) sum_nu 1/((i nu + i Omega - x_a)(i nu - x_b)) for the model levels: the
+        difference f_b - f_a (fermi_difference, full relative precision for near and occupied pairs) over
+        i Omega + x_b - x_a, and its confluent limit -beta f (1 - f) (fermi_slope) where that is below 1e-12."""
         g = self.ctx.grids
-        x, f = self.x, self.fermi()
+        x = self.x
         iw = 1j * g.omega(m)
         den = iw + x[None, :] - x[:, None]
-        num = f[None, :] - f[:, None]
+        num = fermi_difference(x, g.beta)
         with np.errstate(divide='ignore', invalid='ignore'):
             F = num / den
         tiny = np.abs(den) < 1e-12
-        F[tiny] = np.broadcast_to(-g.beta * f * (1 - f), F.shape)[tiny]
+        F[tiny] = np.broadcast_to(fermi_slope(x, g.beta), F.shape)[tiny]
         return F
 
     def pair_sum(self, X, m):

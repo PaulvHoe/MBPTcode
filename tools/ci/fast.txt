@@ -571,8 +571,8 @@ pytest test_hedin_cycles_diagnostics.py  # 2 s on one thread
 pytest test_hedin_cycles_hartree_option.py  # 12 to 16 s on one thread
 # the Hedin cycles in spatial orbitals (spin adaptation) against the spin-orbital runs, every scheme from both starts
 pytest test_hedin_cycles_spin_adapted.py  # 8 s on one thread
-# the Hedin cycles' quasiparticles by Pade continuation: cycle 1 against the house pole sums, the flags on known self-energies, top_occupied as the FCI split groups levels
-pytest test_hedin_cycles_quasiparticles.py  # 12 s on one thread
+# the Hedin cycles' quasiparticles by continuation (AAA by default, Thiele-Pade by option): cycle 1 against the house pole sums, the flags on known self-energies, the choice of the fit, top_occupied as the FCI split groups levels
+pytest test_hedin_cycles_quasiparticles.py  # 6 s on one thread
 # the Hedin cycles on a frozen-core active space (from_pyscf ncore) against the FCI vertex split's, cycle 1 there, the refusals (density fitting among them)
 pytest test_hedin_cycles_active_space.py  # 2 s on one thread
 # the Hedin cycles' screening on the linearized line (screening='linearized'): against the Dyson bubble, the charge it conserves, exactness, the refusals
@@ -601,3 +601,9 @@ pytest test_hedin_cycles_dimer_excitations.py  # 24 s on one thread
 pytest test_hedin_cycles_static_ratio.py  # 39 s on one thread
 # the least-squares orders in the coupling (tests/coupling_orders.py, for the order checks that read slopes over scaled couplings): a complex polynomial's coefficients and leading orders per element, noise on the values, lambda^3 / (1 - lambda / R) read at R = 2, 1 and 0.6 and unresolved at 0.3, a 1e-3 lambda^2 part that the slopes miss, white noise that never reads as a lower order and a 5 % lower share under noise, the floor model's c_0 and c_1, a term two orders below p, and the interface with the Student-t bar
 pytest test_coupling_orders.py  # under a second on one thread
+# the closed forms of the Hedin cycles, milestone 1: cycle 1 as pole sums from (HF) and (H) against code paths of its own (Casida, push-through, the exchange ladder's cancelled poles, the contour, normalization and reality, spin, size consistency, the SOX limit, G0W0 from (H), notes Eqs. 261-262, upfolding, the real axis with its merge, drop and refusals, the pair weights of near levels) and against the backend (P^(1) and M^(1) at every boson point, Sigma^(1) and G^(1) at the boson grid's rate, a hot dimer for the Bose function)
+pytest test_hedin_closed_forms_cycle1.py  # 14 s on one thread
+# the closed forms of the Hedin cycles, milestone 2: SG-I/L's cycle 2 from (HF) at T = 0 as pole sums against code paths of its own (the TDHF response, the upfolded cycle 1, the folded vertex against its diagrams, the pole forms against their closures' integrals, spin, the one-orbital path and its root with pair terms and complex poles, the compressed root search against the whole pole list and its fallback), against the backend (the vertex and the closure at the box's rate, the density's convention) and exact through lambda^3
+pytest test_hedin_closed_forms_cycle2.py  # 34 s on one thread
+# the closed forms of the Hedin cycles, milestone 2b: SG-Gamma/W's cycle 2 from (HF) at T = 0 by the boson matrix of the re-screening (route A) and by contour deformation (route C), against code paths of its own (the response change, the boson matrix, the family (iii) cancellation by the span test, the pole list against its body form and its closure's integral, lambda^2 and lambda^3 zero on a coupling circle, route C against route A, the linearized re-screening L, route C without re-screening against SG-I/L's exact roots, route A's refusal on Ne/6-31G) and against the backend
+pytest test_hedin_closed_forms_sggw.py  # 47 s on one thread

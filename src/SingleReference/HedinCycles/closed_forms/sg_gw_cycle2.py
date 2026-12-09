@@ -1,0 +1,644 @@
+"""SG-Gamma/W's cycle 2 from (HF) at T = 0 in closed form (milestone 2b): W^(2) and Sigma^(2) as finite pole sums.
+
+The derivation is section 11 of ~/Documents/Soft mode GW/hedin_closed_forms_2026-12/m2_dev/derivation_m2.pdf, in the
+notation of Bruneval and Foerster's G3W2 paper (JCTC 20, 3218 (2024)). The module builds on milestone 2's SG-I/L cycle
+(`sg_il_cycle2.SGILCycle2`, whose docstring defines the symbols not defined here) and leaves it unchanged.
+
+Symbols. F^I (N_aux, n, n) are the Coulomb factors times sqrt(lambda), lambda the coupling, and s is the factor of a
+closed loop. Omega_S are the TDHF energies. E_m, R_m and L_m are the poles and the right and left eigenvectors of
+cycle 1's upfolded line H1 (N1 = n (1 + n_S) rows, the orbitals first), f_m = 1 for Re E_m < mu and 0 above, D_k the
+satellites of Sigma^(1) with the couplings C, and J(z) the incoming leg. H(w)[g] is milestone 2's upfolded vertex of
+the end g at the transferred frequency w, with the poles zeta_nu at +-Omega_S and +-(Omega_V + Omega_T) and the
+residues H_nu[g] there. A two-point function closed with F^I at its first point and F^J at its second is the matrix
+X_IJ, I at the density end and J at the vertex, and (q . F) = sum_I q_I F^I for a vector q over the factors.
+
+- chi^(1)(w)_IJ = s sum_ab F^I_ab drho[F^J](w)_ab is cycle 1's density response, and M^(1) = 1 + chi^(1) is cycle 1's
+  screening in the factors, W^(1) = sum_IJ F^I M^(1)_IJ F^J.
+- chi^(2)_IL is SG-I/L's density response at cycle 2 (`SGILCycle2.chi`), dchi = chi^(2)_IL - chi^(1) its change from
+  cycle 1 and M_D = (1 - dchi)^-1 the re-screening. SG-Gamma/W's screening at cycle 2 is M^(2) = M^(1) M_D, because
+  its vertex at the end F^J is sum_I M^(1)_IJ times SG-I/L's vertex at F^I (the derivation's per-end identity).
+- dchi(w) = A (w - d)^-1 B^T. The poles of dchi closer than CLOSED_FORMS_POLE_MERGE are merged with their residues
+  summed, each residue is factored by its singular values into the columns a_j of A (the density end) and b_j of B
+  (the vertex end, unit vectors), and d_j is the pole of column j. Singular values below CLOSED_FORMS_RANK_TOL of the
+  largest of all residues are dropped (residues that vanish by symmetry).
+- The boson matrix Bmat = diag(d) + B^T A (n_P x n_P, n_P the number of columns) has the eigenvalues Omega2_x and the
+  right and left eigenvectors r_x and l_x, l_x^T r_y = delta_xy. With p_x = A r_x and q_x = B l_x,
+      M_D(w) = 1 + sum_x p_x q_x^T / (w - Omega2_x),
+      M^(2)(w) = 1 + sum_x M^(1)(Omega2_x) p_x q_x^T / (w - Omega2_x).
+  The Omega2_x are the poles of W^(2), SG-Gamma/W's neutral excitations at cycle 2, and h_x = 1 for Re Omega2_x < 0
+  and 0 above. Bmat is not symmetric and the residues of dchi have both signs, so some Omega2_x come in complex
+  conjugate pairs (notes of 2026-12-09 in m2b_dev/complex_poles beside the derivation).
+- The derivation's lemma: b^T M_D(w_j) = 0 at a pole w_j of dchi with the right factor b. So M^(2) has no pole at
+  +-Omega_S, and the vertex at the re-screened ends has none at the zeta_nu (the family (iii)), provided H_nu[g]
+  depends on g only through the right factors of dchi's residue at zeta_nu (the span test, run at construction).
+
+Sigma^(2) - Sigma^(0) = [Sigma_HF[G^(1)] - Sigma_HF[G^(0)]] + Sigma^(2)_c, the first as in SG-I/L, and
+
+    Sigma^(2)_c(z) = sum_m { -f_m sum_I [F^I R_m] L_m^T K^I_inf J(z)
+                     + sum_x (f_m - h_x) / (z - E_m + Omega2_x) [(q_x . F) R_m] L_m^T H(Omega2_x)[p_x . F] J(z) },
+
+with [F R_m] the column F R_m[:n] and K^I_inf SG-I/L's static vertex of the end F^I without its bare PP block (that
+block is Sigma_x's). Its poles are the family (i) at E_m - Omega2_x (f_m != h_x) and the family (ii) at the D_k.
+Complex Omega2_x give complex poles of Sigma in conjugate pairs, which `sg_il_cycle2.paired_root` takes as a smooth part
+on the real axis.
+
+Refused and confluent cases. An Omega2_x within CLOSED_FORMS_POLE_MERGE of a pole zeta_nu of the vertex (the
+derivation's exception, where the family F1 returns) raises ConfluentPoles. Farther away the residue
+H(Omega2_x)[p_x . F] is a ratio of two small numbers that loses about 1e-16 / |Omega2_x - zeta_nu| of its digits
+(H2O/STO-3G has an eigenvalue 1.2e-8 Ha from a pair sum). A pole E_m - Omega2_x within CLOSED_FORMS_CONFLUENT_GAP of a
+satellite D_k raises ConfluentPoles in the full residue matrices, and the one-orbital path keeps the pair whole, as
+SG-I/L's does. A boson matrix whose eigenvectors have a condition number above CLOSED_FORMS_DEFECTIVE_COND (a defective
+matrix) and an Omega2_x whose real part lies within CLOSED_FORMS_CONFLUENT_GAP of zero (a pole of W^(2) on the path of
+the transferred frequency's integral, UnstableScreening) are refused.
+
+Cost. n_P <= 2 N1_o N1_v + 2 n_S + 2 n_S (n_S + 1), N1_o and N1_v the poles of G^(1) below and above mu. The
+diagonalization holds about 48 n_P^2 bytes, and each Omega2_x needs one vertex H of one end and its product with the
+left eigenvectors L_m. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH, H2O).
+
+Route C (`SGGWContour`), contour deformation: diagonal elements of Sigma^(2)_c at chosen points z without the boson
+matrix, from the closure over the imaginary transferred frequency. With G^(1)(z) = sum_m R_m L_m^T / (z - E_m),
+
+    (Sigma^(2)_c)_pp(z) = sum_m int dnu / 2pi N_m(i nu) / (z - E_m + i nu)  + the deformation's residues,
+    N_m(w) = -sum_I [F^I R_m]_p [L_m^T Y^I(w) J(z)]_p,
+
+with Y^I(w) the vertex H(w) of the re-screened end sum_S F^S M_D(w)_SI less the bare end F^I in its PP block. The
+deformation adds N_m(E_m - z) for an occupied pole with Re z < Re E_m < mu and -N_m(E_m - z) for an empty pole with
+mu < Re E_m < Re z. The integral is taken on a fixed grid in nu (CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES and
+CLOSED_FORMS_CD_TAIL_NODES). A pole of G^(1) within CLOSED_FORMS_CD_NEAR of z, or crossed, is subtracted: its
+integrand becomes [N_m(i nu) - N_m(E_m - z)] / (z - E_m + i nu), smooth on the scale of the excitations, and the
+part taken out, with the residue, gives N_m(E_m - z) (f_m - 1/2) exactly. So the grid resolves no width set by
+z - E_m, and the result is continuous across the poles of G^(1). The re-screening at the nodes is computed once (one
+dchi by milestone 2's bubble form, `chi_at`, about 2 N_aux N1^3 operations, and one inverse each), and each point z
+costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE, degenerate levels). The
+grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the class, in parallel
+over the nodes, and passed to `SGGWContour.from_cycle`. The orbital's part of the integrand needs the n re-screened
+Coulomb ends sum_SI F^S M_SI F^I_pt in place of the N_aux factors, as milestone 2's one-orbital path does. Route C
+gives no pole list and no test of the instability (a complex pair of W^(2) changes nothing on the imaginary axis).
+The option rescreening='linear' replaces M_D by 1 + dchi, the linearized re-screening L,
+W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^6 and with no boson matrix (notes of
+2026-12-09 in m2b_dev/complex_poles).
+"""
+import numpy as np
+
+from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NODES, CLOSED_FORMS_CD_PANEL,
+                                         CLOSED_FORMS_CD_SECANT_MAX_ITER, CLOSED_FORMS_CD_SECANT_TOL,
+                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_Z_STEP,
+                                         CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DEFECTIVE_COND,
+                                         CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
+                                         CLOSED_FORMS_SPAN_TOL)
+from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
+from src.SingleReference.HedinCycles.closed_forms.realaxis import Root
+from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (ConfluentPoles, PairedPoleSum, SGILCycle2,
+                                                                       gap_check, paired_root)
+from src.SingleReference.HedinCycles.closed_forms.start import Start
+
+SVD_CHUNK = 2000            # residues of dchi factored at a time, 48 N_aux^2 bytes each
+
+
+class UnstableScreening(ValueError):
+    """A pole of W^(2) with its real part at zero: an instability of SG-Gamma/W's cycle 2, not carried."""
+
+
+def _groups(pos):
+    """The group of each pole and the number of groups. In the order of the real and then the imaginary part, a pole
+    joins the current group when it lies within CLOSED_FORMS_POLE_MERGE of the group's first pole."""
+    order = np.lexsort((pos.imag, pos.real))
+    group = np.empty(len(pos), dtype=int)
+    g, first = -1, None
+    for j in order:
+        if first is None or abs(pos[j] - first) >= CLOSED_FORMS_POLE_MERGE:
+            g += 1
+            first = pos[j]
+        group[j] = g
+    return group, g + 1
+
+
+def _flat(blocks):
+    """The Blocks of k ends as one matrix (k, size), each field that is set raveled per end, the line block on its
+    elements that enter H (two occupied or two virtual orbitals)."""
+    parts = []
+    for name in blocks.FIELDS:
+        x = getattr(blocks, name)
+        if x is not None:
+            if name == 'line':
+                x = x * blocks._side_mask()
+            parts.append(x.reshape(x.shape[0], -1))
+    return np.concatenate(parts, axis=1)
+
+
+def _min_distance(a, b, chunk=4096):
+    """min |a_i - b_j| over all pairs, in chunks of a."""
+    if not (len(a) and len(b)):
+        return np.inf
+    return min(float(np.abs(a[i:i + chunk, None] - b[None, :]).min()) for i in range(0, len(a), chunk))
+
+
+class SGGWCycle2:
+    """SG-Gamma/W's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), on the SG-I/L cycle il
+    of the same start and coupling.
+
+    Attributes: Omega (n_P,) the eigenvalues Omega2_x in the order of their real and then imaginary parts, p and q
+    (N_aux, n_P) M_D's residue factors, h (n_P,) the boson occupations, A, B and d dchi's factors, n_P, n_complex (the
+    Omega2_x with |Im| above CLOSED_FORMS_REAL_TOL), cond (the eigenvectors' condition number in the 1-norm),
+    vertex_gap (the least |Omega2_x - zeta_nu|), span_residual (the span test), and the counts n_dchi (dchi's poles),
+    n_merged (after merging), most_merged (the most poles in one) and ranks (the rank of each merged residue)."""
+
+    def __init__(self, start, coupling=1.0):
+        self._build(SGILCycle2(start, coupling))
+
+    @classmethod
+    def from_backend(cls, alg, coupling=1.0):
+        """Cycle 2 on a backend's own start and factors."""
+        return cls(Start.from_backend(alg), coupling)
+
+    @classmethod
+    def from_cycle(cls, il):
+        """Cycle 2 on an SG-I/L cycle already built, with its start and coupling."""
+        out = cls.__new__(cls)
+        out._build(il)
+        return out
+
+    def _build(self, il):
+        self.il = il
+        self.start, self.coupling = il.start, il.coupling
+        self._response_change()
+        self._vertex()
+        self._boson()
+
+    # ------------------------------------------------------------------------------- the response change
+    def _response_change(self):
+        """dchi's merged poles and the factors A, B and d (module docstring)."""
+        il = self.il
+        nS, s = il.nS, il.s
+        ch = il.chi()
+        pos = np.array(ch.poles, dtype=complex)
+        res = np.array(ch.residues, dtype=complex)
+        del ch
+        # chi's list opens with the vertex's poles in pole_blocks' order, Omega_S and -Omega_S for each S first
+        if not (np.array_equal(pos[0:2 * nS:2], il.Om) and np.array_equal(pos[1:2 * nS:2], -il.Om)):
+            raise RuntimeError('SGILCycle2.chi no longer opens with the poles +-Omega_S of the vertex')
+        cp, cm = il.proj(il.F)                                                     # (N_aux, n_S)
+        res[0:2 * nS:2] -= s * np.einsum('IS,JS->SIJ', cp, cp)
+        res[1:2 * nS:2] += s * np.einsum('IS,JS->SIJ', cm, cm)
+        group, n_groups = _groups(pos)
+        count = np.bincount(group, minlength=n_groups)
+        mpos = np.zeros(n_groups, dtype=complex)
+        np.add.at(mpos, group, pos)
+        mpos /= count
+        mres = np.zeros((n_groups,) + res.shape[1:], dtype=complex)
+        np.add.at(mres, group, res)
+        del res
+        sv = np.concatenate([np.linalg.svd(mres[i:i + SVD_CHUNK], compute_uv=False)
+                             for i in range(0, n_groups, SVD_CHUNK)])
+        cut = CLOSED_FORMS_RANK_TOL * sv.max()
+        cols_a, cols_b, owner = [], [], []
+        for i in range(0, n_groups, SVD_CHUNK):
+            U, sing, Vh = np.linalg.svd(mres[i:i + SVD_CHUNK])
+            j, k = np.nonzero(sing > cut)
+            cols_a.append(U[j, :, k] * sing[j, k][:, None])
+            cols_b.append(Vh[j, k, :])
+            owner.append(i + j)
+        self.A = np.concatenate(cols_a).T                                          # (N_aux, n_P)
+        self.B = np.concatenate(cols_b).T
+        self.owner = np.concatenate(owner)                                         # the merged pole of each column
+        self.d = mpos[self.owner]
+        self.dchi_poles = mpos
+        self.ranks = np.bincount(self.owner, minlength=n_groups)
+        self.n_dchi, self.n_merged, self.most_merged = len(pos), n_groups, int(count.max())
+        self.vertex_group = group[:2 * nS + nS * (nS + 1)]                         # the merged pole of each zeta_nu
+
+    def _span(self, poles):
+        """Per pole of the vertex: (the largest element of H_nu[F^I] outside the span of dchi's right factors at
+        zeta_nu, the largest element of H_nu[F^I], H_nu[F^I] as (N_aux, size))."""
+        for nu, (_, H, _) in enumerate(poles):
+            h = _flat(H)
+            cols = self.B[:, self.owner == self.vertex_group[nu]]
+            yield float(np.abs(h - cols @ (cols.conj().T @ h)).max()), float(np.abs(h).max()), h
+
+    def _vertex(self):
+        """The static vertex K_inf of Sigma's static part, the poles zeta_nu of the vertex and the span test."""
+        il = self.il
+        H_inf, poles = il.pole_blocks(il.F)
+        H_inf.pp = None                                                            # the bare PP block is Sigma_x's
+        self.H_inf = H_inf
+        self.zeta = np.array([w for w, _, _ in poles], dtype=complex)
+        out = [(a, b) for a, b, _ in self._span(poles)]
+        scale = max((b for _, b in out), default=0.0)
+        self.span_residual = max((a for a, _ in out), default=0.0) / scale if scale > 0 else 0.0
+        if self.span_residual > CLOSED_FORMS_SPAN_TOL:
+            raise ValueError(f'the vertex\'s residues leave the span of the response change\'s right factors by '
+                             f'{self.span_residual:.1e} of the largest: the re-screening does not cancel the family '
+                             f'(iii), not carried')
+
+    # ---------------------------------------------------------------------------------- the boson matrix
+    def boson_matrix(self):
+        """Bmat = diag(d) + B^T A (n_P, n_P), rebuilt (the eigenpairs are kept, not the matrix)."""
+        out = self.B.T @ self.A
+        out[np.diag_indices_from(out)] += self.d
+        return out
+
+    def _boson(self):
+        Om, V = np.linalg.eig(self.boson_matrix())
+        order = np.lexsort((Om.imag, Om.real))
+        Om, V = Om[order], V[:, order]
+        Vinv = np.linalg.inv(V)
+        self.cond = float(np.linalg.norm(V, 1) * np.linalg.norm(Vinv, 1))
+        if not self.cond < CLOSED_FORMS_DEFECTIVE_COND:
+            raise ValueError(f'the boson matrix is defective (its eigenvectors\' condition number {self.cond:.1e}), '
+                             f'a double pole of W^(2), not carried')
+        self.Omega = Om
+        self.p = self.A @ V                                                        # (N_aux, n_P)
+        self.q = (Vinv @ self.B.T).T
+        del V, Vinv
+        self.h = (Om.real < 0).astype(float)
+        self.n_P = len(Om)
+        self.n_complex = int(np.sum(np.abs(Om.imag) > CLOSED_FORMS_REAL_TOL))
+        if np.abs(Om.real).min() < CLOSED_FORMS_CONFLUENT_GAP:
+            raise UnstableScreening(f'W^(2) has a pole at {Om[np.argmin(np.abs(Om.real))]:.3e} Ha, its real part '
+                                    f'within CLOSED_FORMS_CONFLUENT_GAP of zero')
+        self.vertex_gap = _min_distance(Om, self.zeta)
+        if self.vertex_gap < CLOSED_FORMS_POLE_MERGE:
+            raise ConfluentPoles(f'an eigenvalue of the boson matrix {self.vertex_gap:.1e} Ha from a pole of the '
+                                 f'vertex (the family F1 returns, not carried)')
+
+    # ------------------------------------------------------------------------------------- the screening
+    def chi1_at(self, w):
+        """chi^(1)(w) (N_aux, N_aux), cycle 1's density response, by the TDHF poles."""
+        il = self.il
+        return il.s * np.einsum('Iab,Jab->IJ', il.F, il.drho(il.F, w))
+
+    def dchi_at(self, w):
+        """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) by milestone 2's bubble form, without the pole list."""
+        return self.il.chi_at(w) - self.chi1_at(w)
+
+    def dchi_factored(self, w):
+        """dchi(w) from its factors, A (w - d)^-1 B^T."""
+        return (self.A / (w - self.d)[None, :]) @ self.B.T
+
+    def M_delta(self, w):
+        """M_D(w) = (1 - dchi(w))^-1 by the eigenpairs of the boson matrix."""
+        return np.eye(len(self.p)) + (self.p / (w - self.Omega)[None, :]) @ self.q.T
+
+    def M2(self, w):
+        """M^(2)(w) = M^(1)(w) M_D(w), SG-Gamma/W's screening at cycle 2 in the factors (W^(2) = F M^(2) F)."""
+        return (np.eye(len(self.p)) + self.chi1_at(w)) @ self.M_delta(w)
+
+    def screening_poles(self):
+        """M^(2) - 1 as a PoleSum over (N_aux, N_aux): the poles Omega2_x with the residues M^(1)(Omega2_x) p_x q_x^T
+        (M^(2) has no pole at +-Omega_S by the lemma)."""
+        naux = len(self.p)
+        res = np.empty((self.n_P, naux, naux), dtype=complex)
+        for x, w in enumerate(self.Omega):
+            res[x] = np.outer(self.p[:, x] + self.chi1_at(w) @ self.p[:, x], self.q[:, x])
+        return PoleSum(np.zeros((naux, naux)), self.Omega, res)
+
+    def family_iii(self):
+        """The family (iii) check, a dict of three numbers, each relative to the largest element of the vertex's
+        residues H_nu[F^I] over all nu. span: the part of H_nu[F^I] outside the span of dchi's right factors at zeta_nu
+        (as at construction). product: sum_I H_nu[F^I] M_D(zeta_nu)_IJ, the residue of the vertex at the re-screened
+        ends (zero by the lemma), also over max |M_D(zeta_nu)|, which carries the amplification of rounding near an
+        Omega2_x close to zeta_nu. product_unscaled: the same without that factor."""
+        il = self.il
+        _, poles = il.pole_blocks(il.F)
+        span, prod, prod_abs, scale = 0.0, 0.0, 0.0, 0.0
+        for (w, _, _), (a, b, h) in zip(poles, self._span(poles)):
+            MD = self.M_delta(w)
+            X = float(np.abs(MD.T @ h).max())
+            span, prod_abs, scale = max(span, a), max(prod_abs, X), max(scale, b)
+            prod = max(prod, X / np.abs(MD).max())
+        return {'span': span / scale, 'product': prod / scale, 'product_unscaled': prod_abs / scale}
+
+    # ----------------------------------------------------------------------------------- the self-energy
+    def _terms(self):
+        """For each Omega2_x with f_m != h_x on some bright pole of G^(1): (x, ms, c, qF, Y) with c = f_m - h_x on
+        the poles ms, qF = (q_x . F) (n, n) and Y = L_m^T H(Omega2_x)[p_x . F] (len(ms), N1)."""
+        il = self.il
+        for x, w in enumerate(self.Omega):
+            c = il.f - self.h[x]
+            ms = np.flatnonzero((c != 0) & il.bright)
+            if not len(ms):
+                continue
+            g = np.einsum('I,Ipq->pq', self.p[:, x], il.F)
+            Y = il.blocks_at(g[None], w).left(il.L[:, ms])[0]
+            yield x, ms, c[ms], np.einsum('I,Ipq->pq', self.q[:, x], il.F), Y
+
+    def sigma_c(self, return_counts=False):
+        """Sigma^(2)_c as a PoleSum (module docstring): the family (i) at E_m - Omega2_x and (ii) at the D_k."""
+        il = self.il
+        n, E, D, C = il.n, il.E, il.D, il.C
+        Rn = il.R[:n]
+        FR = np.einsum('xpt,tm->xpm', il.F, Rn)
+        acc = np.einsum('xpm,m,xmk->kp', FR, -il.f, self.H_inf.left(il.L)[:, :, n:], optimize=True)
+        pos, res = [], []
+        for x, ms, c, qF, Y in self._terms():
+            a = E[ms] - self.Omega[x]
+            den = D[None, :] - a[:, None]
+            gap_check(den, 'E_m - Omega2_x against a satellite D_k')
+            YQd = Y[:, n:] / den
+            wt = (qF @ Rn[:, ms]) * c[None, :]                                     # [p, m]
+            acc += np.einsum('pm,mk->kp', wt, YQd, optimize=True)
+            pos.append(a)
+            res.append(np.einsum('pm,mq->mpq', wt, Y[:, :n] - YQd @ C, optimize=True))
+        n_i = sum(len(a) for a in pos)
+        pos.append(D)
+        res.append(acc[:, :, None] * C[:, None, :])
+        out = PoleSum(np.zeros((n, n)), np.concatenate(pos), np.concatenate(res))
+        if return_counts:
+            return out, {'(i)': n_i, '(ii)': len(D), 'n_P': self.n_P}
+        return out
+
+    def sigma_c_at(self, z):
+        """Sigma^(2)_c at the points z by the body form (one sum over m and x at each z, J(z) kept whole), a second
+        evaluation of sigma_c's partial fractions: (len(z), n, n)."""
+        il = self.il
+        n, E = il.n, il.E
+        Rn = il.R[:n]
+        zs = np.atleast_1d(z)
+        Js = [il.J(zz) for zz in zs]
+        FR = np.einsum('xpt,tm->xpm', il.F, Rn)
+        Y0 = -il.f[None, :, None] * self.H_inf.left(il.L)
+        out = np.array([np.einsum('xpm,xmb,bq->pq', FR, Y0, J, optimize=True) for J in Js])
+        for x, ms, c, qF, Y in self._terms():
+            qFR = qF @ Rn[:, ms]
+            for i, zz in enumerate(zs):
+                out[i] += qFR @ (((c / (zz - E[ms] + self.Omega[x]))[:, None] * Y) @ Js[i])
+        return out
+
+    def sigma(self, hermitian=True):
+        """Sigma^(2) - Sigma^(0) as a PoleSum: the HF change on G^(1)'s density plus Sigma^(2)_c."""
+        sc = self.sigma_c()
+        return PoleSum(self.il.sigma_hf_change(hermitian), sc.poles, sc.residues)
+
+    # ------------------------------------------------------------------- one orbital (the IP panel)
+    def sigma_c_diagonals(self, ps, return_counts=False):
+        """The pp elements of Sigma^(2)_c for the orbitals ps, each as (poles, residues, pairs), without the full
+        residue matrices and with one pass over the Omega2_x for all of them. The static part takes the n Coulomb ends
+        (pt|..) in place of the N_aux factors, as SG-I/L's one-orbital path does. A pole a = E_m - Omega2_x within
+        CLOSED_FORMS_CONFLUENT_GAP of a satellite b = D_k stays whole with it as a pair term A / ((z - a)(z - b)), out
+        of both families, pairs = (a, b, A). The poles and residues are sigma_c's pp elements otherwise."""
+        il = self.il
+        n, nS, N1, E, f, L, D, C = il.n, il.nS, il.N1, il.E, il.f, il.L, il.D, il.C
+        Rn = il.R[:n]
+        ps = [int(p) for p in ps]
+        acc = np.zeros((len(ps), n * nS), dtype=complex)                           # family (ii) [p, k]
+        pos, res = [[] for _ in ps], [[] for _ in ps]
+        pairs = [([], [], []) for _ in ps]
+        chunk = max(1, int(5e6 // (n * N1)))                                      # about 80 MB of the static Y
+        for i, p in enumerate(ps):
+            ends = il.eri[p].astype(complex)                                       # [t] = (pt|..)
+            lin0 = il._linear(np.zeros_like(ends), ends, ('b', 'c'))[0]
+            for start in range(0, N1, chunk):
+                ms = np.arange(start, min(N1, start + chunk))
+                acc[i] += np.einsum('tm,m,tmk->k', Rn[:, ms], -f[ms], lin0.left(L[:, ms])[:, :, n:], optimize=True)
+        n_i = 0
+        for x, ms, c, qF, Y in self._terms():
+            a = E[ms] - self.Omega[x]
+            den = D[None, :] - a[:, None]
+            YQ = Y[:, n:]
+            near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
+            YQd = np.divide(YQ, den, out=np.zeros_like(YQ), where=~near)
+            wts = c[None, :] * (qF[ps] @ Rn[:, ms])                                # [p, m]
+            mi, k = np.nonzero(near)
+            for i, p in enumerate(ps):
+                if len(mi):
+                    pairs[i][0].append(a[mi])
+                    pairs[i][1].append(D[k])
+                    pairs[i][2].append(wts[i, mi] * YQ[mi, k] * C[k, p])
+                acc[i] += wts[i] @ YQd
+                pos[i].append(a)
+                res[i].append(wts[i] * (Y[:, p] - YQd @ C[:, p]))
+            n_i += len(ms)
+        out = []
+        for i, p in enumerate(ps):
+            pr = tuple(np.concatenate(z) if z else np.zeros(0, dtype=complex) for z in pairs[i])
+            out.append((np.concatenate(pos[i] + [D]), np.concatenate(res[i] + [acc[i] * C[:, p]]), pr))
+        if return_counts:
+            return out, {'(i)': n_i, '(ii)': len(D), 'pairs': [len(o[2][0]) for o in out], 'n_P': self.n_P}
+        return out
+
+    def sigma_diagonals(self, ps, hermitian=True):
+        """(Sigma^(2) - Sigma^(0))_pp for the orbitals ps, each a 1 x 1 PairedPoleSum: the HF change on G^(1)'s
+        density plus sigma_c_diagonals."""
+        hf = self.il.sigma_hf_change(hermitian)
+        return [PairedPoleSum(np.array([[hf[p, p]]]), pos, res[:, None, None], pairs)
+                for p, (pos, res, pairs) in zip(ps, self.sigma_c_diagonals(ps))]
+
+    def quasiparticles(self, ps, hermitian=True, scan=False, compress=None):
+        """[(Root, sigma)] for the orbitals ps: the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by `paired_root`
+        and the 1 x 1 PairedPoleSum it was taken on. scan and compress are paired_root's."""
+        return [(paired_root(p, float(self.il.e[p]), sig, scan, None, compress), sig)
+                for p, sig in zip(ps, self.sigma_diagonals(ps, hermitian))]
+
+
+# ------------------------------------------------------------------------------------- route C
+def imaginary_grid(lo, hi, panel=CLOSED_FORMS_CD_PANEL, nodes=CLOSED_FORMS_CD_NODES, tail=CLOSED_FORMS_CD_TAIL_NODES):
+    """Nodes nu > 0 and weights for the integral over (0, infinity): Gauss-Legendre on [0, lo], on panels of equal
+    width at most `panel` in ln(nu) between lo and hi, and on [hi, infinity) in s = hi / nu."""
+    x, w = np.polynomial.legendre.leggauss(tail)
+    nus, wts = [lo * (x + 1) / 2], [lo * w / 2]
+    n_panels = max(1, int(np.ceil(np.log(hi / lo) / panel)))
+    edges = np.linspace(np.log(lo), np.log(hi), n_panels + 1)
+    xp, wp = np.polynomial.legendre.leggauss(nodes)
+    for a, b in zip(edges[:-1], edges[1:]):
+        u = (a + b) / 2 + (b - a) / 2 * xp
+        nus.append(np.exp(u))
+        wts.append(np.exp(u) * (b - a) / 2 * wp)
+    s = (x + 1) / 2
+    nus.append(hi / s)
+    wts.append(hi / s ** 2 * w / 2)
+    return np.concatenate(nus), np.concatenate(wts)
+
+
+def contour_grid(il, near=CLOSED_FORMS_CD_NEAR):
+    """Route C's default grid (nu, wt) on the SG-I/L cycle il: imaginary_grid from near / 4 to twice the largest of
+    the spread of the bright poles of G^(1) and the satellites D_k, 2 max Omega_S and near."""
+    E, D = il.E.real[il.bright], il.D
+    scale = max(np.ptp(np.concatenate([E, D])), 2 * il.Om.max(), near)
+    return imaginary_grid(near / 4, 2 * scale)
+
+
+def response_change_at(il, w):
+    """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form, about
+    2 N_aux N1^3 operations."""
+    return il.chi_at(w) - il.s * np.einsum('Iab,Jab->IJ', il.F, il.drho(il.F, w))
+
+
+class SGGWContour:
+    """SG-Gamma/W's cycle 2 from an (HF) Start at T = 0 by contour deformation (route C, module docstring): diagonal
+    elements of Sigma^(2) - Sigma^(0) at chosen points and the quasiparticle roots, without the boson matrix.
+
+    rescreening 'resummed' is SG-Gamma/W, M_D = (1 - dchi)^-1. 'linear' is its linearization L, M_D = 1 + dchi, that is
+    W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), which differs from SG-Gamma/W from lambda^7 on and whose W^(2) has
+    the poles of W^(1) and dchi, none complex that G^(1) does not give it. 'none' (M_D = 1) is SG-I/L's cycle 2 by the
+    same deformation, a check against SG-I/L's exact pole list that keeps every pole of the vertex.
+
+    Attributes: il (the SG-I/L cycle), rescreening, near (CLOSED_FORMS_CD_NEAR by default), nu and wt (the nodes and
+    weights of the imaginary grid on (0, infinity)), dchi_nodes and M_nodes (n_nu, N_aux, N_aux) dchi and the
+    re-screening at the nodes i nu, and evaluations (the re-screenings at points off the grid so far, one per group
+    of coinciding subtracted poles). The coupling
+    must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu)."""
+
+    RESCREENINGS = ('resummed', 'linear', 'none')
+
+    def __init__(self, start, coupling=1.0, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None):
+        self._build(SGILCycle2(start, coupling), rescreening, near, grid)
+
+    @classmethod
+    def from_cycle(cls, il, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None, dchi_nodes=None):
+        """Route C on an SG-I/L cycle already built. grid (nu, wt) is contour_grid(il, near) by default, and dchi_nodes
+        (n_nu, N_aux, N_aux), dchi at the nodes i nu as response_change_at gives it, may come from elsewhere (a pool
+        of processes, say)."""
+        out = cls.__new__(cls)
+        out._build(il, rescreening, near, grid, dchi_nodes)
+        return out
+
+    def _build(self, il, rescreening, near, grid, dchi_nodes=None):
+        if rescreening not in self.RESCREENINGS:
+            raise ValueError(f'rescreening is one of {self.RESCREENINGS}, got {rescreening!r}')
+        lam = il.coupling
+        if np.iscomplexobj(lam) or not lam > 0:
+            raise ValueError('route C takes a real positive coupling')
+        self.il, self.rescreening, self.near = il, rescreening, near
+        if grid is None:
+            grid = contour_grid(il, near)
+        self.nu, self.wt = grid
+        naux = len(il.F)
+        if dchi_nodes is None and rescreening != 'none':
+            dchi_nodes = np.array([self.dchi_at(1j * v) for v in self.nu])
+        self.dchi_nodes = dchi_nodes                # None for 'none' built on its own (dchi is not needed)
+        self.M_nodes = (np.broadcast_to(np.eye(naux), (len(self.nu), naux, naux)) if rescreening == 'none'
+                        else np.array([self._rescreen(d) for d in dchi_nodes]))
+        self._orbitals = {}
+        self.evaluations = 0                       # re-screenings at points off the grid
+
+    def with_rescreening(self, rescreening):
+        """Route C of the re-screening `rescreening` on the same SG-I/L cycle and grid, reusing dchi at the nodes (the
+        most of the build's cost)."""
+        out = SGGWContour.__new__(SGGWContour)
+        out._build(self.il, rescreening, self.near, (self.nu, self.wt), self.dchi_nodes)
+        return out
+
+    def dchi_at(self, w):
+        """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (response_change_at)."""
+        return response_change_at(self.il, w)
+
+    def _rescreen(self, d):
+        one = np.eye(len(d))
+        if self.rescreening == 'resummed':
+            return np.linalg.inv(one - d)
+        return one + d if self.rescreening == 'linear' else one
+
+    def rescreen_at(self, w):
+        """M_D(w): (1 - dchi(w))^-1 ('resummed'), 1 + dchi(w) ('linear') or 1 ('none', without dchi)."""
+        if self.rescreening == 'none':
+            return np.eye(len(self.il.F))
+        return self._rescreen(self.dchi_at(w))
+
+    def _rows(self, M, w, p, ms=None):
+        """P[m, b] = sum_t R_tm [L_m^T Y_t(w)]_b for the poles ms of G^(1) (all if None), (len(ms), N1), with Y_t
+        the vertex H(w) of the re-screened Coulomb end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its
+        PP block."""
+        il = self.il
+        n = il.n
+        ends = np.einsum('Sab,St->tab', il.F, M @ il.F[:, p, :])
+        H = il.blocks_at(ends, w)
+        H.pp = H.pp - il.eri[p]
+        L, R = (il.L, il.R[:n]) if ms is None else (il.L[:, ms], il.R[:n, ms])
+        return np.einsum('tm,tmb->mb', R, H.left(L), optimize=True)
+
+    def _orbital(self, p):
+        """The imaginary grid's part of orbital p as a pole sum: (poles E_m - i nu at the signed nodes, their
+        residues alpha, the residues beta at the satellites D_k), from the closure's integrand at each node."""
+        if p in self._orbitals:
+            return self._orbitals[p]
+        il = self.il
+        n, E, D, Cp = il.n, il.E, il.D, il.C[:, p]
+        ms = np.flatnonzero(il.bright)
+        poles, alpha = [], []
+        beta = np.zeros(len(D), dtype=complex)
+        least = np.inf
+        for v, wv, M in zip(self.nu, self.wt, self.M_nodes):
+            for nu, Mv in ((v, M), (-v, M.conj())):
+                P = self._rows(Mv, 1j * nu, p, ms)
+                den = D[None, :] - E[ms, None] + 1j * nu                            # [m, k]
+                least = min(least, float(np.abs(den).min()))
+                PQ = P[:, n:] * Cp[None, :] / den
+                c = wv / (2 * np.pi)
+                alpha.append(-c * (P[:, p] - PQ.sum(axis=1)))
+                beta -= c * PQ.sum(axis=0)
+                poles.append(E[ms] - 1j * nu)
+        out = (np.concatenate(poles), np.concatenate(alpha), beta, least)
+        self._orbitals[p] = out
+        return out
+
+    def _quadrature_pv(self, delta):
+        """The grid's value of int dnu / 2pi 1 / (delta + i nu) over the real line, whose exact (symmetric) value is
+        sign(Re delta) / 2."""
+        d = np.asarray(delta)[..., None]
+        return np.sum(self.wt / np.pi * d / (d ** 2 + self.nu ** 2), axis=-1)
+
+    def subtracted(self, z):
+        """The poles of G^(1) whose closure terms route C takes by subtraction at the point z: the bright poles with
+        Re E_m between Re z and mu (crossed by the deformation) or within `near` of z."""
+        il = self.il
+        x, mu, Er = complex(z).real, il.mu, il.E.real
+        crossed = ((x < Er) & (Er < mu)) | ((mu < Er) & (Er < x))
+        return np.flatnonzero(il.bright & (crossed | (np.abs(z - il.E) < self.near)))
+
+    def sigma_c_at(self, p, z):
+        """(Sigma^(2)_c)_pp at the point z by contour deformation: the grid's pole sum plus, for each subtracted pole
+        m of G^(1), N_m [(f_m - 1/2) - Q(z - E_m)], with N_m the closure's numerator taken with the vertex at the
+        transferred frequency E_m - z and Q the grid's value of the integral that equals sign / 2. Subtracted poles
+        within CLOSED_FORMS_POLE_MERGE of each other (degenerate levels) share one re-screening, taken at the first
+        of them."""
+        il = self.il
+        z = complex(z)
+        poles, alpha, beta, _ = self._orbital(p)
+        val = np.sum(alpha / (z - poles)) + np.sum(beta / (z - il.D))
+        S = self.subtracted(z)
+        if len(S):
+            Jp = il.J(z)[:, p]
+            group, count = _groups(il.E[S])
+            for g in range(count):
+                ms = S[group == g]
+                w = il.E[ms[0]] - z
+                N = -(self._rows(self.rescreen_at(w), w, p, ms) @ Jp)
+                self.evaluations += 1
+                val += np.sum(N * ((il.f[ms] - 0.5) - self._quadrature_pv(z - il.E[ms])))
+        return complex(val)
+
+    def sigma_at(self, p, z, hermitian=True):
+        """(Sigma^(2) - Sigma^(0))_pp at z: the HF change on G^(1)'s density plus sigma_c_at."""
+        return complex(self.il.sigma_hf_change(hermitian)[p, p]) + self.sigma_c_at(p, z)
+
+    def quasiparticle(self, p, guess=None, hermitian=True, weight=True):
+        """The root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by the secant method from guess = (energy, Z), SG-I/L's
+        root by default, with the first slope 1 / Z, stopped when a step moves w by less than
+        CLOSED_FORMS_CD_SECANT_TOL (Ha) or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, and Z at the root by the
+        four-point difference with the step CLOSED_FORMS_CD_Z_STEP (weight=True). Returns a Root (realaxis.Root) and the
+        number of secant steps. The
+        search assumes no pole of Sigma between the guess and the root. Near the gap that holds for the frontier
+        orbitals, whose nearest poles of the families (i) and (ii) lie about the lowest excitation energy away."""
+        il = self.il
+        e_p = float(il.e[p])
+        hf = complex(il.sigma_hf_change(hermitian)[p, p]).real
+        if guess is None:
+            root0 = il.quasiparticle(p, hermitian)[0]
+            guess = (root0.energy, root0.weight)
+        f = lambda x: hf + self.sigma_c_at(p, x).real                             # noqa: E731
+        w0, z0 = guess
+        r0 = w0 - e_p - f(w0)
+        w1 = w0 - z0 * r0
+        it = 0
+        while it < CLOSED_FORMS_CD_SECANT_MAX_ITER:
+            it += 1
+            r1 = w1 - e_p - f(w1)
+            if r1 == r0 or abs(w1 - w0) < CLOSED_FORMS_CD_SECANT_TOL:
+                break
+            w0, w1, r0 = w1, w1 - r1 * (w1 - w0) / (r1 - r0), r1
+        Z = np.nan
+        if weight:
+            h = CLOSED_FORMS_CD_Z_STEP
+            slope = (8 * (f(w1 + h) - f(w1 - h)) - (f(w1 + 2 * h) - f(w1 - 2 * h))) / (12 * h)
+            Z = 1.0 / (1.0 - slope)
+        return Root(p, float(w1), float(Z), e_p), it

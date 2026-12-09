@@ -42,7 +42,8 @@ from src.Solvers.qp_equation import solve_qp_equation_poles
 #: grids for building the start alone, and for cycle 1 against the house (beta in 1/Ha)
 SMALL = Grids(beta=20.0, n_fermion=32, n_vertex=4, m_boson=32, m_vertex=2)
 HOUSE = Grids(beta=80.0, n_fermion=256, n_vertex=8, m_boson=256, m_vertex=8)
-#: cycle 1 against the house pole sums (measured 4e-6 Ha at most)
+#: cycle 1 against the house pole sums (measured 2.3e-6 Ha with the Thiele-Pade and 4.5e-6 with the AAA, the default
+#: continuation since 2026-12-08)
 HOUSE_TOL = 1e-4
 
 

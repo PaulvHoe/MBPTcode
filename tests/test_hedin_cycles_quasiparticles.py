@@ -2,11 +2,12 @@
 milestone 3, fast).
 
 1. Cycle 1 against the house: H2/STO-3G and He/cc-pVDZ in spatial orbitals at the default numerics, both starts.
-   The highest occupied and lowest empty quasiparticle of the Pade-continued cycle-1 self-energy equal the root
-   of the house's pole sum (`cycle_self_energy`: G0W0 from 'H', Sigma_TDHF@L_TDHF from 'HF', solved by
-   `solve_qp_equation_poles`) to below 1e-4 Ha (measured 2.4e-6 to 3.6e-5, the Matsubara grids' own error: on
-   H2/6-31G from 'H' the difference falls with the self-energy's on the axis, 2.1e-4, 2.9e-5 and 3.8e-6 for
-   128, 256 and 512 points), with the same weight to 1e-3 and no flag.
+   The highest occupied and lowest empty quasiparticle of the cycle-1 self-energy, continued by the default fit
+   (the AAA since 2026-12-08), equal the root of the house's pole sum (`cycle_self_energy`: G0W0 from 'H',
+   Sigma_TDHF@L_TDHF from 'HF', solved by `solve_qp_equation_poles`) to below 1e-4 Ha (measured 2.4e-6 to 3.6e-5
+   with the AAA and with the Thiele-Pade, the Matsubara grids' own error: on H2/6-31G from 'H' the difference falls
+   with the self-energy's on the axis, 2.1e-4, 2.9e-5 and 3.8e-6 for 128, 256 and 512 points), with the same
+   weight to 1e-3 and no flag.
 2. The flags on a known self-energy: one pole of positive weight gives the root of w = a + r / (w - P) to 1e-8
    and no flag, a pole of negative weight near the root raises 'hedin_qp_negative_weight' (and the root solver's
    'z_outside', recorded beside it), a half fit whose root moves past the bar raises 'hedin_qp_unstable' (the fit on
@@ -16,22 +17,32 @@ milestone 3, fast).
    pole of residue -1 Ha^2 at the level, which leaves w = a + r / (w - P) without a real root, gives a non-finite
    energy, no quasiparticle and the flags 'no_root' (the root solver's) and 'hedin_qp_unstable'. Reported, not
    asserted: 31 weak poles spread irregularly within 0.4 Ha of the level, which the half fit's 32 points do not
-   resolve, are flagged on the workstation (the half fit's root 3.7e-2 Ha away) and were not on ADA (full fast tier,
-   job 1261608): the Thiele fit's greedy order breaks near-ties apart differently on the two machines, so what a
-   dense set of weak poles does is the machine's.
+   resolve, are flagged on the workstation with either fit (with the Thiele-Pade the half fit's root 3.7e-2 Ha
+   away). With the Thiele-Pade they were not flagged on ADA (full fast tier, job 1261608): its greedy order breaks
+   near-ties apart differently on the two machines, so what a dense set of weak poles does is the machine's. The
+   AAA's half fit (at most 16 support points) has not run on ADA yet.
+   The choice of the fit (Numerics.hedin.qp_continuation): on cycle 1 of H2/STO-3G from 'HF' the default gives the
+   root of the AAA fit through the lowest 64 points (relative tolerance AAA_RTOL, at most 32 support points, as ADA
+   job 1273616 built it) and 'pade' that of the Thiele-Pade fit, each fit built here on the same points, to the
+   last bit (the two roots agree to 1e-10 Ha there). An unknown fit, and a grid of 3 Matsubara points with nu > 0
+   (the half fit would hold one point, and the AAA needs two), are refused.
    top_occupied names one orbital per distinct occupied level, highest first, as the FCI vertex split does:
    the 2p and 2s levels of Ne/6-31G in both spin forms, the one level of H2/STO-3G, and the levels -1.0, -0.50015,
    -0.50008 and -0.5 Ha as the split's default_orbitals names them (the three close ones chain into one level, which
    top_occupied split until 2026-12-01). A count that is not a positive integer is refused.
 3. Reported: the quasiparticles of cycle 2 of the SG schemes on H2/STO-3G against exact diagonalization (exact
    HOMO -0.599078, LUMO 0.691668 Ha), from 'H' with both Hartree terms and from 'HF', as errors of the
-   quasiparticle energy (a positive HOMO error is an ionization energy that is too small). Measured from 'H' (line):
-   HOMO +336 meV (SG-I/L) and +282 meV (SG-Gamma/W) where cycle 1 is +49 meV, and with hartree='linearized' -2 and
-   -56 meV (at the default fermion cutoff of 80 Ha, +351, +272, +14 and -66 at 20 Ha). These four cycle-2 HOMOs
-   from 'H' are flagged 'hedin_qp_unstable', and the LUMOs carry no flag: +210 meV at cycle 1, +268 and +289 meV
-   at cycle 2, and -68 and -47 meV with hartree='linearized', so the excess charge of the cycle-1 line was most of
-   the error. From 'HF' cycle 1 is +128 meV and cycle 2 +65 (SG-I/L, half of it, both quasiparticles flagged
-   'hedin_qp_negative_weight') and +99 meV (SG-Gamma/W, no flag).
+   quasiparticle energy (a positive HOMO error is an ionization energy that is too small). Measured 2026-12-08 with
+   the AAA, the Thiele-Pade's in brackets, from 'H' (line): HOMO +355 meV (+358) for SG-I/L and +281 meV (+279) for
+   SG-Gamma/W where cycle 1 is +49 meV, and with hartree='linearized' +18 (+22) and -57 (-59) meV (the Thiele-Pade
+   gave +351, +272, +14 and -66 at a fermion cutoff of 20 Ha when this test was written). These four cycle-2
+   HOMOs from 'H' are flagged 'hedin_qp_unstable' by both fits, and the LUMOs are stable and the same with both
+   fits to 0.01 meV: +210 meV at cycle 1, +268 and +289 meV at cycle 2, and -68 and -47 meV with
+   hartree='linearized', so the excess charge of the cycle-1 line was most of the error. The flag
+   'hedin_qp_negative_weight' on these LUMOs is the fit's: the AAA puts it on SG-Gamma/W's, the Thiele-Pade on
+   SG-I/L's. From 'HF' cycle 1 is +128 meV and cycle 2 +65 (SG-I/L, half of it, the two fits within 0.14 meV, its
+   LUMO flagged 'hedin_qp_negative_weight' by both and its HOMO by the Thiele-Pade alone) and +99 meV (SG-Gamma/W,
+   no flag).
 
 Run: python tests/test_hedin_cycles_quasiparticles.py, or under pytest.
 """
@@ -51,7 +62,9 @@ from src.SingleReference.BSE.second_order_qp import cycle_self_energy
 from src.SingleReference.HedinCycles import run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend, SelfEnergy
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.Base.numerics.constants import HEDIN_QP_STABILITY_TOL
+from src.Base.numerics.constants import AAA_RTOL, HEDIN_QP_STABILITY_TOL
+from src.Base.numerics.numerics import Numerics
+from src.Base.utils.grids.analytic_continuation import AAAFit, PadeFit
 from src.SingleReference.HedinCycles.matsubara import quasiparticles as qp_module
 from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle, quasiparticles, top_occupied
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
@@ -131,13 +144,13 @@ def check_flags():
         moved = synthetic(alg, p, 0.05, a - 0.55)
         moved_d = moved.sigmas[1] - moved.sigmas[0]
         half_points = min(alg.grids.n_fermion, alg.numerics.hedin.qp_pade_points) // 2
-        original = qp_module._pade
+        original = qp_module._fit
         try:
-            qp_module._pade = lambda alg_, d_sigma, p_, points: original(
+            qp_module._fit = lambda alg_, d_sigma, p_, points: original(
                 alg_, moved_d if points == half_points else d_sigma, p_, points)
             q = quasiparticle(alg, synthetic(alg, p, 0.05, a - 0.6), 1, p)
         finally:
-            qp_module._pade = original
+            qp_module._fit = original
         w_half = solve_qp_equation_poles(np.array([0.05]), np.array([a - 0.55]), a)[0]
         ok &= check('hedin_qp_unstable' in names(q) and abs(w_half - w) > 10 * HEDIN_QP_STABILITY_TOL,   # 53 times the bar
                     'a half fit whose root moves past the bar flags the root unstable',
@@ -151,6 +164,46 @@ def check_flags():
         ok &= check(not np.isfinite(q.energy) and not q.quasiparticle and {'no_root', 'hedin_qp_unstable'} <= set(names(q)),
                     'a self-energy without a quasiparticle root: no energy, no quasiparticle, both flags recorded',
                     f'energy {q.energy}, flags {names(q)}')
+    return ok
+
+
+def check_continuation_option():
+    """Numerics.hedin.qp_continuation picks the fit: the default gives the root of the AAA fit as ADA job 1273616
+    built it (relative tolerance AAA_RTOL, at most half the points as support points) and 'pade' that of the
+    Thiele-Pade fit, each built here through the same lowest points, on cycle 1 of H2/STO-3G from 'HF'. An unknown
+    fit and a grid of 3 Matsubara points with nu > 0 (the half fit would hold one) are refused."""
+    mol = molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G')
+    ok = True
+    for kind, numerics, build in (
+            ('aaa', Numerics(), lambda z, f: AAAFit(z, f, rtol=AAA_RTOL, max_terms=len(z) // 2)),
+            ('pade', Numerics(hedin={'qp_continuation': 'pade'}), PadeFit)):
+        alg = MatsubaraBackend(mol, 'HF', numerics)
+        hist = run_cycles(alg, 'sg_il', 'HF', 1)
+        d_sigma = hist.sigmas[1] - hist.sigmas[0]
+        g = alg.grids
+        n = np.arange(min(g.n_fermion, alg.numerics.hedin.qp_pade_points))
+        z = 1j * g.nu(n) + alg.ctx.mu
+        for p in (alg.start.nocc - 1, alg.start.nocc):
+            q = quasiparticle(alg, hist, 1, p)
+            a = float(alg.e[p] + d_sigma.static[p, p].real)
+            w = qp_module._solve(a, build(z, d_sigma.dyn[n + g.n_fermion, p, p]))[0]
+            ok &= check(q.energy == w and q.quasiparticle and not q.flags,
+                        f"qp_continuation = {kind!r}{' (the default)' if kind == 'aaa' else ''}: orbital {p} has the "
+                        f'root of that fit through the lowest {len(n)} points', f'{q.energy:.10f} against {w:.10f} Ha')
+    try:
+        Numerics(hedin={'qp_continuation': 'thiele'})
+        unknown = False
+    except ValueError:
+        unknown = True
+    tiny = MatsubaraBackend(mol, 'HF', Grids(beta=10.0, n_fermion=3, n_vertex=2, m_boson=16, m_vertex=2))
+    p = tiny.start.nocc - 1
+    try:
+        quasiparticle(tiny, synthetic(tiny, p, 0.05, tiny.e[p] - 0.6), 1, p)
+        small = False
+    except ValueError as err:
+        small = 'at least 4' in str(err)
+    ok &= check(unknown and small, 'an unknown qp_continuation and a grid of 3 Matsubara points with nu > 0 are '
+                'refused', f'unknown fit refused: {unknown}, small grid refused: {small}')
     return ok
 
 
@@ -210,6 +263,8 @@ def run():
     ok = check_cycle_one()
     print('\n-- 2. the flags')
     ok &= check_flags()
+    print('\n-- 2a. the choice of the fit')
+    ok &= check_continuation_option()
     print('\n-- 2b. the occupied levels of the FCI split')
     ok &= check_top_occupied()
     print('\n-- 3. cycle 2 against exact diagonalization')

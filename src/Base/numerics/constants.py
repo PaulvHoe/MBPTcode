@@ -3568,10 +3568,11 @@ HEDIN_THERMAL_FACTOR = 10.0
 # smallest eigenvalue of 1 - K chi(0). Above it start_bse_min and start_bse_lowest are (None, None).
 HEDIN_DIAGNOSTICS_MAX_N = 40
 # HEDIN_QP_PADE_POINTS: the default of Numerics.hedin.qp_pade_points, the Matsubara points with nu > 0, lowest
-# first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles) fits
-# the Thiele-Pade continuation of the frequency-dependent part of a cycle's dSigma_pp = (Sigma^(n) - Sigma^(0))_pp
-# (all of them when the grid has fewer). With 64 the roots of cycle 1 equal the house pole sums' to the grid's own
-# error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ, both starts). HEDIN_QP_ETA (Ha), HEDIN_QP_WINDOW (Ha),
+# first, through which the quasiparticle module of the Hedin cycles (HedinCycles.matsubara.quasiparticles)
+# continues the frequency-dependent part of a cycle's dSigma_pp = (Sigma^(n) - Sigma^(0))_pp by the fit
+# HEDIN_QP_CONTINUATION names (all of them when the grid has fewer, the name being the Pade's and the count that of
+# either fit). With 64 the roots of cycle 1 equal the house pole sums' to the grid's own error (2.4e-6 to 3.6e-5 Ha
+# on H2/STO-3G and He/cc-pVDZ, both starts, with either fit). HEDIN_QP_ETA (Ha), HEDIN_QP_WINDOW (Ha),
 # HEDIN_QP_CAUSAL_TOL: the continued dSigma_pp is read on w + i HEDIN_QP_ETA at 4001 points within HEDIN_QP_WINDOW
 # of the root (5e-4 Ha apart, so that eta spans 20 of them and a pole near the axis is resolved, and a window about
 # a valence gap wide, which holds the satellites near the root), and a positive Im whose integral is above
@@ -3582,12 +3583,25 @@ HEDIN_DIAGNOSTICS_MAX_N = 40
 # marks the fit as much as the vertex. It is reported, not used to leave rows out. HEDIN_QP_STABILITY_TOL (Ha):
 # a root that moves by more when the fit keeps the lowest half of its points, or a fit without a root, raises
 # 'hedin_qp_unstable': stable roots move by 0 (cycle 1) to 5e-6 Ha (cycle 2 on H2/STO-3G and H2/6-31G), an
-# unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27.
+# unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27 with the Thiele-Pade fit.
 HEDIN_QP_PADE_POINTS = 64
 HEDIN_QP_ETA = 0.01
 HEDIN_QP_WINDOW = 1.0
 HEDIN_QP_CAUSAL_TOL = 1e-2
 HEDIN_QP_STABILITY_TOL = 1e-4
+# HEDIN_QP_CONTINUATION: the default of Numerics.hedin.qp_continuation, the fit by which the quasiparticle module of
+# the Hedin cycles continues the frequency-dependent part of a cycle's dSigma_pp (above) from the Matsubara axis, one
+# of HEDIN_QP_CONTINUATIONS: 'aaa', the AAA rational fit (AAAFit, stopped at the relative error AAA_RTOL or at half
+# the points as support points, 32 of the 64), or 'pade', the Thiele-Pade fit in greedy order (PadeFit), the
+# backend's until 2026-12-08, which reproduces the quasiparticles continued before then. Set by ADA job 1273616
+# (2026-12-08), both fits through the same 64 saved points of SG-I/L's cycle 2 from the Hartree-Fock start on 16
+# molecules of the ionization-energy panel (46 rows: the highest occupied level, the next lower one and the lowest
+# empty one). The AAA kept the 44 rows the Pade keeps and one more (Ar/cc-pVDZ's second highest occupied level,
+# 0.85 meV from its exact root), its mean absolute error against the exact roots (the closed form of the cycle at
+# T = 0) on the 44 rows was 1.7 meV against the Pade's 1.8, and relative noise of 1e-14 on the 64 values moved its
+# roots by a median 0.004 meV (at most 0.29) against the Pade's 0.008 (at most 0.46).
+HEDIN_QP_CONTINUATIONS = ('aaa', 'pade')
+HEDIN_QP_CONTINUATION = 'aaa'
 # The excitation module of the Hedin cycles (HedinCycles.matsubara.excitations), which continues the diagonal of a
 # cycle's density response chi^(n)(i Omega_m) over the whitened Coulomb factors by one set-valued AAA fit (AAAFit)
 # through the transfers -M .. M (Omega_m = 2 m pi / beta) and reads its poles. Measured 2026-12-03 at beta = 100 / Ha
@@ -3705,3 +3719,115 @@ HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # (MB of 1e6 bytes, the workstation's budget), the run is refused.
 HEDIN_MEMORY_ARRAYS = 10
 HEDIN_MAX_MEMORY_MB = 4000
+
+# The closed forms of the Hedin cycles (`SingleReference.HedinCycles.closed_forms`).
+# CLOSED_FORMS_CONFLUENT_PAIR: a pair of start levels whose Matsubara denominator i Omega_m + x_b - x_a is smaller than
+# this (in Hartree) takes the confluent weight -beta f (1 - f), as the backend's model line does
+# (`matsubara.backend.Line.model_pair_weights`, which uses 1e-12). The closed forms must use the same rule to agree
+# with the backend to rounding: the term lives at Omega_m = 0 alone and is about 1e-5 of P there at the IP panel's
+# beta (beta gap / 2 = 15, kickoff check of 2026-12-07).
+CLOSED_FORMS_CONFLUENT_PAIR = 1e-12
+# CLOSED_FORMS_CONFLUENT_GAP: SG-I/L's cycle 2 in closed form (`closed_forms.sg_il_cycle2`) splits products of two
+# simple poles into partial fractions, 1 / ((w - a)(w - b)) = [1 / (w - a) - 1 / (w - b)] / (a - b). Where two such
+# poles lie closer than this (Hartree) the pair needs its confluent limit, a double pole, which the full residue
+# matrices do not carry, so they refuse the system (ConfluentPoles) whatever the weight of the pair. The residues of a
+# pair a distance d apart are of the size of the numerators over d and cancel in the sum, so 1e-6 Ha bounds that loss
+# of precision by about 1e-10 relative. The one-orbital path of the IP panel (`SGILCycle2.sigma_c_diagonal`) keeps
+# such a pair whole instead, as A / ((z - a)(z - b)). On the panel's labels such pairs come in sets that symmetry
+# repeats, not as single accidents (2026-12-08): H2O/6-31G one per row 9.35e-7 Ha apart with |A| below 2.4e-34,
+# HCl/6-31G eight per row 4.8e-7 Ha apart with |A| below 2.6e-36, PH3/6-31G twelve per row 2.9e-8 to 3.6e-7 Ha apart
+# with |A / (a - b)| up to 1.1e-3 Ha^2, about 1 % of the row's largest residue. The weightless ones are those the
+# derivation's confluent case 2 drops, but the full residue matrices refuse them too: their check is of the gap alone.
+CLOSED_FORMS_CONFLUENT_GAP = 1e-6
+# CLOSED_FORMS_PAIR_DISTANCE: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) writes a pair term of
+# the constant above as partial fractions where their residues stay within the largest simple residue (every pair on
+# the panel), and keeps a stiffer pair, and the poles off the real axis, as a smooth part of the self-energy on the
+# real axis. A pole of that smooth part closer than this (Hartree) to the axis bounds the intervals of the root's
+# search, and a stiff pair closer than this to the root raises ConfluentPoles. The pairs found on the panel lie at
+# least 0.78 Ha from the roots (PH3/6-31G LUMO, 2026-12-08). That distance is measured, not bounded: a root in the
+# satellite region itself (Ar's 3s rows) could lie near a pair.
+CLOSED_FORMS_PAIR_DISTANCE = 1e-2
+# CLOSED_FORMS_SCAN_INTERVALS and CLOSED_FORMS_SCAN_NODES: where the self-energy of a closed form has a smooth part on
+# the real axis (complex poles or stiff pair terms, `sg_il_cycle2.paired_root`), its quasiparticle root is searched
+# beside Newton's method in the intervals between the real poles and the smooth part's singular points within
+# HEDIN_QP_WINDOW of the real poles' root, at most CLOSED_FORMS_SCAN_INTERVALS of them on each side, each sampled at
+# CLOSED_FORMS_SCAN_NODES Chebyshev points (the outermost 0.85 % of the interval from its ends) and at five points 1e-10
+# to 1e-3 of it from each end. The cap bounds the scan at about 2 x 64 x (26 + 30) evaluations of the pole sum (26
+# sampled points per interval and about 30 for each refined root), in place of a search of every interval: 6 s on one
+# thread for a list of 7.5e5 poles with 12540 of them within the window (2026-12-08).
+CLOSED_FORMS_SCAN_INTERVALS = 64
+CLOSED_FORMS_SCAN_NODES = 16
+# CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
+# CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more
+# than CLOSED_FORMS_COMPRESS_MIN real poles searches a compressed sum. The poles within CLOSED_FORMS_COMPRESS_WINDOW
+# (Ha) of the level stay exact. The farther ones are grouped per side, per sign of the residue and per geometric bin of
+# the distance from the level, each bin CLOSED_FORMS_COMPRESS_RATIO times as far out as the last, and a bin with more
+# than CLOSED_FORMS_COMPRESS_NODES poles becomes the Gauss rule of that many nodes of its residues. A root found within
+# half the window is polished by Newton's method on the whole sum. The search falls back to the whole sum when the
+# polish moves the root by more than CLOSED_FORMS_COMPRESS_TOL (Ha), leaves its interval or finds no root. Measured on
+# NH3/6-31G (2026-12-08): the compressed sum differs from the whole by at most 4.5e-13 Ha within 1 Ha of the level,
+# and both rows' roots equal the whole sum's in every digit, in 0.07 s against 112 s.
+CLOSED_FORMS_COMPRESS_MIN = 10000
+CLOSED_FORMS_COMPRESS_WINDOW = 2.0
+CLOSED_FORMS_COMPRESS_RATIO = 1.5
+CLOSED_FORMS_COMPRESS_NODES = 12
+CLOSED_FORMS_COMPRESS_TOL = 1e-8
+# CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
+# equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
+# and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and
+# Ar/6-31G, so 1e-10 merges them and keeps apart any two that a root or a residue can tell apart.
+CLOSED_FORMS_POLE_MERGE = 1e-10
+# CLOSED_FORMS_RANK_TOL: upfolding factorizes each residue matrix by its singular values and keeps those above this
+# fraction of the largest. The residues of Sigma^(1) have rank one at each pole e_k - Omega_S (notes Eq. 261: the right
+# bracket of V_S is (pk|t_S), the GW term's own factor, so s G_S - V_S = (pk|t_S) [s (t_S|kq) - V_S's left bracket]),
+# the rest of their singular values rounding. The confluent residues at finite beta have rank 2 or 4 (H2/6-31G).
+# The same fraction marks a dark pole of the response (`Cycle1.T_poles`): one whose residue in M - 1 is below it
+# relative to the largest, an excitation whose transition density has no overlap with the factors.
+CLOSED_FORMS_RANK_TOL = 1e-13
+# CLOSED_FORMS_REAL_TOL: a pole or a pp residue of a closed-form self-energy counts as real when its imaginary part is
+# below this (Hartree). A stable start's poles come out of the non-Hermitian pair-space eigensolver real to rounding
+# (below 1e-14 Ha on the dimer, H2/6-31G and He/cc-pVDZ), a TDHF instability (MgO/6-31G) gives a purely imaginary pair
+# at +-0.0201i Ha. The quasiparticle root needs real poles and residues (Ha^2 for these), so a self-energy with any
+# above this has none, and at T = 0 such a response pole stops Delta Sigma^(1) (`Cycle1.sigma`).
+CLOSED_FORMS_REAL_TOL = 1e-8
+# CLOSED_FORMS_RESIDUE_TOL: the real axis of a closed form drops the pp residues below this fraction of the largest
+# before a root search. Symmetry-forbidden poles carry residues of rounding (1e-30 on H2O/6-31G's HOMO), and below each
+# lies a true root within 1e-32 Ha of the pole whose weight Z (about 1e-33) floating point cannot resolve: the pole-sum
+# solver read one as Z = 0.95 and kept it over the quasiparticle (2026-12-07). Dropped residues move a root by less than
+# their size over its distance to their poles, below 1e-10 Ha on the panel.
+CLOSED_FORMS_RESIDUE_TOL = 1e-12
+# CLOSED_FORMS_DEFECTIVE_COND: SG-Gamma/W's cycle 2 in closed form (`closed_forms.sg_gw_cycle2`) diagonalizes the boson
+# matrix of its re-screening, which is not symmetric. A condition number of its eigenvectors (estimated in the 1-norm)
+# above this marks a defective matrix, two coincident eigenvalues with one eigenvector between them, whose double pole
+# of W^(2) is not carried. Measured in the 2-norm (2026-12-08): 38 on H4/STO-3G and 120 on H2O/STO-3G.
+CLOSED_FORMS_DEFECTIVE_COND = 1e10
+# CLOSED_FORMS_SPAN_TOL: the re-screening of SG-Gamma/W's cycle 2 cancels the poles of milestone 2's vertex in the
+# self-energy (the family (iii) of the derivation) when the vertex's residue at each of its poles depends on the end
+# only through the right factors of the response change's residue there. The part of the vertex's residues outside
+# that span, relative to the largest of them, above this refuses the system. Measured (2026-12-08): at most 3.1e-12 on
+# H4, LiH and H2O/STO-3G. A pole of the vertex where the response change has no residue gives 1.
+CLOSED_FORMS_SPAN_TOL = 1e-8
+# CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES, CLOSED_FORMS_CD_TAIL_NODES and
+# CLOSED_FORMS_CD_Z_STEP: SG-Gamma/W's cycle 2 by contour deformation (`closed_forms.sg_gw_cycle2.SGGWContour`, route C)
+# integrates the closure over the imaginary transferred frequency i nu on a fixed grid: Gauss-Legendre with
+# CLOSED_FORMS_CD_TAIL_NODES nodes on [0, nu_lo], CLOSED_FORMS_CD_NODES nodes on each panel of equal width at most
+# CLOSED_FORMS_CD_PANEL in ln(nu) up to nu_hi, and CLOSED_FORMS_CD_TAIL_NODES nodes in hi / nu beyond, with
+# nu_lo = CLOSED_FORMS_CD_NEAR / 4 and nu_hi twice the spread of the poles of G^(1) and its satellites. A pole of G^(1)
+# within CLOSED_FORMS_CD_NEAR (Ha) of the point, or crossed by the deformation, is subtracted with its numerator at
+# the pole, so the grid never resolves its width. Z is the four-point difference with the step CLOSED_FORMS_CD_Z_STEP
+# (Ha). Measured on H4, LiH and H2O/STO-3G (2026-12-09, 64 to 88 nodes): Sigma_c within 1.3e-10 of the pole list at 11
+# real points each (median 4e-13 to 6e-12), the HOMO and LUMO roots within 4.0e-13 Ha and Z within 3.3e-10. With 10
+# nodes per panel the real points reach 2.4e-10 and with 8 nodes 1.6e-7.
+CLOSED_FORMS_CD_NEAR = 0.02
+CLOSED_FORMS_CD_PANEL = 2.0
+CLOSED_FORMS_CD_NODES = 12
+CLOSED_FORMS_CD_TAIL_NODES = 8
+CLOSED_FORMS_CD_Z_STEP = 1e-3
+# CLOSED_FORMS_CD_SECANT_TOL, CLOSED_FORMS_CD_SECANT_MAX_ITER: route C's quasiparticle root
+# (`SGGWContour.quasiparticle`) by the secant method from SG-I/L's root stops when a step moves the energy by less
+# than CLOSED_FORMS_CD_SECANT_TOL (Ha), or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, which only a search that
+# wanders reaches (a pole of Sigma between the guess and the root). On He/cc-pVDZ, H2/cc-pVDZ and Ne/6-31G
+# (2026-12-09, the HOMO, a deeper level and the LUMO) SG-Gamma/W, L and SG-I/L from 0.01 Ha off took 2 to 4 steps,
+# with residuals of the root's equation below 1.6e-16 Ha.
+CLOSED_FORMS_CD_SECANT_TOL = 1e-12
+CLOSED_FORMS_CD_SECANT_MAX_ITER = 40

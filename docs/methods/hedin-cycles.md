@@ -54,6 +54,9 @@ D's benchmark, the neutral excitations of cycles 1 and 2 against FCI excited sta
 and cycle 3 on its smallest labels, has not run. Cycle 4 and beyond, refused before any work, and active spaces
 beyond 16 orbitals are the next stages.
 
+The cycles' closed forms, finite pole sums that are the backend's exact reference at every complex frequency, have
+their own page: [Closed forms of the Hedin cycles](hedin-closed-forms.md).
+
 ## Running it
 
 In zero dimensions (section "The zero-dimensional backend" below) the start line is G^(0) = 1, the
@@ -332,7 +335,11 @@ perturbed twice beyond the grid is a second divided difference of the one-line t
 `second_order.tail_divided`). Poles with the same shift whose levels lie closer than `HEDIN_CONFLUENT_BETA`/β = 0.04/β
 are one cluster, and a divided difference over the points of one cluster is the Taylor series of f about their mean
 through the seventh derivative (`tangents.fermi_cluster_dd`). Over points farther apart it is the recursion, whose
-differences of two occupied levels are formed from 1 − f. Against 60-digit differences over 3000 configurations of two
+differences of two occupied levels are formed from 1 − f. The model line's pair weights (`Line.model_pair_weights`)
+take f_b − f_a from `backend.fermi_difference`, to full relative precision for near pairs (by expm1) and for occupied
+ones, and their confluent limit from `backend.fermi_slope`. Until 2026-12-07 they took the plain difference, which
+rounds to zero for two occupied levels split by 1e-12 to about 1e-10 Ha and so lost the confluent term at Ω = 0
+(found by the closed forms' review, `hedin-closed-forms.md`). Against 60-digit differences over 3000 configurations of two
 to four points, spaced from 1e-10/β to 1/β, the first to third differences then miss by at most 1.1e-15 β, 3.9e-14 β²
 and 5.8e-13 β³ over those samples. Three or four points count as one cluster when all lie within the width of the first,
 so they can span twice the width, and at that worst geometry (the first point in the middle, βm near ±0.5) the series'
@@ -639,7 +646,9 @@ there they return the inverse of a nearly singular matrix, unflagged.
   narrower in ν than in Ω breaks the symmetry of P^(2)). Then `bse_tol` and `bse_max_iter` (the GMRES of a
   kernel at fixed form, 1e-10 relative in at most 300 inner iterations, in restart cycles of
   `HEDIN_BSE_RESTART` = 60), `scf_tol` and `scf_max_iter` (the start's SCF), `qp_pade_points` (the
-  Matsubara points of the quasiparticle continuation, `HEDIN_QP_PADE_POINTS` = 64), and `factor_cut` (None,
+  Matsubara points of the quasiparticle continuation, `HEDIN_QP_PADE_POINTS` = 64, for either fit),
+  `qp_continuation` (its fit, `HEDIN_QP_CONTINUATION` = `'aaa'`, the AAA rational fit, or `'pade'`, the
+  Thiele–Padé fit of the results before 2026-12-08, see Quasiparticle energies), and `factor_cut` (None,
   every factor, by default). A fraction in (0, 1) keeps, for every response (the kernels, the polarizabilities
   and the screening, the vertex's sources and every tangent), the factors whose eigenvalue of the integrals'
   (pq),(rs) matrix is above it times the largest (`backend.leading_factors`, the best approximation of that
@@ -733,7 +742,8 @@ splits a degenerate level (closer than `QP_DEGENERACY_TOL`), or that comes with 
 occupations. The Matsubara backend refuses an
 unknown `w_order`, an `n_workers` that is not None or a positive integer, a `hedin` section (or `Grids`)
 with a non-positive or non-finite β, cutoff or count, a `factor_cut` outside (0, 1), a `boson_box_ratio` that is
-not a positive whole number, a vertex box outside its grids, or fewer than 4 `qp_pade_points`, a `run_cycles` start other than the one it
+not a positive whole number, a vertex box outside its grids, fewer than 4 `qp_pade_points` or a `qp_continuation`
+other than `'aaa'` and `'pade'`, a `run_cycles` start other than the one it
 was built on, and a start without a gap (the Hartree start of a one-electron system, whose level is
 degenerate and half filled), and through `check_cycles` the cycles it has no tangents for (any scheme beyond
 cycle 3, a `NotImplementedError`), before any cycle. Before a run of two or
@@ -1187,14 +1197,18 @@ BSE, its modulus and its signed lowest eigenvalue, the smaller of the singlet an
 refusals (an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations that
 do not match a mean field's orbitals, spin adaptation of an open shell).
 
-`tests/test_hedin_cycles_quasiparticles.py` (fast, 12 s): cycle 1's quasiparticles against the house pole
-sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most, every root finite),
-the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
+`tests/test_hedin_cycles_quasiparticles.py` (fast, 5 s): cycle 1's quasiparticles against the house pole
+sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most with either fit, every
+root finite), the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
 negative weight near the root: flagged, a half fit made to see the pole 0.05 Ha away: unstable, and a pole
-that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`). 31 weak poles spread
-irregularly within 0.4 Ha are reported, not asserted: flagged unstable on the workstation and not on ADA, because
-the continuation (Thiele, greedy order, double precision) amplifies rounding, and its greedy order breaks near-ties
-apart differently on the two machines. The same amplification moves the cycle-2 quasiparticles by up to about 1 meV
+that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), and the choice of the fit
+(the default gives the root of the AAA fit as ADA job 1273616 built it and `qp_continuation='pade'` that of the
+Thiele–Padé, each to the last bit of the fit built in the test, and an unknown fit and a grid of 3 Matsubara points
+with ν > 0 are refused). 31 weak poles spread
+irregularly within 0.4 Ha are reported, not asserted: flagged unstable on the workstation with either fit, and with
+the Thiele–Padé not on ADA, because that continuation (greedy order, double precision) amplifies rounding, and its
+greedy order breaks near-ties apart differently on the two machines (the AAA has not run there yet). With the
+Thiele–Padé the same amplification moves the cycle-2 quasiparticles by up to about 1 meV
 at the benchmark's grids when Σ^(2) changes by rounding (1e-16 relative), and by tens of meV on roots flagged
 unstable. `top_occupied` on
 Ne/6-31G (the 2p and 2s levels, in both spin forms), H2/STO-3G and a chain of close levels wider than
@@ -1221,22 +1235,39 @@ energy in Ha, its dimensionless weight Z, whether a finite root with Z in (`QP_W
 and its flags as {'flag', 'message'} entries. In the diagonal approximation the energy of orbital p solves
 w = e_p + ΔΣ_pp(w), with e_p the start's level, ΔΣ = Σ^(n) − Σ^(0), its static part exact and its
 frequency-dependent part continued from the lowest `Numerics.hedin.qp_pade_points` Matsubara points with ν > 0
-(`HEDIN_QP_PADE_POINTS` = 64) by a Thiele–Padé fit (`PadeFit`). The root of largest weight is kept
-(`solve_qp_equation_pole_strength`, whose `'no_root'` and `'z_outside'` are recorded with the others). Two
-checks raise named flags (`HedinContinuationWarning`): `'hedin_qp_negative_weight'`, a positive Im of the
-continued ΔΣ_pp on w + iη near the root, as integrated weight, with η = `HEDIN_QP_ETA` = 0.01 Ha, which a
+(`HEDIN_QP_PADE_POINTS` = 64, a name kept from the Padé for the points of either fit) by the fit
+`Numerics.hedin.qp_continuation` names. The default (`HEDIN_QP_CONTINUATION` = `'aaa'`, since 2026-12-08) is the
+AAA rational fit (`AAAFit`, stopped at the relative error `AAA_RTOL` = 1e-13 or at half the points, 32, as support
+points). `qp_continuation='pade'` gives the Thiele–Padé fit in greedy order (`PadeFit`), which the backend used
+before and which reproduces those results: `Numerics(hedin={'qp_continuation': 'pade'})`. ADA job 1273616 chose
+the AAA. On the saved Matsubara values of SG-I/L's cycle 2 from `'HF'` on 16 labels of the panel below (46 rows:
+the HOMO, the next lower level and the LUMO), both fits through the same 64 points, the AAA kept the 44 rows the
+Padé keeps and Ar/cc-pVDZ's next lower level (HOMO−1, 0.85 meV from the exact root, the closed form of the cycle
+at T = 0 in [hedin-closed-forms.md](hedin-closed-forms.md)), the mean absolute error against the exact roots on the
+44 rows was 1.7 meV for the AAA and 1.8 meV for the Padé, and relative noise of 1e-14 on the values moved the
+AAA's kept roots by a median 0.004 meV (at most 0.29 meV) against the Padé's 0.008 meV (at most 0.46 meV). The
+numbers in this
+document measured before 2026-12-08, the panel's among them, come from the Thiele–Padé. The root of largest weight
+is kept (`solve_qp_equation_pole_strength`, whose `'no_root'` and `'z_outside'` are recorded with the others). Two
+checks of the chosen fit raise named flags (`HedinContinuationWarning`): `'hedin_qp_negative_weight'`, a positive
+Im of the continued ΔΣ_pp on w + iη near the root, as integrated weight, with η = `HEDIN_QP_ETA` = 0.01 Ha, which a
 cycle's vertex can hold and a poor fit can make, and `'hedin_qp_unstable'`, when the root moves by more than
-`HEDIN_QP_STABILITY_TOL` = 1e-4 Ha as the fit keeps the lowest half of its points, or either fit has no root.
+`HEDIN_QP_STABILITY_TOL` = 1e-4 Ha as the same kind of fit keeps the lowest half of its points, or either fit has
+no root. A grid of fewer than 4 Matsubara points with ν > 0 is refused (the half fit would hold one point, and the
+AAA needs two).
 Cycle 1 equals the house pole sums' roots (G0W0 from `'H'`, Σ_TDHF@L_TDHF from `'HF'`) to the Matsubara grid's
-own error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ at the defaults). Against exact diagonalization on
-H2/STO-3G, the errors of the HOMO quasiparticle energy (a positive error is an ionization energy that is too
+own error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ at the defaults, with either fit). Against exact
+diagonalization on H2/STO-3G (measured 2026-12-08 with the AAA, the Padé's in brackets where it differs by more than
+0.5 meV), the errors of the HOMO quasiparticle energy (a positive error is an ionization energy that is too
 small) are, from `'HF'`, +128 meV at cycle 1 and +65 meV (SG-I/L, half of it) and +99 meV (SG-Γ/W) at cycle 2.
-From `'H'` cycle 2 is worse than cycle 1 with the default Hartree term (+49 meV to +336 and +282 meV), and
-`hartree='linearized'` takes it to −2 and −56 meV. Each of these four cycle-2 HOMOs from `'H'` is flagged
-`'hedin_qp_unstable'`, so they are not results. The LUMOs (a positive error is an electron affinity that is
-too small) carry no flag and say the same: +210 meV at cycle 1, +268 and +289 meV at cycle 2 with the default
-Hartree term, −68 and −47 meV with `hartree='linearized'`. So the excess charge of the cycle-1 line was most
-of the error. From `'HF'` SG-I/L's cycle-2 continuations raise the negative-weight flag, SG-Γ/W's none.
+From `'H'` cycle 2 is worse than cycle 1 with the default Hartree term (+49 meV to +355 (+358) and +281 (+279)
+meV), and `hartree='linearized'` takes it to +18 (+22) and −57 (−59) meV. Each of these four cycle-2 HOMOs from
+`'H'` is flagged `'hedin_qp_unstable'` by both fits, so they are not results. The LUMOs (a positive error is an
+electron affinity that is too small) are stable, equal with both fits to 0.01 meV, and say the same: +210 meV at
+cycle 1, +268 and +289 meV at cycle 2 with the default Hartree term, −68 and −47 meV with `hartree='linearized'`.
+So the excess charge of the cycle-1 line was most of the error. The negative-weight flag on these LUMOs is the
+fit's (the AAA puts it on SG-Γ/W's, the Padé on SG-I/L's). From `'HF'` SG-I/L's cycle-2 LUMO raises the
+negative-weight flag with both fits (its HOMO with the Padé alone), SG-Γ/W's none.
 `screening='linearized'` moves SG-Γ/W's cycle-2 quasiparticles from `'HF'` by 1.2 meV (HOMO +100.0, LUMO
 −102.0 meV), and from `'H'` its LUMO by +55 meV (+344 meV, and +8 meV together with `hartree='linearized'`).
 
@@ -1366,7 +1397,10 @@ against +705 for cycle 1 and +674 for G0W0@HF), where a diagonal quasiparticle i
 runs whose Σ^(2) agree to 1e-16 relative give stable cycle-2 roots up to about 1 meV apart at these grids, and roots
 near the instability bar can enter or leave the rule. That happens on this panel too: the two cycle-based schemes
 decide oppositely on two rows (above), and SG-Γ/W on Ar/6-31G's grid flagged its 3s in the scan (at 4f6577b) and not
-in the panel (at b12ade0). The panel's numbers carry that much noise.
+in the panel (at b12ade0). The panel's numbers carry that much noise. The panel ran on the Thiele–Padé. Under
+relative noise of 1e-14 the roots of the AAA, the default since 2026-12-08, move about half as much (ADA job 1273616,
+see Quasiparticle energies), and the panel has been continued again with it only for SG-I/L's cycle 2 on 16 of its
+labels, in that job.
 
 **Cost.** Both SG schemes on 14 forked workers took seconds for He/cc-pVDZ, 53 minutes for CH4/6-31G and BH3/6-31G,
 and 15.2 and 12.8 hours for MgO/6-31G and BeO/6-31G (m_vertex 99 and 85, so 100 and 86 transfers computed). The
@@ -1691,8 +1725,9 @@ behaves near a soft mode.
   self-energies, and the comparison with BSE(2) beyond its kernel (its excitation energies, and BSE(2)@GW).
 - Stage D's benchmark of the excitations against FCI excited states on the FCI panel, and a per-root rule that
   accepts an excitation only when it is stable under the fit and under a larger box.
-- A continuation better conditioned than Thiele–Padé in double precision (the quasiparticles carry about 1 meV of
-  its rounding, see the IP benchmark), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
+- The whole IP panel continued again with the AAA, the default since 2026-12-08 and better conditioned than the
+  Thiele–Padé, whose rounding the panel's quasiparticles carry at about 1 meV (ADA job 1273616 did SG-I/L's cycle 2
+  on 16 labels), and a cycle 2 that holds on small-gap ionic molecules (the SG schemes
   overcorrect or lose their roots there, and MgO/6-31G, whose reference is unstable, fails).
 - A Dyson line that holds the electron count (the options `hartree='linearized'` and `screening='linearized'`
   put the count right in the Hartree term and in SG-Γ/W's screening only), the tangent of the linearized
