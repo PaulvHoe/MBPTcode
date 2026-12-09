@@ -3723,6 +3723,51 @@ HEDIN_MAX_MEMORY_MB = 4000
 # with the backend to rounding: the term lives at Omega_m = 0 alone and is about 1e-5 of P there at the IP panel's
 # beta (beta gap / 2 = 15, kickoff check of 2026-12-07).
 CLOSED_FORMS_CONFLUENT_PAIR = 1e-12
+# CLOSED_FORMS_CONFLUENT_GAP: SG-I/L's cycle 2 in closed form (`closed_forms.sg_il_cycle2`) splits products of two
+# simple poles into partial fractions, 1 / ((w - a)(w - b)) = [1 / (w - a) - 1 / (w - b)] / (a - b). Where two such
+# poles lie closer than this (Hartree) the pair needs its confluent limit, a double pole, which the full residue
+# matrices do not carry, so they refuse the system (ConfluentPoles) whatever the weight of the pair. The residues of a
+# pair a distance d apart are of the size of the numerators over d and cancel in the sum, so 1e-6 Ha bounds that loss
+# of precision by about 1e-10 relative. The one-orbital path of the IP panel (`SGILCycle2.sigma_c_diagonal`) keeps
+# such a pair whole instead, as A / ((z - a)(z - b)). On the panel's labels such pairs come in sets that symmetry
+# repeats, not as single accidents (2026-12-08): H2O/6-31G one per row 9.35e-7 Ha apart with |A| below 2.4e-34,
+# HCl/6-31G eight per row 4.8e-7 Ha apart with |A| below 2.6e-36, PH3/6-31G twelve per row 2.9e-8 to 3.6e-7 Ha apart
+# with |A / (a - b)| up to 1.1e-3 Ha^2, about 1 % of the row's largest residue. The weightless ones are those the
+# derivation's confluent case 2 drops, but the full residue matrices refuse them too: their check is of the gap alone.
+CLOSED_FORMS_CONFLUENT_GAP = 1e-6
+# CLOSED_FORMS_PAIR_DISTANCE: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) writes a pair term of
+# the constant above as partial fractions where their residues stay within the largest simple residue (every pair on
+# the panel), and keeps a stiffer pair, and the poles off the real axis, as a smooth part of the self-energy on the
+# real axis. A pole of that smooth part closer than this (Hartree) to the axis bounds the intervals of the root's
+# search, and a stiff pair closer than this to the root raises ConfluentPoles. The pairs found on the panel lie at
+# least 0.78 Ha from the roots (PH3/6-31G LUMO, 2026-12-08). That distance is measured, not bounded: a root in the
+# satellite region itself (Ar's 3s rows) could lie near a pair.
+CLOSED_FORMS_PAIR_DISTANCE = 1e-2
+# CLOSED_FORMS_SCAN_INTERVALS and CLOSED_FORMS_SCAN_NODES: where the self-energy of a closed form has a smooth part on
+# the real axis (complex poles or stiff pair terms, `sg_il_cycle2.paired_root`), its quasiparticle root is searched
+# beside Newton's method in the intervals between the real poles and the smooth part's singular points within
+# HEDIN_QP_WINDOW of the real poles' root, at most CLOSED_FORMS_SCAN_INTERVALS of them on each side, each sampled at
+# CLOSED_FORMS_SCAN_NODES Chebyshev points (the outermost 0.85 % of the interval from its ends) and at five points 1e-10
+# to 1e-3 of it from each end. The cap bounds the scan at about 2 x 64 x (26 + 30) evaluations of the pole sum (26
+# sampled points per interval and about 30 for each refined root), in place of a search of every interval: 6 s on one
+# thread for a list of 7.5e5 poles with 12540 of them within the window (2026-12-08).
+CLOSED_FORMS_SCAN_INTERVALS = 64
+CLOSED_FORMS_SCAN_NODES = 16
+# CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
+# CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more
+# than CLOSED_FORMS_COMPRESS_MIN real poles searches a compressed sum. The poles within CLOSED_FORMS_COMPRESS_WINDOW
+# (Ha) of the level stay exact. The farther ones are grouped per side, per sign of the residue and per geometric bin of
+# the distance from the level, each bin CLOSED_FORMS_COMPRESS_RATIO times as far out as the last, and a bin with more
+# than CLOSED_FORMS_COMPRESS_NODES poles becomes the Gauss rule of that many nodes of its residues. A root found within
+# half the window is polished by Newton's method on the whole sum. The search falls back to the whole sum when the
+# polish moves the root by more than CLOSED_FORMS_COMPRESS_TOL (Ha), leaves its interval or finds no root. Measured on
+# NH3/6-31G (2026-12-08): the compressed sum differs from the whole by at most 4.5e-13 Ha within 1 Ha of the level,
+# and both rows' roots equal the whole sum's in every digit, in 0.07 s against 112 s.
+CLOSED_FORMS_COMPRESS_MIN = 10000
+CLOSED_FORMS_COMPRESS_WINDOW = 2.0
+CLOSED_FORMS_COMPRESS_RATIO = 1.5
+CLOSED_FORMS_COMPRESS_NODES = 12
+CLOSED_FORMS_COMPRESS_TOL = 1e-8
 # CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
 # equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
 # and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and

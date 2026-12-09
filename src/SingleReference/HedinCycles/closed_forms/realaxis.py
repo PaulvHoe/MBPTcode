@@ -17,7 +17,8 @@ not defined and `qp_root` returns NaN with the complex poles listed.
 The negative weight. The backend's flag 'hedin_qp_negative_weight' takes, within HEDIN_QP_WINDOW of the root,
 the integral of the positive part of Im Delta Sigma_pp(w + i HEDIN_QP_ETA) relative to that of |Im|, on its
 Pade continuation. `negative_weight` takes the same integral on the exact pole sum, and `negative_residues` the
-limit it tends to as eta -> 0: the negative residues within the window and their share of all residues there.
+limit it tends to as eta -> 0: the negative residues of the real poles within the window and their share of all real
+poles' residues there (a complex conjugate pair adds no imaginary part in that limit, `complex_poles_near`).
 """
 from dataclasses import dataclass, field
 
@@ -100,15 +101,25 @@ def negative_weight(sigma, p, root, eta=HEDIN_QP_ETA, window=HEDIN_QP_WINDOW, po
 
 
 def negative_residues(sigma, p, root, window=HEDIN_QP_WINDOW):
-    """(count, most negative residue, share): the negative pp residues with poles within window of root, the most
-    negative of them, and their summed size relative to that of all residues there (the eta -> 0 limit of
-    negative_weight, as long as the poles are further apart than eta)."""
+    """(count, most negative residue, share): the negative pp residues of the real poles within window of root, the
+    most negative of them, and their summed size relative to that of all real poles' residues there (the eta -> 0
+    limit of negative_weight, as long as the poles are further apart than eta). A pole is real when its imaginary part
+    is at most CLOSED_FORMS_REAL_TOL. A complex conjugate pair of poles adds a real function on the real axis and no
+    imaginary part as eta -> 0, so it is no spectral weight of either sign and is left out (`complex_poles_near`
+    counts them)."""
     _, z, r = diagonal(sigma, p)
-    near = np.abs(z.real - root) < window
+    near = (np.abs(z.real - root) < window) & (np.abs(z.imag) <= CLOSED_FORMS_REAL_TOL)
     rr = r.real[near]
     neg = rr[rr < 0]
     total = np.abs(rr).sum()
     return len(neg), float(neg.min()) if len(neg) else 0.0, float(-neg.sum() / total) if total else 0.0
+
+
+def complex_poles_near(sigma, p, root, window=HEDIN_QP_WINDOW):
+    """The number of complex pp poles (imaginary part above CLOSED_FORMS_REAL_TOL) whose real parts lie within window
+    of root, the poles `negative_residues` leaves out."""
+    _, z, _ = diagonal(sigma, p)
+    return int(np.sum((np.abs(z.real - root) < window) & (np.abs(z.imag) > CLOSED_FORMS_REAL_TOL)))
 
 
 def line_pole(G, p, near, window=HEDIN_QP_WINDOW):
