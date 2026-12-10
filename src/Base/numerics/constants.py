@@ -3843,3 +3843,13 @@ CLOSED_FORMS_CD_NEAR_RATIO = 3.0
 # with residuals of the root's equation below 1.6e-16 Ha.
 CLOSED_FORMS_CD_SECANT_TOL = 1e-12
 CLOSED_FORMS_CD_SECANT_MAX_ITER = 40
+# CLOSED_FORMS_EXP_CLUSTER, CLOSED_FORMS_EXP_TAYLOR: the evaluator of milestone 3 (`closed_forms.diagrams.evaluator`)
+# takes the time integrals of a diagram as divided differences e[x_0, ..., x_k] of e(x) = exp(-beta x) over real points
+# x >= 0 (sums of start levels). Over sorted points it uses the recurrence e[x_s..x_t] = (e[x_s+1..x_t] -
+# e[x_s..x_t-1]) / (x_t - x_s) where beta (x_t - x_s) is at least CLOSED_FORMS_EXP_CLUSTER, and else the Taylor series
+# of the cluster about its mean m, sum_j e^(k+j)(m) h_j(x - m) / (k + j)!, through j = CLOSED_FORMS_EXP_TAYLOR, with
+# h_j the complete homogeneous symmetric polynomial of degree j of the offsets. Within a cluster beta |x - m| < 2, so
+# the series' terms fall as 2^j / j! relative to the first (2e-18 at j = 25, 4e-24 at j = 30). Above the threshold the
+# recurrence's two terms cancel by a factor of order one, for two points at the threshold (1 + e^-2) / (1 - e^-2) = 1.3.
+CLOSED_FORMS_EXP_CLUSTER = 2.0
+CLOSED_FORMS_EXP_TAYLOR = 30
