@@ -3508,7 +3508,10 @@ HEDIN_BSE_MAX_ITER = 300
 # differently: on H2 the SG difference identity misses by 2.3e-4, 1.2e-3 and 2.9e-3 for m_vertex = 4, 8 and 16
 # with m_boson = 32. A ratio of 4 moved the cycle-2 quasiparticles by at most 1.4 meV on He/cc-pVDZ and 0.5 meV
 # on Ne/6-31G at half the time, and the 15 Ha cutoff alone moved Ne's HOMO-1 by 15 meV, so 4 is the floor
-# measured), and n_vertex >= m_vertex (mirroring
+# measured. On the IP panel (the HOMO and HOMO-1 of 26 labels, 49 rows, ADA jobs 1272356 and 1272507 at 54ebb6d) it
+# moved the cycle-2 IPs counting at both ratios by a median 0.12 and 0.13 meV and at most 4.1 and 2.5 meV (SG-I/L,
+# SG-Gamma/W), and changed the verdict of hedin_qp_unstable on 3 and 2 rows, against 4 and 8 between two commits at
+# the panel's own grid), and n_vertex >= m_vertex (mirroring
 # a vertex shears its box by up to m_vertex, and the asymmetry of P^(2) this leaves, where P^(2) should be
 # symmetric, falls as n_vertex grows: 1.5e-3, 8e-5 and 6e-6 for n_vertex = 4, 8 and 16 with m_vertex = 4), equal by
 # default because a wider fermionic box buys nothing for the SG schemes (H2/6-31G from (HF), SG-I/L cycle 2 at

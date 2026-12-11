@@ -636,9 +636,12 @@ there they return the inverse of a nearly singular matrix, unflagged.
   which sets the box to that many times the span of the start's levels (its highest level minus its lowest)
   in place of `box_gap`. m_boson is kept at `boson_box_ratio` times m_vertex at least (`HEDIN_BOSON_BOX_RATIO` = 8
   by default, since on H2 the routes' identities lose a factor 10 when the box is a quarter of the boson grid. For
-  the quasiparticles 4 is the floor measured: it moved those of cycle 2 by at most 1.4 meV on He/cc-pVDZ and
-  0.5 meV on Ne/6-31G at half the time, while the 15 Ha cutoff alone moved Ne's HOMO−1 by 15 meV), and
-  n_fermion at n_vertex at least. `n_fermion`, `n_vertex`, `m_boson` and `m_vertex` given as
+  the quasiparticles 4 is the floor measured: it moved those of cycle 2 by at most 1.4 meV on He/cc-pVDZ and 0.5
+  meV on Ne/6-31G at half the time, while the 15 Ha cutoff alone moved Ne's HOMO−1 by 15 meV. On the IP panel,
+  the HOMO and HOMO−1 of 26 labels, it moved the cycle-2 IPs counting at both ratios by a median 0.12 and 0.13
+  meV and at most 4.1 and 2.5 meV (SG-I/L, SG-Γ/W), and changed the verdict of `hedin_qp_unstable` on 3 and 2 of
+  the 49 rows, against 4 and 8 between two commits at the panel's own grid), and n_fermion at n_vertex at least.
+  `n_fermion`, `n_vertex`, `m_boson` and `m_vertex` given as
   counts override the cutoffs and are taken as given, so the two rules then hold only between the counts
   that follow the cutoffs, and a box from `box_gap` or `box_span` that does not fit an explicit grid is
   refused (`Grids.from_section` also refuses `box_span` without the span, which the backend always gives). Keep

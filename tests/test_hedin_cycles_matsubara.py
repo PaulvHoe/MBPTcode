@@ -545,14 +545,20 @@ def check_numerics():
                 and r4.m_boson == max(int(np.ceil(r4.beta * HEDIN_OMEGA_CUTOFF / (2 * np.pi) - 1e-12)), 4 * M2),
                 'boson_box_ratio = 4: m_boson follows the ratio given (below the default 8), the box as before',
                 f'{r4} against {g2}')
+    bad = (0, 2.5, -4, float('nan'))
     refused = []
-    for bad in (0, 2.5, -4):
+    for value in bad:
         try:
-            Numerics(hedin=dict(boson_box_ratio=bad))
+            Numerics(hedin=dict(boson_box_ratio=value))
         except ValueError:
-            refused.append(bad)
-    ok &= check(refused == [0, 2.5, -4], 'boson_box_ratio refuses a ratio that is not a positive whole number',
-                f'refused {refused}')
+            refused.append(value)
+    ok &= check(len(refused) == len(bad), 'boson_box_ratio refuses a ratio that is not a positive whole number',
+                f'refused {refused} of {list(bad)}')
+    whole = Numerics(hedin=dict(boson_box_ratio=4.0))
+    ok &= check(type(whole.hedin.boson_box_ratio) is int
+                and whole.identity() == Numerics(hedin=dict(boson_box_ratio=4)).identity(),
+                'boson_box_ratio = 4.0 is kept as the whole number 4, with the identity of 4',
+                f'kept {whole.hedin.boson_box_ratio!r}')
     # a molecule whose span is not its gap (on the dimer above they are equal, so a box by the gap would pass too)
     mf = scf.RHF(gto.M(atom='He 0 0 0', basis='cc-pvdz', verbose=0)).run(conv_tol=1e-12)
     he = MatsubaraBackend(from_pyscf(mf, 'He/cc-pVDZ', spin_adapted=True), 'HF',

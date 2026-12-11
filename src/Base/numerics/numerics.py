@@ -557,6 +557,8 @@ class HedinNumerics:
         if not finite_positive(self.boson_box_ratio) or int(self.boson_box_ratio) != self.boson_box_ratio:
             raise ValueError(f'hedin.boson_box_ratio={self.boson_box_ratio!r}: a positive whole number, the least '
                              f'm_boson / m_vertex of the grid rule (HEDIN_BOSON_BOX_RATIO = 8 by default)')
+        # a whole float such as 4.0 is kept as the int, so that it shares the identity of 4
+        object.__setattr__(self, 'boson_box_ratio', int(self.boson_box_ratio))
         if self.factor_cut is not None and not (finite_positive(self.factor_cut) and self.factor_cut < 1):
             raise ValueError(f'hedin.factor_cut={self.factor_cut!r}: None (every factor) or a fraction in (0, 1)')
         if self.qp_pade_points < 4:
