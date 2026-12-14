@@ -3699,6 +3699,23 @@ HEDIN_TILE_GB = 0.25
 # that the factors and the one-body part are real compare each with its conjugate since 2026-12-01: until then they
 # compared the conjugate with itself and could not fail).
 HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
+# HEDIN_PARTIAL_FRACTION_GAP: on the start line the self-energy tangent's static map (Tangents._static_fractions, the
+# cost reduction's lever 1, 2026-12-11) writes the product of its two lines as partial fractions,
+# g_b(y + O) g_c(y) = [g_c(y) - g_b(y + O)] / (i Omega + x_c - x_b) with g_b(y) = 1/(i y - x_b), so that its sums over
+# the boson frequencies run once per call and not once per transfer, wherever the denominator is at least this fraction
+# of the boson spacing 2 pi / beta (tangents.fraction_gap). The other pairs keep the direct product: they occur at
+# Omega = 0 alone, since a bosonic Omega != 0 is at least the spacing, and are the diagonal b = c and the levels closer
+# than the gap (tangents.fraction_pairs). A fraction subtracts two sums and divides by the denominator, so its rounding
+# is about (|x| + |nu|) / |i Omega + x_c - x_b| times the direct product's (x the levels, nu the vertex box's fermion
+# frequencies). Measured (2026-12-14, the review of lever 1) on a synthetic map at beta = 55.41 / Ha (box n_vertex 30,
+# m_boson 120, levels over 4 Ha) against 34-digit sums: 7.1e-15 relative for a pair at 1.0001 times the gap and
+# 1.8e-14 for a level at -2.9 Ha with itself at the first transfer (the largest), where the direct product stays at
+# 2.7e-16 to 3.9e-16. On HF/6-31G at beta = 35.7 / Ha (n_fermion 100, n_vertex 6, m_boson 24, m_vertex 6: level pairs
+# at 1.18 and 1.23 times the gap, and degenerate pairs) the self-energy tangents with the fractions agree with the
+# direct product to 4.9e-15 (SG-Gamma/W) and 8.0e-15 (SG-I/L) relative.
+# Half the spacing keeps the fractions for every pair at Omega != 0, and at Omega = 0 for the levels at least pi / beta
+# apart, whose rounding stays within about 2 (|x| + |nu|) beta / (2 pi) times the direct product's.
+HEDIN_PARTIAL_FRACTION_GAP = 0.5
 # HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
 # (MatsubaraBackend.check_memory, called by run_cycles before any work) and the threads it allows
 # (transfer_workers, one transfer per thread). The tangent engine builds a transfer's tangents one block of boson
@@ -3717,7 +3734,9 @@ HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # the whole grid at once took 231 GB a transfer on MgO/6-31G at a box of twice its level span. The model adds the
 # working arrays of the self-energy sums on the vertex box, which these ten do not count (tangents.sigma_working_bytes,
 # since the M4 review of 2026-12-01: two maps of 2 n_vertex N^4 complex numbers and the products of one block of boson
-# frequencies, 0.85 GB a transfer on MgO/6-31G at that box).
+# frequencies, 0.85 GB a transfer on MgO/6-31G at that box), and to the fixed part the self-energy tangent's partial
+# fractions on the start line, which every transfer reads (tangents.fraction_bytes, since lever 1's port of 2026-12-14:
+# (4 n_vertex + 2 m_vertex) N^4 complex numbers and the rows kept for the pairs of HEDIN_PARTIAL_FRACTION_GAP).
 # Above this job's share of a SLURM allocation (allocation_max_memory_mb), and off SLURM above HEDIN_MAX_MEMORY_MB
 # (MB of 1e6 bytes, the workstation's budget), the run is refused.
 HEDIN_MEMORY_ARRAYS = 10

@@ -1,7 +1,8 @@
 """The speed-ups of the Hedin cycles' Matsubara backend (milestone 4, fast): the tangent engine's contractions as
 matrix products, the Coulomb factors cut on the responses (Numerics.hedin.factor_cut), the transfers of the
-vertex box over workers (MatsubaraBackend(..., n_workers)), the transfers -m filled from +m by time reversal, and a
-transfer's tangents built one block of boson frequencies at a time.
+vertex box over workers (MatsubaraBackend(..., n_workers)), the transfers -m filled from +m by time reversal, a
+transfer's tangents built one block of boson frequencies at a time, and the engine's exact reorderings (cost lever 1,
+tangents.REORDERINGS). Checks 4, 7 and 8 run with the reorderings, as every run does.
 
 1. The contractions: sandwich and apply_sandwich (sum_Q L^Q T R^Q) and the tangent engine's _pair_operator and
    _apply_pair_operator (sum over w and Q of left Y right) against np.einsum on random complex arrays (to 1e-12
@@ -51,10 +52,25 @@ transfer's tangents built one block of boson frequencies at a time.
    (one). The transforms to a line's eigenbasis are skipped where its eigenvectors are the identity (the start line,
    and G^(1) from 'HF', whose static part is the start's) and kept for G^(1) from 'H' (its exchange term moves the
    levels).
+9. The reorderings (tangents.REORDERINGS, 2026-12-14): cycle 2 with all five against none, Sigma^(2) and SG-Gamma/W's
+   vertex box to REORDER_TOL relative (measured up to 3.1e-15): SG-Gamma/W and SG-I/L on H2/6-31G from both starts,
+   with each run taking its reorderings (the partial fractions and the box sums on the start line, the solve with
+   A^-1 K first, the fixed point in SG-I/L, the shared triangles in SG-Gamma/W from 'HF'), and each reordering alone
+   against none. On He/cc-pVDZ at a beta that puts its 2s and 2p levels 1.001 times the gap apart
+   (HEDIN_PARTIAL_FRACTION_GAP), with the threefold 2p level giving degenerate pairs, the partial fractions keep the
+   direct product for the 11 pairs of fraction_pairs and take the 2s-2p pairs just above the gap, to REORDER_TOL. The
+   fallbacks give the code before them bitwise: the cycle-based Gamma/W kernel on the dimer from 'H' (its self-energy
+   tangents on G^(1), off the start line and its eigenbasis, its solves at R N_aux = N^2), and on H2/6-31G the TDHF
+   vertex's tangent along one direction (R N_aux <= N^2, the solve in the old order, K chi as the column scaling).
+   Engines made and released in turn get their own triangle at m = 0, never the previous engine's (the review of
+   2026-12-14, B.2), a second call shares the first's result and a third or one after release() computes it again.
+   The memory model counts the partial fractions (tangents.fraction_bytes, 0 without them), and a run without the
+   mirror holds exactly that.
 
-Run: python tests/test_hedin_cycles_speedups.py (22 s on one BLAS thread, two forked workers for a few seconds of
-it), or under pytest.
+Run: python tests/test_hedin_cycles_speedups.py (19 s on one BLAS thread with the reorderings, two forked workers for a
+few seconds of it), or under pytest.
 """
+import contextlib
 import copy
 import os
 import sys
@@ -96,6 +112,12 @@ CONTRACTION_TOL = 1e-12
 #: off its diagonal (relative), measured 1.1e-15 and 2.9e-16
 FACTOR_TOL = 1e-12
 MIRROR_GRIDS = Grids(beta=20.0, n_fermion=32, n_vertex=6, m_boson=48, m_vertex=6)
+#: the reorderings (tangents.REORDERINGS) against the code before them, Sigma^(2) and the vertex box, relative
+#: (rounding: measured up to 2.0e-15 on H2/6-31G, and 3.1e-15 with the 2s-2p pairs of He/cc-pVDZ at 1.001 times the
+#: gap)
+REORDER_TOL = 1e-12
+#: the ratio of He/cc-pVDZ's 2p - 2s level difference to the partial fractions' gap in check_fraction_pairs
+NEAR_GAP = 1.001
 
 
 def molecule(atom, basis, name, ncore=0):
@@ -271,9 +293,9 @@ def check_workers():
                  f'{unset}, {from_env}, {capped} of {n_cpus} CPUs and {transfers} transfers, {tight}, warned {warned}')
 
 
-def _cycle2(system, start, scheme, w_order='4,1', tile=None):
+def _cycle2(system, start, scheme, w_order='4,1', tile=None, grids=MIRROR_GRIDS):
     """Sigma^(2) on the fermion grid and, for SG-Gamma/W, the cycle-2 vertex box, and the run's Tangents decisions."""
-    numerics = Numerics(hedin=MIRROR_GRIDS.section(), layout=dict(tile_gb=tile) if tile else {})
+    numerics = Numerics(hedin=grids.section(), layout=dict(tile_gb=tile) if tile else {})
     alg = MatsubaraBackend(system, start, numerics, w_order=w_order, n_workers=1)
     hist = run_cycles(alg, scheme, start, 2)
     vertex = hist.vertices[2].dyn if scheme == 'sg_gw' else None
@@ -429,6 +451,238 @@ def check_refusals():
                       'room', f'tile suggested: {tile}')
 
 
+# ---------------------------------------------------------------------------------------------- the reorderings (9)
+ALL_REORDERINGS = tangents.REORDERINGS
+
+
+@contextlib.contextmanager
+def reorderings(which):
+    """tangents.REORDERINGS set to `which` inside the block, restored after it."""
+    saved = tangents.REORDERINGS
+    tangents.REORDERINGS = frozenset(which)
+    try:
+        yield
+    finally:
+        tangents.REORDERINGS = saved
+
+
+@contextlib.contextmanager
+def taken():
+    """Counts of the reorderings the engine takes inside the block, from spies on its methods: 'fractions'
+    (_static_fractions builds), 'box_sums' (_sigma_terms on the start line with a perturbed coupling or vertex),
+    'solve' (_solve_vertex with a static kernel and R N_aux > N^2), 'fixed_point' (_apply_kernel giving the vertex's own
+    tangent) and 'shared_triangle' (triangle calls that _triangle did not compute), each where the reordering is in
+    tangents.REORDERINGS; and 'off_start_line' (_sigma_terms on another line) and 'solve_small' (static solves with
+    R N_aux <= N^2)."""
+    T = Tangents
+    saved = {k: getattr(T, k) for k in ('_static_fractions', '_sigma_terms', '_solve_vertex', '_apply_kernel',
+                                         'triangle', '_triangle')}
+    counts = dict.fromkeys(('fractions', 'box_sums', 'solve', 'fixed_point', 'shared_triangle', 'off_start_line',
+                            'solve_small'), 0)
+    calls = {'triangle': 0, 'computed': 0}
+
+    def fractions(self, *args):
+        counts['fractions'] += 1
+        return saved['_static_fractions'](self, *args)
+
+    def sigma_terms(self, G, coupling, vertex, dcoupling, t_vertex, bare_with_correction):
+        if G.dyn is None and identity_basis(G):
+            if (dcoupling is not None or t_vertex is not None) and 'box_sums' in tangents.REORDERINGS:
+                counts['box_sums'] += 1
+        else:
+            counts['off_start_line'] += 1
+        return saved['_sigma_terms'](self, G, coupling, vertex, dcoupling, t_vertex, bare_with_correction)
+
+    def solve_vertex(self, vertex, G, K):
+        if K.is_static:
+            if self.seed.nsrc * self.ctx.naux > self.ctx.N ** 2:
+                counts['solve'] += 'solve' in tangents.REORDERINGS
+            else:
+                counts['solve_small'] += 1
+        return saved['_solve_vertex'](self, vertex, G, K)
+
+    def apply_kernel(self, K, L):
+        out = saved['_apply_kernel'](self, K, L)
+        counts['fixed_point'] += out is not None and out is self.memo.get(id(L.vertex))
+        return out
+
+    def triangle(self, *args):
+        calls['triangle'] += 1
+        return saved['triangle'](self, *args)
+
+    def compute(self, *args):
+        calls['computed'] += 1
+        return saved['_triangle'](self, *args)
+    T._static_fractions, T._sigma_terms, T._solve_vertex = fractions, sigma_terms, solve_vertex
+    T._apply_kernel, T.triangle, T._triangle = apply_kernel, triangle, compute
+    try:
+        yield counts
+    finally:
+        for k, f in saved.items():
+            setattr(T, k, f)
+        counts['shared_triangle'] = calls['triangle'] - calls['computed']
+
+
+def _compare(a, b):
+    """The largest relative difference of Sigma^(2) and of the vertex box (where both have one) of two _cycle2 runs."""
+    worst = relative(a[0], b[0])
+    return max(worst, relative(a[1], b[1])) if a[1] is not None and b[1] is not None else worst
+
+
+def check_reorderings():
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    worst, rows, missed, none = 0.0, [], [], {}
+    for start in ('HF', 'H'):
+        for scheme in ('sg_gw', 'sg_il'):
+            with taken() as counts:
+                every = _cycle2(h2, start, scheme)
+            with reorderings(()):
+                none[start, scheme] = _cycle2(h2, start, scheme)
+            worst = max(worst, _compare(every, none[start, scheme]))
+            # the start line's reorderings and the solve in every run, the fixed point in SG-I/L, shared triangles in
+            # SG-Gamma/W from 'HF' (its polarizability and the TDHF vertex's tangent ask for the same triangle; from 'H'
+            # the start's vertex is 1 and no vertex is solved)
+            want = ['fractions', 'box_sums', 'solve'] + (['fixed_point'] if scheme == 'sg_il' else
+                                                         ['shared_triangle'] if start == 'HF' else [])
+            if not all(counts[k] for k in want):
+                missed.append(f'{scheme} from {start!r}')
+            rows.append(f"{scheme} from {start!r}: " + ', '.join(f'{k} {counts[k]}' for k in want))
+    print('    ' + '\n    '.join(rows))
+    ok = check(worst < REORDER_TOL and not missed, 'cycle 2 with every reordering equals the code before them, and '
+               'each run takes its reorderings (SG-Gamma/W and SG-I/L on H2/6-31G from both starts)',
+               f'{worst:.1e} relative' + (f', not taken in {missed}' if missed else ''))
+    alone = {}
+    for change in sorted(ALL_REORDERINGS):
+        scheme = 'sg_il' if change == 'fixed_point' else 'sg_gw'
+        with reorderings({change}):
+            with taken() as counts:
+                run = _cycle2(h2, 'HF', scheme)
+        alone[change] = (_compare(run, none['HF', scheme]), counts[change])
+    ok &= check(all(d < REORDER_TOL and n for d, n in alone.values()), 'each reordering alone equals the code before '
+                "them, and is taken (H2/6-31G from 'HF')",
+                ', '.join(f'{k} {d:.1e} ({n})' for k, (d, n) in alone.items()))
+    return ok
+
+
+def check_fraction_pairs():
+    he = molecule('He 0 0 0', 'cc-pvdz', 'He/cc-pVDZ')
+    x = MatsubaraBackend(he, 'HF', SMALL).line0.x            # the start's levels, the same at every beta
+    beta = NEAR_GAP * tangents.fraction_gap(1.0) / (x[2] - x[1])
+    grids = Grids(beta=beta, n_fermion=32, n_vertex=6, m_boson=48, m_vertex=6)
+    kept = tangents.fraction_pairs(x, beta)
+    ratio = (x[2] - x[1]) / tangents.fraction_gap(beta)
+    worst, fractions = 0.0, 0
+    for scheme in ('sg_gw', 'sg_il'):
+        with taken() as counts:
+            every = _cycle2(he, 'HF', scheme, grids=grids)
+        with reorderings(()):
+            worst = max(worst, _compare(every, _cycle2(he, 'HF', scheme, grids=grids)))
+        fractions += counts['fractions']
+    # the diagonal and the 2p block are kept (11 pairs), the 2s-2p pairs just above the gap are not
+    shape = int(kept.sum()) == 11 and kept[2:, 2:].all() and not kept[1, 2:].any() and fractions == 2
+    return check(worst < REORDER_TOL and shape, 'the partial fractions with degenerate pairs and pairs just above the '
+                 "gap equal the direct product (He/cc-pVDZ from 'HF', SG-Gamma/W and SG-I/L)",
+                 f'{worst:.1e} relative at beta = {beta:.4f} / Ha, the 2s-2p pairs at {ratio:.4f} times the gap, '
+                 f'{int(kept.sum())} pairs kept')
+
+
+def check_fallbacks():
+    dimer = hubbard_dimer(1.0, 1.0, eps=(0.0, 0.4), spin_adapted=True)
+    with taken() as counts:
+        every = _cycle2(dimer, 'H', 'cb_gw')
+    with reorderings(()):
+        none = _cycle2(dimer, 'H', 'cb_gw')
+    bitwise = np.array_equal(every[0], none[0])
+    fell_back = (counts['off_start_line'] > 0 and counts['solve_small'] > 0
+                 and not any(counts[k] for k in ('fractions', 'box_sums', 'solve', 'fixed_point')))
+    ok = check(bitwise and fell_back, "the cycle-based Gamma/W kernel on the dimer from 'H' (self-energy tangents on "
+               'G^(1), solves at R N_aux <= N^2) gives the code before the reorderings bitwise',
+               f"{counts['off_start_line']} self-energy tangents off the start line, {counts['solve_small']} small "
+               f'solves, bitwise {bitwise}')
+    # the TDHF vertex's tangent along one direction on H2/6-31G: R N_aux <= N^2, the old order, K chi scaled
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    alg = MatsubaraBackend(h2, 'HF', Numerics(hedin=MIRROR_GRIDS.section()), n_workers=1)
+    vertex = alg.solve_vertex(alg.line0, alg.kernel(start_level(alg, 'HF'), alg.line0))
+    N, nb = alg.ctx.N, len(alg.grids.boson_m)
+    rng = np.random.default_rng(11)
+    Y = rng.standard_normal((nb, 1, N, N)) + 1j * rng.standard_normal((nb, 1, N, N))
+    tangents_at = []
+    for which in (ALL_REORDERINGS, ()):
+        with reorderings(which):
+            t = Tangents(alg, Seed(alg.line0, ThreePoint(alg.ctx, False, Y)))
+            tangents_at.append(np.stack([t(vertex).at(k).copy() for k in range(len(alg.grids.vertex_m))]))
+    small = alg.ctx.naux <= N * N
+    same = np.array_equal(*tangents_at)
+    return ok & check(small and same, "the TDHF vertex's tangent along one direction (R N_aux <= N^2 on H2/6-31G) "
+                      'gives the code before the reorderings bitwise',
+                      f'N_aux {alg.ctx.naux}, N^2 {N * N}, bitwise {same}'
+                      + ('' if same else f', {relative(*tangents_at):.1e} relative'))
+
+
+def check_shared_triangle():
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    alg = MatsubaraBackend(h2, 'HF', Numerics(hedin=MIRROR_GRIDS.section()), n_workers=1)
+    N, nb = alg.ctx.N, len(alg.grids.boson_m)
+    gam = np.repeat(alg.ctx.B[None], nb, axis=0)                     # a static vertex on the boson grid
+    rng = np.random.default_rng(5)
+
+    def engine():
+        Y = rng.standard_normal((nb, 1, N, N)) + 1j * rng.standard_normal((nb, 1, N, N))
+        return Tangents(alg, Seed(alg.line0, ThreePoint(alg.ctx, False, Y)))
+    stale = 0
+    for _ in range(50):                                              # engines made and released in turn, at m = 0
+        e = engine()
+        t = e(alg.line0)
+        stale += not np.array_equal(e.triangle(t, gam, 0), e._triangle(t, gam, 0))
+        e.release()
+        del e, t
+    e = engine()
+    t = e(alg.line0)
+    a = e.triangle(t, gam, 2)
+    b = e.triangle(t, gam.copy(), 2)
+    c = e.triangle(t, gam, 2)
+    e.release()
+    d = e.triangle(t, gam, 2)
+    rules = b is a and c is not a and d is not c and not a.flags.writeable and np.array_equal(a, d)
+    return check(stale == 0 and rules, 'engines made and released in turn get their own triangle at m = 0, a second '
+                 'equal call shares the first one\'s (read-only), a third and one after release() compute it again',
+                 f'{stale} stale of 50, sharing as described {rules}')
+
+
+def check_fraction_memory():
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    alg = MatsubaraBackend(h2, 'HF', Numerics(hedin=MIRROR_GRIDS.section()), n_workers=1)
+    g, N = alg.grids, alg.ctx.N
+    bosons = 2 * g.m_boson + 1
+    pairs = int(tangents.fraction_pairs(alg.line0.x, g.beta).sum())
+    expected = 16 * ((4 * g.n_vertex + 2 * g.m_vertex) * N ** 4 + pairs * bosons * N ** 2)
+    model = alg._fraction_bytes()
+    with reorderings(ALL_REORDERINGS - {'fractions'}):
+        off = alg._fraction_bytes()
+    in_parts = alg._memory_parts()[1] == (3 * bosons * N ** 4 * 16 + expected) / 1e6
+    held = []
+    spy = Tangents._static_fractions
+
+    def holding(self, *args):
+        out = spy(self, *args)
+        held.append(out[0].nbytes + out[1].nbytes + out[4].nbytes)
+        return out
+    saved = tangents.USE_TRANSFER_SYMMETRY
+    Tangents._static_fractions = holding
+    try:
+        _cycle2(h2, 'HF', 'sg_gw')
+        tangents.USE_TRANSFER_SYMMETRY = False
+        _cycle2(h2, 'HF', 'sg_gw')
+    finally:
+        Tangents._static_fractions = spy
+        tangents.USE_TRANSFER_SYMMETRY = saved
+    exact = len(held) == 2 and held[0] < expected and held[1] == expected
+    return check(model == expected and off == 0 and in_parts and exact, 'the memory model counts the partial '
+                 'fractions (0 without them), and a run without the mirror holds exactly that',
+                 f'{expected / 1e6:.3g} MB on H2/6-31G ({pairs} pairs kept), held {[h / 1e6 for h in held]} MB with '
+                 f'and without the mirror')
+
+
 def run():
     warnings.simplefilter('ignore')
     print('-- 1. the contractions')
@@ -447,6 +701,12 @@ def run():
     ok &= check_mirrored_transfers()
     print('\n-- 8. blocks of boson frequencies')
     ok &= check_blocks()
+    print('\n-- 9. the reorderings')
+    ok &= check_reorderings()
+    ok &= check_fraction_pairs()
+    ok &= check_fallbacks()
+    ok &= check_shared_triangle()
+    ok &= check_fraction_memory()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

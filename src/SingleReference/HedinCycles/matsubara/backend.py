@@ -534,23 +534,37 @@ class MatsubaraBackend:
         one block, plus the working arrays of its self-energy sums on the vertex box (tangents.sigma_working_bytes: two
         maps of 2 n_vertex N^4 complex numbers and the products of one block of boson frequencies). The lines' pair maps
         hold N^4 for every boson frequency, three of them (the start line's, and the map and the part beyond its model
-        of a line with a frequency-dependent self-energy), and a tangent's part on the vertex box, (2 m_vertex + 1)
+        of a line with a frequency-dependent self-energy), counted with the self-energy tangent's partial fractions on
+        the start line, which every transfer reads (tangents.fraction_bytes: (4 n_vertex + 2 m_vertex) N^4 complex
+        numbers, and n_b N^2 for each pair of start levels that keeps the direct product, tangents.fraction_pairs, with
+        'fractions' in tangents.REORDERINGS), and a tangent's part on the vertex box, (2 m_vertex + 1)
         N_aux 2 n_vertex N^2 complex numbers, is held twice (its sums and the result, 10 GB each on MgO/6-31G at a box
         of twice its level span). A run of three cycles (the most asked of this backend, check_memory) adds to each
         transfer the arrays of the second-order tangents (second_order.second_order_bytes: (2 m_vertex + 1)
         (2 m_boson + 1) N_aux^3 N^2 complex numbers three times and N_aux^4 twice, among others), which a smaller tile
         does not shrink. The allowance is this job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
-        from src.SingleReference.HedinCycles.matsubara.tangents import sigma_working_bytes
+        from src.SingleReference.HedinCycles.matsubara import tangents
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
         position = naux ** 2 * N ** 2 * 16                     # bytes of one tangent array per boson position
         per_transfer = (HEDIN_MEMORY_ARRAYS * self._tangent_block() * position
-                        + sigma_working_bytes(self.numerics, N, naux, 2 * g.n_vertex, bosons)
+                        + tangents.sigma_working_bytes(self.numerics, N, naux, 2 * g.n_vertex, bosons)
                         + self._second_order_bytes(cycles) + self._inner_gmres_bytes(cycles, fixed_form3)) / 1e6
-        pair_maps = 3 * bosons * N ** 4 * 16 / 1e6
+        pair_maps = (3 * bosons * N ** 4 * 16 + self._fraction_bytes()) / 1e6
         box = 2 * (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16 / 1e6    # a tangent's box part, twice
         return per_transfer, pair_maps, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+
+    def _fraction_bytes(self):
+        """The bytes of the self-energy tangent's partial fractions on the start line (tangents.fraction_bytes, for the
+        pairs of start levels that keep the direct product, tangents.fraction_pairs), 0 without 'fractions' in
+        tangents.REORDERINGS."""
+        from src.SingleReference.HedinCycles.matsubara import tangents
+        if 'fractions' not in tangents.REORDERINGS:
+            return 0
+        g = self.grids
+        pairs = int(tangents.fraction_pairs(self.line0.x, g.beta).sum())
+        return tangents.fraction_bytes(self.ctx.N, 2 * g.n_vertex, g.m_vertex, pairs, 2 * g.m_boson + 1)
 
     def _second_order_bytes(self, cycles=None):
         """The second-order tangents' bytes per transfer (second_order.second_order_bytes) for a run of `cycles` cycles
@@ -646,7 +660,8 @@ class MatsubaraBackend:
                              f'({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
                              f'Coulomb factors x {N}^2 orbitals, and its sums on the vertex box{third}), '
                              f'{pair_maps / 1e3:.3g} '
-                             f'GB of the lines\' pair maps ({bosons} boson frequencies x {N}^4) and {box / 1e3:.3g} GB '
+                             f'GB of the lines\' pair maps ({bosons} boson frequencies x {N}^4, three of them, with '
+                             f'the self-energy tangent\'s partial fractions) and {box / 1e3:.3g} GB '
                              f'of the vertex-box result held twice ({2 * g.m_vertex + 1} transfers x {naux} factors x '
                              f'{2 * g.n_vertex} frequencies x {N}^2): use smaller grids (a lower beta, smaller cutoffs '
                              f'or a smaller vertex box), fewer Coulomb factors,{tile} or more memory')

@@ -276,6 +276,32 @@ boson frequency over the line's pair and the direction's, which meets the vertex
 per frequency in place of R N_aux n N³, with R the sources and n the fermion frequencies): one kernel application
 on H2/6-31G (β = 20/Ha, 64 fermion and boson frequencies, a box of 8) takes 1.3 s where it took 3.5 s.
 
+Five exact reorderings (cost lever 1, 2026-12-11, in the engine since 2026-12-14, `tangents.REORDERINGS`) cut the work
+where their premise holds. On the start line, which is diagonal, g_b(ν) = 1/(iν − x_b) with x_b its levels relative to
+μ, the self-energy tangent's sums with a perturbed coupling or vertex contract the Coulomb factors once per boson
+frequency before the line meets them (`'box_sums'`: 2 N_aux² N³ + 2 n_box N_aux N³ per transfer and boson frequency in
+place of 2 n_box N_aux² N³), and the static direction's map splits the product of its two lines into partial
+fractions, g_b(y + Ω) g_c(y) = [g_c(y) − g_b(y + Ω)]/(iΩ + x_c − x_b), so that its sums over the boson frequencies run
+once per call and not once per transfer (`'fractions'`, `Tangents._static_fractions`). The pairs whose denominator
+falls below `HEDIN_PARTIAL_FRACTION_GAP` = 0.5 times the boson spacing 2π/β, the diagonal and levels closer than π/β
+at Ω = 0, keep the direct product, and a fraction's rounding is about (|x| + |ν|)/|iΩ + x_c − x_b| times the direct
+product's (at most 1.8e-14 relative in a synthetic test at β = 55 / Ha). A static vertex's tangent solves X = A⁻¹K
+first where the triangles bring more right-hand sides (R N_aux > N², R the tangent's directions), and then forms Θ Xᵀ,
+with K χ as K's columns scaled by the pair weights where χ is diagonal (`'solve'`). A static kernel applied to the
+pair propagator of the vertex it solves is read as that vertex's tangent, since K (Θ + χ dΓ) = dΓ where (1 − Kχ) dΓ =
+K Θ (`'fixed_point'`, which drops SG-I/L's second triangle and the kernel's application), and a triangle asked for
+twice in a row on one engine and thread is computed once (`'shared_triangle'`, SG-Γ/W's polarizability and vertex
+tangents from `'HF'`). Each keeps the code before it where its premise fails (a line with a self-energy part or a
+basis that is not the start's, a dynamic kernel, R N_aux ≤ N², another vertex). On He/cc-pVDZ and on Ne, HF, H2O and
+NH3 in 6-31G at n_fermion 100, n_vertex 6, m_boson 24 and m_vertex 6, a prototype whose Σ the engine reproduces
+bitwise agreed with the code before them to 3.5e-16 to 1.3e-15 relative in Σ^(2) and ran cycles 1 and 2 faster on one
+thread, by 1.9 to 2.2 (SG-Γ/W) and 2.7 to 3.3 (SG-I/L). At Ne/6-31G's point of the IP benchmark (148, 14, 56 and 14),
+whose box is larger (the gain grows with n_box), the engine runs them 3.0 (SG-Γ/W) and 4.2 (SG-I/L) times faster, with
+Σ^(2) within 7e-16 of the code before them. Its peak footprint is 13 to 14 % higher there, while the arrays alive at
+the peak grow by 4 MB (tracemalloc), within the memory model's term for the partial fractions. The IPs carry the
+continuation's amplification of that rounding (see Precision under the IP benchmark): Ne/6-31G's LUMO moved by up to
+0.2 eV between the two codes, as it does on the old code alone when only its summation blocks change.
+
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
 frequency-dependent self-energy, kept on the one-particle grid. Its *model line* is the same with
@@ -759,16 +785,19 @@ working arrays of the self-energy tangent's sums on the vertex box (`tangents.si
 2 n_vertex N⁴ complex numbers, and the products of one block of boson frequencies, which the tile bounds unless one
 frequency exceeds it, 0.85 GB a transfer on MgO/6-31G at the IP benchmark's box), plus three pair maps of N⁴ per
 boson frequency (the start line's, and a line with a frequency-dependent self-energy's map and its part beyond the
-model) and a tangent's part on the vertex box twice ((2 m_vertex + 1) N_aux 2 n_vertex N² complex numbers), against
-the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000. A run of three cycles adds to each transfer the
-second-order tangents' arrays (`second_order.second_order_bytes`) and, for the cycle-based schemes, the inner BSE's
-(`MatsubaraBackend._inner_gmres_bytes`), and a refused run leaves the model as it was (until milestone 5's review it
-kept the refused count). The refusal names the three parts, and suggests a smaller
-tile only where the fixed parts leave room for one transfer at blocks of one frequency. More workers are taken only
-as far as that memory holds them, and a request the memory cuts warns. At the default tile a transfer's tangent
-arrays take at most about 2.7 GB (2.5 GiB), unless one boson frequency's array alone exceeds the tile (N_aux N above
-4096, 8.3 GB a transfer at N = 40 and N_aux = 180). The whole boson grid at once (before 2026-11-30) took 231 GB a
-transfer on MgO/6-31G at a box of twice its level span. A start whose SCF does not converge raises.
+model), the self-energy tangent's partial fractions on the start line, which every transfer reads
+(`tangents.fraction_bytes`: (4 n_vertex + 2 m_vertex) N⁴ complex numbers, and N² per boson frequency for each pair of
+start levels that keeps the direct product, since 2026-12-14), and a tangent's part on the vertex box twice ((2
+m_vertex + 1) N_aux 2 n_vertex N² complex numbers), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000.
+A run of three cycles adds to each transfer the second-order tangents' arrays (`second_order.second_order_bytes`) and,
+for the cycle-based schemes, the inner BSE's (`MatsubaraBackend._inner_gmres_bytes`), and a refused run leaves the
+model as it was (until milestone 5's review it kept the refused count). The refusal names the three parts, and
+suggests a smaller tile only where the fixed parts leave room for one transfer at blocks of one frequency. More
+workers are taken only as far as that memory holds them, and a request the memory cuts warns. At the default tile a
+transfer's tangent arrays take at most about 2.7 GB (2.5 GiB), unless one boson frequency's array alone exceeds the
+tile (N_aux N above 4096, 8.3 GB a transfer at N = 40 and N_aux = 180). The whole boson grid at once (before
+2026-11-30) took 231 GB a transfer on MgO/6-31G at a box of twice its level span. A start whose SCF does not converge
+raises.
 
 `CycleHistory.numerical_flags` holds the named flags raised during the run and those the backend raised as
 it was built (its `numerical_flags`): the start's `'hedin_start_off_reference'` (`HedinStartWarning`), when
@@ -1008,7 +1037,7 @@ self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of 
 changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
 the refusals.
 
-`tests/test_hedin_cycles_speedups.py` (fast, 22 s): the contractions as matrix products against einsum, the
+`tests/test_hedin_cycles_speedups.py` (fast, 19 s): the contractions as matrix products against einsum, the
 cut keeping the leading eigen-directions of the integrals (H2O/6-31G, 77 to 53 factors at 1e-4, to 1e-15), the cut
 on the responses only (He/cc-pVDZ: the start's levels and Σ^(0) bitwise those without the cut and no flag,
 cycle 1 the same through both routes to 1e-16, and the grid-edge gap of 3.6e-7 between SG-Γ/W without its lag
@@ -1022,8 +1051,14 @@ where that can help), the transfers −m filled from +m against the full box to 
 every tangent of SG-Γ/W and SG-I/L from both starts, with w_order '1,4' and in spin orbitals, and 8 or 9 of the 14
 or 15 kernel applications of both cycle-based schemes on the dimer), a complex random direction computed in full,
 a complex Hermitian one-body part and complex factors refused by the mirror, a transfer built in several blocks of
-boson frequencies against one block (2e-16), the memory model's block the engine's own, and the eigenbasis
-transforms skipped only where a line's eigenvectors are the identity. `tests/test_processes.py` (fast, 2 s) holds
+boson frequencies against one block (2e-16), the memory model's block the engine's own, the eigenbasis
+transforms skipped only where a line's eigenvectors are the identity, and the reorderings (`tangents.REORDERINGS`):
+cycle 2 with all five against none and each alone against none to 1e-12 (measured 2.0e-15, SG-Γ/W and SG-I/L on
+H2/6-31G from both starts, each run taking its reorderings), the partial fractions with degenerate pairs and pairs
+1.001 times the gap apart (He/cc-pVDZ at β = 2.79 / Ha, 3.1e-15), the fallbacks bitwise (the cycle-based Γ/W kernel on
+the dimer from `'H'`, and the TDHF vertex's tangent along one direction on H2/6-31G), engines made and released in turn
+never handed another's triangle, and the memory model's partial fractions, which a run without the mirror holds
+exactly. `tests/test_processes.py` (fast, 2 s) holds
 the forked workers: the ranges, the children's rows bitwise the serial ones at 1 to 3 workers, a child that fails in
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
@@ -1420,26 +1455,37 @@ the transfers computed and N_it the GMRES iterations of a BSE at fixed form:
 |---|---|---|
 | cycle 1 from `'H'` (G0W0 on h) | n_b (N_aux + n_f) N⁴ | N⁵ |
 | cycle 1 from `'HF'` (the TDHF vertex) | adds n_b N⁶, a dense N² × N² pair-space solve per boson frequency | N⁶ |
-| SG cycle 2 from `'HF'` | T n_b [2 n_box N_aux N³ (N_aux + N) + 2 N_aux² N⁴ + 1.3 N⁶] | N⁶ |
+| SG cycle 2 from `'HF'`, before 2026-12-14 | T n_b [2 n_box N_aux N³ (N_aux + N) + 2 N_aux² N⁴ + 1.3 N⁶] | N⁶ |
+| SG-Γ/W cycle 2 from `'HF'` with the reorderings | T n_b [2 N_aux N³ (2 N_aux + n_box) + N_aux² N⁴ + 2 N_aux³ N² + 1.3 N⁶] + T n_box N_aux N⁴ | N⁶ |
+| SG-I/L cycle 2 from `'HF'` with the reorderings | T n_b [N_aux N³ (3 N_aux + n_box) + N_aux² N⁴ + 1.3 N⁶] + T n_box N_aux N⁴ | N⁶ |
 | SG cycle 2 from `'H'` | the same without the two pair-space terms (Γ^(1) = 1) | N⁵ |
 | cycle-based cycle 2 | about N_it T n_b (8 n_f N_aux N⁴ + the SG terms), up to twice that where a direction breaks the mirror | N⁶ |
 
 In SG cycle 2 the N⁶ terms come from the tangent of the TDHF vertex (a pair-space solve with N_aux² right-hand sides,
-and its LU factorization), while the self-energy tangent's sums over the vertex box (n_box N_aux² N³ and n_box N_aux
-N⁴) dominate until N exceeds about n_box (28 to 198 on the panel). Memory grows as n_b N⁴ (the pair maps), plus a
-block per worker that the tile bounds. Counted in orbitals at fixed grids, cycle 2 from `'HF'` is O(N⁶), the power
-usually quoted for CCSD, but at the panel's sizes it behaves as N⁵ times a large frequency factor. Under the panel's
-grid rule m_vertex ≈ 9.5 span/gap, so T n_b n_box ≈ 32 m_vertex³ grows as (span/gap)³ (9.4e4 to 3.1e7 on the panel,
-a spread of 330, against 32 for N⁵ between 8 and 16 orbitals), and n_f grows as 1/gap. Measured on the 25 panel
-labels beyond He/cc-pVDZ (SG-Γ/W, one-core times estimated from the 14-worker runs as upper bounds): the log of the
-time against the log of the count has slope 0.92 over four decades of work, at 1.7 to 4.4 G multiply-adds per second
-per core, the time per transfer, boson and box frequency grows as N^4.5 between 8 and 16 orbitals, and the N⁶ terms
-are 6 to 21 % of the work. HCl/6-31G* (8 electrons in 15 active orbitals) took about 1e14 multiply-adds (about 12
-core-hours), where CCSD in the same space needs of order 1e7 and FCI of order 1e11 (estimates, not runs). The lever
-is therefore the frequency factor, not N: compact frequency bases (intermediate or discrete Lehmann
+and its LU factorization). Before the reorderings of 2026-12-14 the self-energy tangent's sums over the vertex box
+(n_box N_aux² N³ and n_box N_aux N⁴) dominated until N exceeded about n_box (28 to 198 on the panel). With them the
+box sums lose the factor n_box on N_aux² N³, the static map is applied once per transfer (T n_box N_aux N⁴), and the
+vertex tangent's Θ Xᵀ (N_aux² N⁴) leads (the rows above leave out the screening's 2 N_aux⁴ and SG-Γ/W's small
+products). By the count, on the eleven molecules of the Marie–Loos set in 6-31+G* with frozen cores (17 to 25
+orbitals, 59 to 78 factors, boxes of 66 to 140 fermion frequencies, at the grids of the lever check of 2026-12-10)
+the reorderings cut the work by 6.5 to 10.6 for SG-Γ/W and 5.8 to 8.8 for SG-I/L. For SG-Γ/W on NH3 (23 orbitals, a
+box of 140) 56 % of the work left is Θ Xᵀ, 16 % the polarization's and coupling's products (2 N_aux³ N²), 14 % the
+box sums, 7 % the LU, 5 % the triangle and 2 % the screening. On the five labels of the speed-ups (Matsubara
+backend) the engine's measured gain was 74 to 90 % of the count's. The measurements below are of the code before the
+reorderings. Memory grows as n_b N⁴ (the pair maps), plus a block per worker that the tile bounds and the partial
+fractions' (4 n_vertex + 2 m_vertex) N⁴ on the start line. Counted in orbitals at fixed grids, cycle 2 from `'HF'` is
+O(N⁶), the power usually quoted for CCSD, but at the panel's sizes it behaves as N⁵ times a large frequency factor.
+Under the panel's grid rule m_vertex ≈ 9.5 span/gap, so T n_b n_box ≈ 32 m_vertex³ grows as (span/gap)³ (9.4e4 to
+3.1e7 on the panel, a spread of 330, against 32 for N⁵ between 8 and 16 orbitals), and n_f grows as 1/gap. Measured on
+the 25 panel labels beyond He/cc-pVDZ (SG-Γ/W, one-core times estimated from the 14-worker runs as upper bounds): the
+log of the time against the log of the count has slope 0.92 over four decades of work, at 1.7 to 4.4 G multiply-adds
+per second per core, the time per transfer, boson and box frequency grows as N^4.5 between 8 and 16 orbitals, and the
+N⁶ terms are 6 to 21 % of the work. HCl/6-31G* (8 electrons in 15 active orbitals) took about 1e14 multiply-adds
+(about 12 core-hours), where CCSD in the same space needs of order 1e7 and FCI of order 1e11 (estimates, not runs).
+The lever is therefore the frequency factor, not N: compact frequency bases (intermediate or discrete Lehmann
 representations), whose size grows as log(β box) per axis, would cut it by about two orders of magnitude at these
-sizes (a compression study of 2026-11-30 kept 3 to 14 functions of 225 on the boson axis, and 34 of 812 on the
-vertex box, at 1e-4).
+sizes (a compression study of 2026-11-30 kept 3 to 14 functions of 225 on the boson axis, and 34 of 812 on the vertex
+box, at 1e-4).
 
 ## BSE(2)@HF as the cycle-2 kernel (milestone 6)
 
