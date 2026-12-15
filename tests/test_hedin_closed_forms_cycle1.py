@@ -56,7 +56,7 @@ the molecules are at beta = 40/Ha:
 | 1. Casida poles and normalization | below 2.2e-15 | 1e-12 |
 | 2. push-through, T = W Gamma - v | below 2.8e-14 | 1e-12 |
 | 3. delta T at the exchange-ladder energies (delta = 1e-7 i) | 2.6e-8 to 5.0e-8 against delta chi_x of 1 to 3.3 | 1e-5 of delta chi_x |
-| 4. pole form against the contour | below 2.7e-13 (He, from (HF)) | 1e-12 |
+| 4. pole form against the contour | below 2.7e-13 (He, from (HF)), 3.1e-12 on ADA on one and two threads (jobs 1000447 and 1000496) | 1e-10 |
 | 5. sum of G^(1)'s residues, Sigma(z*) = Sigma(z)* | below 9.3e-16 | 1e-12 |
 | 6. spin orbitals against spatial (U = 1.5) | below 1.7e-15 | 1e-12 |
 | 7. two H2 50 bohr apart against the restricted start | 5.3e-9 and 7.8e-9, at 100 bohr 64 times smaller (R^-6) | 2e-8 |
@@ -122,6 +122,11 @@ BOSON_GRIDS = (128, 256, 512)
 #: rounding bars (relative to the largest element compared)
 ROUNDING_TOL = 1e-12
 BACKEND_RESPONSE_TOL = 1e-13
+#: the bar of the pole form against the contour integral (check_contour), relative like ROUNDING_TOL. The two agree to
+#: rounding, largest from (HF) on He/cc-pVDZ: 2.7e-13 on the workstation and 3.1e-12 in ADA's runs, the same there on
+#: one thread and on two (jobs 1000447 and 1000496), where every case's rounding came out about 10 times the
+#: workstation's.
+CONTOUR_TOL = 1e-10
 #: the window of the backend's exponent in m_boson and the bar of its Richardson limit (DESIGN.md section 1.4)
 RATE_WINDOW = (2.8, 3.2)
 RICHARDSON_TOL = 1e-6
@@ -232,7 +237,7 @@ def check_contour(cases):
         sig = c1.sigma()
         zs = st.mu + 1j * np.array([0.05, 0.6, 3.0])
         errs = [rel(contour_sigma(c1, z), sig(z)) for z in zs]
-        ok &= check(max(errs) < ROUNDING_TOL, f'{name} ({kind}): the pole form = the contour integral at mu + i nu',
+        ok &= check(max(errs) < CONTOUR_TOL, f'{name} ({kind}): the pole form = the contour integral at mu + i nu',
                     ', '.join(f'{e:.1e}' for e in errs))
     return ok
 

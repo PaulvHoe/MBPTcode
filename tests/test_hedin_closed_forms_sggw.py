@@ -95,6 +95,11 @@ from src.SingleReference.HedinCycles.schemes import run_cycles
 
 ROUNDING_TOL = 1e-12
 INTEGRAL_TOL = 1e-10
+#: the bar of a real Omega2_x's null vector of 1 - dchi (check_boson on H4/STO-3G), its residual relative to the
+#: largest elements of 1 - dchi and of the vector. It follows the integral factors' basis: 9.1e-12 on the workstation,
+#: 1.1e-11 and 1.6e-11 there with the factors rotated or one occupied orbital's sign flipped, and 1.2e-11 and 2.1e-11
+#: in ADA's runs on one thread and on two (job 1000496, and 2.1e-11 in job 1000447).
+NULL_TOL = 1e-9
 RATE = (2.8, 3.2)
 POINTS = (0.3 + 0.2j, -0.5 + 0.1j, 1.1j, 2.0 + 0.05j)
 H2 = ('H 0 0 0; H 0 0 1.4', 'sto-3g')
@@ -157,7 +162,7 @@ def check_boson(gw, name):
             X = one - gw.dchi_at(w.real)
             null = max(null, np.abs(X @ gw.p[:, x]).max() / (np.abs(X).max() * np.abs(gw.p[:, x]).max()))
             count += 1
-        ok_null = null < 1e-11
+        ok_null = null < NULL_TOL
         text += f', null vectors of {count} real Omega2_x {null:.1e}'
     label = (f'{name}: dchi factored = its bubble form, det(1 - dchi) = det(w - Bmat) / det(w - d), M_D by '
              f'eigenpairs = (1 - dchi)^-1')

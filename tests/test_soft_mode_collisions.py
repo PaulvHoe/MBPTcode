@@ -6,7 +6,8 @@ an excited closed-shell reference, collisions='gcm' (`LinearResponse.soft_mode.k
    pairs = [] (H2O, both blocks, an aufbau A - B; H2/6-31G sigma_u^2's singlet at 1.5 A and triplet
    at 0.3 A, A - B indefinite), and soft_mode_singlets / soft_mode_triplets(...,
    reference='excited', collisions='gcm') give the collisions='refuse' record to the bit there
-   (omega, X, Y, the soft records), with pairs = [].
+   (omega, X, Y, the soft records), with pairs = []. Both drivers run on one pyscf thread there, since
+   pyscf's JK build can differ in the last bit between two equal calls on more than one (`one_thread`).
 2. The plane of a pair (H2/6-31G sigma_u^2: the triplet quartet at 0.98 A and its neighbours at
    0.94 A, the singlet quartet at 0.765 A and its neighbours at 0.76 A): invariant under
    (A - B)(A + B), its 2 x 2 restriction carrying the pair's Omega^2 (the complex-conjugate pair of
@@ -92,7 +93,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 import numpy as np
 import scipy.linalg
-from pyscf import ao2mo, fci, gto, scf
+from pyscf import ao2mo, fci, gto, lib, scf
 from pyscf.fci import spin_op
 
 from src.Base.numerics.constants import HARTREE_TO_EV
@@ -341,6 +342,18 @@ def identical(a, b):
     return np.array_equal(np.asarray(a), np.asarray(b))
 
 
+def one_thread(fn, *args, **kwargs):
+    """fn(*args, **kwargs) on one pyscf OpenMP thread. pyscf's in-core JK build (CVHFnrs8_incore_drv) hands its
+    integral pairs to the threads dynamically and adds up the threads' partial matrices, so on more than one thread two
+    equal calls can differ in the last bit (ADA's fast tier on two threads, jobs 1000447 and 1000496)."""
+    threads = lib.num_threads()
+    lib.num_threads(1)
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        lib.num_threads(threads)
+
+
 def check_no_collision():
     ok = True
     mf = rhf(GEOMETRIES['H2O'])
@@ -355,8 +368,8 @@ def check_no_collision():
         A, B = matrices(SM.excited_reference(mf)[0], channel)
         a, b = SM.krein_split(A, B), SM.krein_pairs(A, B)
         same = b.pop('pairs') == [] and identical(a, b)
-        refuse = driver(channel)(mf, 'gcm', reference='excited')
-        gcm = driver(channel)(mf, 'gcm', reference='excited', collisions='gcm')
+        refuse = one_thread(driver(channel), mf, 'gcm', reference='excited')
+        gcm = one_thread(driver(channel), mf, 'gcm', reference='excited', collisions='gcm')
         ok &= check(same and gcm.pop('pairs') == [] and identical(refuse, gcm),
                     f"sigma_u^2 {R} A {channel} (no collision): krein_pairs = krein_split, the "
                     "record with collisions='gcm' = collisions='refuse' to the bit")

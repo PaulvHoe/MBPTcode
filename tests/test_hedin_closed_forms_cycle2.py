@@ -22,7 +22,9 @@ Tier 1 (no reference needed)
    (rho2_d), J_n and K with the code under test: an error there is caught by checks 10 to 12, not by this one.
 4. H's pole form against H at complex points, and the blocks' structured products against the dense matrix.
 5. Sigma^(2)_c's pole list against its body form and against the imaginary-axis integral of its closure,
-   -int dnu/2pi sum_Q F^Q P (z + i nu - H1)^-1 K^Q(i nu) J(z).
+   -int dnu/2pi sum_Q F^Q P (z + i nu - H1)^-1 K^Q(i nu) J(z). On H4 also in other bases of the integral factors (the
+   eight sign patterns of its orbitals and two orthogonal rotations of the factors in their auxiliary index): the pole
+   list against the body form in each, and its move between them with the signs undone.
 6. chi^(2)'s pole list against its bubble form and against the integral s int dnu/2pi sum_ab F^P_ba
    [P (z + w - H1)^-1 H^Q(w) (z - H1)^-1 P]_ab, z = mu + i nu.
 7. Spin: the spin-orbital dimer's Sigma^(2) equals the spatial one in each spin block and vanishes between them. On
@@ -58,8 +60,8 @@ Tier 3 (exact)
     compress_far's sum against the whole sum within window / 2 of the level, the root and Z against the whole-list
     search, and the fall back to the whole list for a window of 1e-3 Ha.
 
-Measured on one thread (31 s, 0.82 GB at most, 2026-12-08), relative to the largest element compared unless said
-otherwise. The
+Measured on one thread (31 s, 0.82 GB at most, 2026-12-08, and rows 5, 7, 8, 9 and 12 again on 2026-12-15 after
+sigma_c's two halves came to share one denominator), relative to the largest element compared unless said otherwise. The
 molecules of Tier 1 are linear H4/STO-3G and LiH/STO-3G on pyscf's exact integrals (and H2O/STO-3G in 9., H2/STO-3G in
 7.), the dimer is the half-filled Hubbard dimer at hopping 1 and on-site interaction 1:
 | check | measured | bar |
@@ -68,24 +70,26 @@ molecules of Tier 1 are linear H4/STO-3G and LiH/STO-3G on pyscf's exact integra
 | 2. upfolded Sigma^(1) against Cycle1 | below 2.2e-14 | 1e-12 |
 | 3. folded R_b + R_c against the diagrams' integral (H4) | 1.7e-15 | 1e-10 |
 | 4. H's pole form, blocks against dense | below 3.7e-16, 8.0e-16 | 1e-12 |
-| 5. Sigma^(2)_c pole list against body form, against the integral | below 3.5e-14, 8.0e-14 | 1e-12, 1e-10 |
+| 5. Sigma^(2)_c pole list against body form, against the integral | below 3.0e-14, 2.8e-14 | 1e-12, 1e-10 |
+| 5. H4 in 10 bases of the factors (8 sign patterns of its orbitals, 2 rotations): pole list against body form, its move between the bases | 3.0e-14, 1.1e-14 | 1e-12, 1e-12 |
 | 6. chi^(2) pole list against bubble form, against the integral (H4) | 1.2e-15, 2.3e-15 | 1e-12, 1e-10 |
 | 7. spin orbitals against spatial, the dimer | 2.5e-15 | 1e-12 |
-| 7. H2 and H4: Sigma's eigenvalues, its static part's, chi^(2)'s, roots, Z | 1.2e-13 and 5.8e-12, 7.5e-14 and 1.4e-13, 3.8e-16 and 2.9e-15, 2.2e-16 and 4.6e-15 Ha, 0 and 3.6e-15 | 1e-10, then 1e-12 |
-| 8. one-orbital path against the full list: pp element, roots, Z, Z against the difference (H4 and LiH, also with 52 and 822 pair terms at 0.02 Ha, 4 of 4 and 2 of 6 rows with stiff ones) | below 1.7e-13, 8.9e-16 Ha, 4.8e-15, 5.5e-12 | 1e-12, 1e-12, 1e-12, 1e-9 |
+| 7. H2 and H4: Sigma's eigenvalues, its static part's, chi^(2)'s, roots, Z | 1.0e-14 and 1.1e-13, 7.5e-14 and 1.4e-13, 3.8e-16 and 2.9e-15, 2.2e-16 and 4.6e-15 Ha, 0 and 3.6e-15 | 1e-10, then 1e-12 |
+| 8. one-orbital path against the full list: pp element, roots, Z, Z against the difference (H4 and LiH, also with 52 and 822 pair terms at 0.02 Ha, 4 of 4 and 2 of 6 rows with stiff ones) | below 2.6e-14, 1.0e-15 Ha, 1.3e-15, 5.5e-12 | 1e-12, 1e-12, 1e-12, 1e-9 |
 | 8. paired_root on constructed pp elements against a dense search: roots, Z (2 of 10 levels kept the scan's root) | 6.9e-17 Ha, 1.7e-12 | 1e-12, 1e-9 |
-| 9. H2O/STO-3G: density, Sigma^(2)_c against body form and integral, roots against bisection, Z against the difference | 2.3e-15, 1.3e-13 and 9.1e-14, 3.5e-14 Ha, 3.0e-13 | 1e-10, 1e-12 and 1e-10, 1e-12, 1e-9 |
+| 9. H2O/STO-3G: density, Sigma^(2)_c against body form and integral, roots against bisection, Z against the difference | 2.3e-15, 3.6e-15 and 8.7e-15, 3.5e-14 Ha, 2.7e-13 | 1e-10, 1e-12 and 1e-10, 1e-12, 1e-9 |
 | 10. X^(1) static (H2 at beta 50, dimer at beta 25) | 8.3e-14 and 2.8e-11 off Omega = 0, 4.7e-11 and 1.0e-9 at 0 | 100 exp(-beta gap / 2) off 0 (at least 1e-12), beta times that at 0 |
 | 10. X^(1) dynamic at (nu_0, Omega_0) and (nu_0, Omega_12), boxes 36 and 48 (H2) and 24 and 36 (dimer) | rates 2.99 to 3.00 | (2.8, 3.2) |
 | 11. Sigma_HF on H4 (beta 70, box 18): Hermitian density, as it stands | 3.0e-4, 3.3e-2 | below 1e-3, above 1e-2 |
 | 11. Sigma^(2)_c and chi^(2) at nu_0, Omega_0 (H2, boxes 36 and 48) | rates 2.84, 2.81 | above 2.6 |
 | 11. dimer: backend's vertex error in Sigma_c, boxes 24 and 36 | rate 3.00, 7.0e-7 at 24 | (2.8, 3.2), below 1e-5 |
-| 12. lambda^2, lambda^3 against the oracle (dynamic, static) | below 4.1e-13 absolute | 1e-11 |
+| 12. lambda^2, lambda^3 against the oracle (dynamic, static) | below 1.4e-13 absolute | 1e-11 |
 | 13. compressed search: sums within window / 2, roots, Z against the whole list, fall back | 1.1e-16 Ha, 5.6e-17 Ha, 2.2e-16, 3 of 3 | 1e-12, 1e-12, 1e-12, all |
 | 12. lambda^4 against the oracle | 1.1e-3 to 1.9e-2 absolute | above 1e-4 |
 
 Run: python tests/test_hedin_closed_forms_cycle2.py, or under pytest.
 """
+import copy
 import os
 import sys
 import time
@@ -223,6 +227,38 @@ def check_sigma(c2, name):
     return check(err < ROUNDING_TOL and err2 < INTEGRAL_TOL,
                  f'{name}: Sigma^(2)_c pole list ({counts["F1"]} F1, {counts["F3"]} F3) = body form, = the closure\'s integral',
                  f'{err:.1e}, {err2:.1e}')
+
+
+def check_pole_list_basis():
+    """Sigma^(2)_c's full pole list on H4/STO-3G in other bases of the integral factors: the eight sign patterns of
+    its orbitals (the first orbital's sign kept, since flipping all four leaves the factors as they are) and two
+    orthogonal rotations of the factors in their auxiliary index. The pole list against the body form in each basis,
+    and its move between them with the signs undone. While SGILCycle2.sigma_c took the denominator of each partial
+    fraction in two orders for its two halves (D_k - E_m + w_nu and (E_m - w_nu) - D_k), half of these bases left
+    2.3e-12 in the full list on the workstation, and pyscf's own basis did on ADA (job 1000496)."""
+    mf = rhf(*H4)
+    ref = start_from_mf(mf, 'H4/STO-3G')
+    zs = ref.mu + np.array([0.2j, -0.3 + 0.05j, 0.7 + 0.11j])
+    bases = []
+    for bits in range(8):
+        s = np.array([1.0] + [-1.0 if bits >> j & 1 else 1.0 for j in range(3)])
+        flipped = copy.copy(mf)
+        flipped.mo_coeff = mf.mo_coeff * s
+        bases.append((s, start_from_mf(flipped, 'H4/STO-3G')))
+    for seed in (1, 2):
+        Q, _ = np.linalg.qr(np.random.default_rng(seed).standard_normal((ref.naux, ref.naux)))
+        B = np.einsum('xy,ypq->xpq', Q, ref.B)
+        bases.append((np.ones(ref.e.size), Start('HF', ref.e, ref.mu, ref.nocc, B, B, 2, 'H4/STO-3G')))
+    errs, back = [], []
+    for s, start in bases:
+        c2 = SGILCycle2(start)
+        sc = c2.sigma_c()(zs)
+        errs.append(rel(sc, c2.sigma_c_at(zs)))
+        back.append(sc * np.outer(s, s))
+    moves = [rel(b, back[0]) for b in back[1:]]
+    return check(max(errs) < ROUNDING_TOL and max(moves) < ROUNDING_TOL,
+                 f'H4/STO-3G in {len(bases)} bases of the factors (8 sign patterns, 2 rotations): Sigma^(2)_c pole '
+                 f'list = body form in each, and the same in all', f'{max(errs):.1e}, {max(moves):.1e}')
 
 
 def check_chi(c2, name):
@@ -605,10 +641,11 @@ def run():
     for f in (check_response, check_cycle1, check_pole_form):
         print(f.__name__)
         ok &= f(cases)
-    print('check_folded_vertex, check_sigma, check_chi')
+    print('check_folded_vertex, check_sigma, check_pole_list_basis, check_chi')
     ok &= check_folded_vertex(cases['H4/STO-3G'], 'H4/STO-3G')
     for name, c2 in cases.items():
         ok &= check_sigma(c2, name)
+    ok &= check_pole_list_basis()
     ok &= check_chi(cases['H4/STO-3G'], 'H4/STO-3G')
     print('check_diagonal, check_paired_root, check_compressed_root')
     ok &= check_diagonal(cases)

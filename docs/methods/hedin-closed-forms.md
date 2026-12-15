@@ -140,7 +140,11 @@ L^(1) closed with g at the transferred frequency w and taken at equal time at it
 - `sigma()` is Σ^(2) − Σ^(0): the change of Σ_H + Σ_x on G^(1)'s density (its Hermitian part, as the backend's
   `Line.density` takes it, with the full factors B_hf) plus the closure term Σ^(2)_c, a pole sum with no static part.
   Its poles are the family F1 at E_m − w_ν (G^(1)'s holes with positive w_ν, its particles with negative ones) and the
-  family F3 at the satellites D. `sigma_c_at(z)` evaluates the same sum in its body form.
+  family F3 at the satellites D. `sigma_c_at(z)` evaluates the same sum in its body form. The two halves of each
+  partial fraction share one denominator, D_k − (E_m − w_ν) from the poles as listed, so that they cancel to
+  rounding where E_m − w_ν nears a satellite. Taken twice in two orders, the denominator differed by one rounding
+  step (1.1e-16 Ha) in some bases of the factors, and H4/STO-3G's full list then moved by 2.3e-12 of its largest
+  element across a pair 1.4e-3 Ha apart (fixed 2026-12-15).
 - `chi()` is χ^(2) in the factors ([P, Q], P the density end), the bubble of the upfolded line closed at Q by the
   upfolded vertex H of the end B^Q: poles at E_m − E_n (one hole, one particle) and at the w_ν, so the TDHF poles stay
   with changed residues and the poles at ±(Ω_V + Ω_T) are new. `chi_at(w)` evaluates the bubble at a point.

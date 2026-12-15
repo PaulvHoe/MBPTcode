@@ -842,7 +842,8 @@ class SGILCycle2:
 
     # ------------------------------------------------------------------------------ the self-energy
     def sigma_c(self, return_counts=False):
-        """Sigma^(2)_c as a PoleSum (module docstring): F1 at E_m - w_nu, F3 at D_k."""
+        """Sigma^(2)_c as a PoleSum (module docstring): F1 at E_m - w_nu, F3 at D_k. The two halves of each partial
+        fraction share one denominator, D_k - (E_m - w_nu) from the poles as listed (as SGGWCycle2.sigma_c)."""
         n, E, f, R, L = self.n, self.E, self.f, self.R, self.L
         F = self.F
         FR = np.einsum('xpt,tm->xpm', F, R[:n])
@@ -859,14 +860,15 @@ class SGILCycle2:
             ms = np.flatnonzero((c != 0) & self.bright)
             if not len(ms):
                 continue
-            # F3 coefficients: (f_m - h_nu) / (D_k - E_m + w_nu)
-            den = self.D[None, :] - E[ms, None] + w_nu
-            gap_check(den, 'E_m - w_nu against a satellite D_k')
-            acc += np.einsum('xpm,mk,xmk->kp', FR[:, :, ms], c[ms, None] / den, Y[:, ms, n:], optimize=True)
-            # F1 at z = E_m - w_nu
+            # F1 at z = E_m - w_nu and F3 at the D_k share one denominator, D_k - z, taken from the poles as listed, so
+            # that the two halves of each partial fraction cancel to rounding where E_m - w_nu nears a satellite. Two
+            # copies rounded apart (D_k - E_m + w_nu and z - D_k) left H4/STO-3G 2.3e-12 off as the factors' basis fell
             z = E[ms] - w_nu
-            Z = Y[:, ms, :n] + np.einsum('xmk,mk,kq->xmq', Y[:, ms, n:], 1.0 / (z[:, None] - self.D[None, :]),
-                                         self.C, optimize=True)
+            den = self.D[None, :] - z[:, None]
+            gap_check(den, 'E_m - w_nu against a satellite D_k')
+            YQd = Y[:, ms, n:] / den[None]                                        # [x, m, k]
+            acc += np.einsum('xpm,m,xmk->kp', FR[:, :, ms], c[ms], YQd, optimize=True)
+            Z = Y[:, ms, :n] - np.einsum('xmk,kq->xmq', YQd, self.C, optimize=True)
             pos.append(z)
             res.append(c[ms, None, None] * np.einsum('xpm,xmq->mpq', FR[:, :, ms], Z, optimize=True))
         nF1 = sum(len(p) for p in pos)
