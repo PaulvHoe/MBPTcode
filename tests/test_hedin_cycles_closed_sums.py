@@ -1,0 +1,493 @@
+"""The closed boson sums of the Hedin cycles' Matsubara backend (cost lever 2, Numerics.hedin.closed_boson_sums,
+matsubara/dlr.py, fast). Every run here takes the switch on unless it says otherwise. He/cc-pVDZ runs at beta = 30 /
+gap with the counts 165,14,M,14 (the fermion grid to 80 Ha, the vertex box twice the level span, Lambda = 89).
+
+1. The sums in closed form against digamma sums in mpmath (60 digits): a pole column's sum over every integer,
+   sum_w K(w + t, x) / (i nu_{n+w} - xi) = dlr.fermi_closed at nu_{n-t}, at four betas (11.6 to 1000), x from
+   -1000 / beta to 700 / beta with 0 and 2e-4, xi from -1.9 to 2.7 Ha, t in {0, 7, -14} and n in {-30, 0, 12}, to
+   CLOSED_TOL of the term scale (beta/2) / |x + i nu_{n-t} - xi|; the constant column's limit -(beta/2) tanh(beta xi /
+   2) against its symmetric partial sums; and the tail's pair sums over every w (dlr.pair_tau and the grid's part)
+   against three-pole digamma sums, for a pair of levels split by 0 to 0.1 Ha (below and above HEDIN_CONFLUENT_PAIR),
+   at the transfers 0 and 3, to CLOSED_TOL of the sum of the terms' moduli.
+2. Exactness: Sigma^(1) at m_boson 56 against the closed forms of cycle 1 (closed_forms.Cycle1) at every fermion point,
+   to EXACT_TOL of its largest value, where the switch off misses by more than 1e-4; and SG-I/L's Sigma^(2) at m_boson
+   56 against the switch off at m_boson 448 and 896 with a Richardson step (8 S(896) - S(448)) / 7 (today's error falls
+   as m_boson^-3), to RICHARDSON_LOW_TOL at the lowest ten points and RICHARDSON_TOL over all (the step's own error).
+3. The O = 0 identity: the tangent of Sigma^(1) along a static direction of the start line at the transfer 0 against
+   central finite differences of the backend's Sigma^(1), both routes, to O0_TOL, with the switch on (the final sums'
+   DLR tail, S1's tail and step B together) as with it off.
+4. The grid check: at m_boson = 2 m_vertex (28) the backend raises 'hedin_closed_sums_grid', naming the smallest grid
+   the check passes, takes no closed sums, and gives the switch-off run of SG-Gamma/W bitwise. The start's diagnostics
+   report it (closed_sums False and the check's value), and the switch-off run's carry today's keys alone. At 56 the
+   check passes, and step B's nodes lie on the rows where their summands exist (S3: |w| <= m_boson - |O|, S2: w + O on
+   the grid).
+5. The held-out residual of the final sums: in SG-Gamma/W at n_fermion 40 (nu_max 19 Ha below omega_M 27 Ha) it
+   raises 'hedin_dlr_tail_fit', at 165 it stays below HEDIN_DLR_TAIL_FIT_TOL, and in SG-I/L it is rounding.
+6. The paths off: the switch off by default (and left out of Numerics' identity there), w_order '1,4', a run of three
+   cycles (the Hubbard dimer at U = t), and an unstable start (the dimer at U = 3t from 'HF', whose triplet response
+   has passed its instability: 'hedin_closed_sums_unstable') each sum as the switch off does, bitwise, and a later run
+   of two cycles on the same backend takes the closed sums again. From 'H' the sums take the Hartree levels' window,
+   and Sigma^(1) matches Cycle1 from 'H' to EXACT_TOL.
+7. Workers and time reversal: cycle 2 of SG-Gamma/W with n_workers = 2 equals n_workers = 1 bitwise, with the same
+   path counts (kept in the parent) and residual, at one BLAS thread (skipped where this process may run on one CPU);
+   and with the transfers -m filled from +m (tangents.USE_TRANSFER_SYMMETRY) Sigma^(2) of both SG schemes matches the
+   full box to MIRROR_TOL.
+8. The memory model: MatsubaraBackend._closed_bytes is (0, 0) with the switch off and the formula of its docstring with
+   it on; a cycle-2 run of SG-Gamma/W holds (tracemalloc's peak) at most the switch-off run's peak plus the model's
+   closed-sum terms (step B adds its node weights only, never a copy of the vertex box: the run holds less than the
+   switch-off run, measured 45.9 against 72.5 MB, as step B skips the boson grid's chain); and at a tile of 2e-6 GB,
+   where step B meets its nodes one position at a time, Sigma^(2) is the one-block run's to MIRROR_TOL.
+9. The quasiparticles at tier B's ratio (m_boson = 4 m_vertex), the HOMO and LUMO only (lever 2's review, C.7: the
+   deep levels' continuation moves them by more than the sums do). In cycle 1 of both SG schemes, the switch on
+   against off (lever 1's engine) to QP_TOL_MEV. In cycle 2, the switch on at m_boson 56 against 112 to QP_TOL_MEV,
+   with the shift against the switch off printed, not checked: on He today's sums move cycle 2's HOMO and LUMO by 1
+   to 7 meV between m_boson 56 and 896, with negative-weight and instability flags at large m_boson, so they are no
+   reference there. Each level checked is a quasiparticle.
+
+Run: python tests/test_hedin_cycles_closed_sums.py (26 to 30 s on one BLAS thread, two forked workers for a second),
+or under pytest.
+"""
+import os
+import sys
+import tracemalloc
+import warnings
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
+
+import mpmath as mp
+import numpy as np
+from pyscf import gto, scf
+
+from test_hedin_cycles_matsubara import check
+from test_hedin_cycles_speedups import cpus
+from src.Base.numerics.constants import HARTREE_TO_EV, HEDIN_DLR_TAIL_FIT_TOL
+from src.Base.numerics.numerics import Numerics
+from src.Base.utils.parallel.threads import blas_single_threaded
+from src.SingleReference.HedinCycles import run_cycles
+from src.SingleReference.HedinCycles.closed_forms.compare import backend_delta_sigma, fermion_points
+from src.SingleReference.HedinCycles.closed_forms.cycle1 import Cycle1
+from src.SingleReference.HedinCycles.matsubara import dlr, tangents
+from src.SingleReference.HedinCycles.matsubara.backend import Context, Line, MatsubaraBackend, ThreePoint
+from src.SingleReference.HedinCycles.matsubara.grids import Grids
+from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticles
+from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
+from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
+from src.SingleReference.HedinCycles.schemes import gw_level, il_level, start_level
+
+#: the closed sums against digamma sums, of the term scale (measured up to 8.4e-16 for the columns and 5.9e-14 for the
+#: pair sums at a split of 5e-13 Ha, 1.2e-15 at the other splits, on the prototypes of 2026-12-14)
+CLOSED_TOL = 1e-12
+#: Sigma^(1) against Cycle1, relative to its largest value (measured 4.8e-13 on the prototype)
+EXACT_TOL = 1e-11
+#: SG-I/L's Sigma^(2) at m_boson 56 against today's Richardson limit, relative to its largest value, at the lowest ten
+#: points and over all (measured 5.7e-11 and 6.7e-8: the second is the Richardson step's own error, 3.6e-6 from 224
+#: and 448)
+RICHARDSON_LOW_TOL = 1e-9
+RICHARDSON_TOL = 1e-6
+#: the tangent at O = 0 against central finite differences at eta = 1e-5, relative (the difference's own error:
+#: measured 8.8e-11 and 9.2e-11 with the switch on, 8.5e-11 off, and 5e-5 to 1e-4 on the prototype with the sums
+#: mixed)
+O0_TOL = 1e-8
+#: the mirrored transfers against the full box, relative (rounding)
+MIRROR_TOL = 1e-13
+#: the HOMO and LUMO energies in meV: cycle 1 with the switch on against off at m_boson = 4 m_vertex (lever 2's review,
+#: C.7: the shift is today's boson-grid error, 0.16 to 0.32 meV in tier B's cycle-1 HOMO IPs, measured -0.20 and -0.03
+#: meV on He), cycle 2 with the switch on at m_boson 56 against 112 (measured 0.00 to 0.15 meV, the continuation's
+#: own sensitivity: SG-I/L's LUMO moves by 0.15 meV where Sigma^(2) moves by 1.8e-12)
+QP_TOL_MEV = 0.5
+#: Numerics' identity by default and with hedin=dict(beta=10.0, m_boson=56), as the code before the switch wrote them
+DEFAULT_IDENTITY = 'e6f716b5f3c99e8f25935d7854b7b9fdfb2c65b763a46434d3722475d0a6ad5d'
+HEDIN_IDENTITY = '6cb6370b24f91821b15e774f6efe81711b230ca3d63d3503afd9eeb5928ce70e'
+HE_COUNTS = dict(n_fermion=165, n_vertex=14, m_vertex=14)
+DIMER_GRIDS = dict(beta=10.0, n_fermion=64, n_vertex=8, m_boson=48, m_vertex=4)
+_CACHE = {}
+
+
+def he():
+    """He/cc-pVDZ in spatial orbitals and beta = 30 / gap."""
+    if 'he' not in _CACHE:
+        mf = scf.RHF(gto.M(atom='He 0 0 0', basis='cc-pvdz', verbose=0)).run(conv_tol=1e-12)
+        e = mf.mo_energy
+        _CACHE['he'] = (from_pyscf(mf, 'He/cc-pVDZ', spin_adapted=True), 30.0 / (e[1] - e[0]))
+    return _CACHE['he']
+
+
+def he_backend(m_boson, closed=True, start='HF', n_fermion=None, factor_cut=None, w_order='4,1', n_workers=1):
+    system, beta = he()
+    counts = dict(HE_COUNTS, n_fermion=n_fermion or HE_COUNTS['n_fermion'], m_boson=m_boson)
+    return MatsubaraBackend(system, start, Numerics(hedin=dict(beta=beta, factor_cut=factor_cut,
+                                                               closed_boson_sums=closed, **counts)),
+                            w_order=w_order, n_workers=n_workers)
+
+
+def flags_of(flags):
+    return [f['flag'] for f in flags]
+
+
+def rel(a, b):
+    return float(np.abs(np.asarray(a) - np.asarray(b)).max() / np.abs(np.asarray(b)).max())
+
+
+def same(h1, h2, cycles):
+    """Whether two runs' self-energies are bitwise equal at every cycle."""
+    return all(np.array_equal(h1.sigmas[c].at_grid(), h2.sigmas[c].at_grid()) for c in range(cycles + 1))
+
+
+# ---------------------------------------------------------------------------- 1. the sums in closed form
+def mp_poles_sum(coef, poles):
+    """sum over every integer w of sum_k coef_k / (w + poles_k), for sum_k coef_k = 0: sum_k coef_k [psi(1 - p_k) -
+    psi(p_k)]."""
+    return sum(c * (mp.psi(0, 1 - p) - mp.psi(0, p)) for c, p in zip(coef, poles))
+
+
+def mp_nu(n, beta):
+    return (2 * mp.mpf(n) + 1) * mp.pi / mp.mpf(beta)
+
+
+def mp_column_sum(x, t, n, xi, beta):
+    """sum_w K(w + t, x) / (i nu_{n+w} - xi) by partial fractions in w: K(w + t, x) = tanh(beta x / 2) beta / (-2 pi i)
+    / (w + t + p), p = i beta x / (2 pi), and 1 / (i nu_{n+w} - xi) = beta / (2 pi i) / (w + q), q = n + 1/2 + i beta
+    xi / (2 pi). The column x = 0 is beta / 2 at w = -t."""
+    beta = mp.mpf(beta)
+    if x == 0:
+        return beta / 2 / (1j * mp_nu(n - t, beta) - mp.mpf(xi))
+    x, xi = mp.mpf(x), mp.mpf(xi)
+    p = t + 1j * beta * x / (2 * mp.pi)
+    q = mp.mpf(n) + mp.mpf(1) / 2 + 1j * beta * xi / (2 * mp.pi)
+    pref = mp.tanh(beta * x / 2) * (beta / (-2j * mp.pi)) * (beta / (2j * mp.pi))
+    return pref * mp_poles_sum([1 / (q - p), -1 / (q - p)], [p, q])
+
+
+def mp_pair_sum(L, n, m, xa, xb, beta):
+    """sum_w K(w, L) / ((i nu_{n+w+m} - xa)(i nu_{n+w} - xb)) by partial fractions over three poles in w."""
+    beta, L = mp.mpf(beta), mp.mpf(L)
+    p = 1j * beta * L / (2 * mp.pi)
+    qa = mp.mpf(n + m) + mp.mpf(1) / 2 + 1j * beta * xa / (2 * mp.pi)
+    qb = mp.mpf(n) + mp.mpf(1) / 2 + 1j * beta * xb / (2 * mp.pi)
+    pref = mp.tanh(beta * L / 2) * (beta / (-2j * mp.pi)) * (beta / (2j * mp.pi)) ** 2
+    return pref * mp_poles_sum([1 / ((qa - p) * (qb - p)), 1 / ((p - qa) * (qb - qa)), 1 / ((p - qb) * (qa - qb))],
+                               [p, qa, qb])
+
+
+def check_closed_sums():
+    mp.mp.dps = 60
+    worst = 0.0
+    for beta in (11.598, 55.41, 166.0, 1000.0):
+        for x in (-7.9, -1.3, -1e-3, 0.0, 2e-4, 0.4, 3.0, 700.0 / beta, -1000.0 / beta):
+            for t in (0, 7, -14):
+                for xi in (-1.9, 0.0, 0.4, 2.7):
+                    for n in (-30, 0, 12):
+                        ours = complex(dlr.fermi_closed(x, xi, dlr.nu_of(n - t, beta), beta))
+                        scale = beta / 2 / abs(x + 1j * float(mp_nu(n - t, beta)) - xi)
+                        worst = max(worst, abs(ours - complex(mp_column_sum(x, t, n, xi, beta))) / scale)
+    const = 0.0
+    for beta in (11.598, 166.0):
+        for xi in (-1.9, 0.1, 2.7):
+            limit = -beta / 2 * np.tanh(beta * xi / 2)
+            series = float(mp.nsum(lambda k: -2 * xi / (mp_nu(k, beta) ** 2 + xi ** 2), [0, mp.inf]))
+            const = max(const, abs(limit - series) / abs(limit))
+    ok = check(worst <= CLOSED_TOL and const <= CLOSED_TOL, 'a pole column\'s sum over every integer (fermi_closed) '
+               'and the constant column\'s limit against digamma sums', f'{worst:.1e} of the term scale over 1296 '
+               f'cases, the constant column {const:.1e} relative')
+    pair = 0.0
+    M, base = 8, -0.6
+    for beta in (11.598, 55.41):
+        g = Grids(beta, 40, 4, M, 2)
+        ctx = Context(g, 0.0, np.random.default_rng(3).normal(size=(2, 4, 4)))
+        wl, nb = np.array([-2.5, 0.05, 1.7]), np.array([-3, 0, 2])
+        for d in (0.0, 1e-14, 5e-13, 2e-12, 1e-9, 1e-3, 0.1):
+            G = Line(ctx, np.diag([base, base + d, 0.4, 1.1]))
+            xx = G.x
+            for m in (0, 3):
+                w = np.arange(-M, M + 1)
+                Kw = dlr.kernel(w, wl, beta)
+                ga = 1.0 / (1j * g.nu(nb[:, None] + w[None, :] + m)[:, :, None] - xx)
+                gb = 1.0 / (1j * g.nu(nb[:, None] + w[None, :])[:, :, None] - xx)
+                S = dlr.pair_tau(G, nb, m, M, wl, 2) + np.einsum('wl,iwa,iwb->liab', Kw, ga, gb)
+                l1 = np.einsum('wl,iwa,iwb->liab', np.abs(Kw), np.abs(ga), np.abs(gb))
+                for li, L in enumerate(wl):
+                    for ii, n in enumerate(nb):
+                        for a, b in ((0, 1), (1, 0), (0, 0), (0, 2), (2, 3)):
+                            xa, xb = mp.mpf(float(xx[a])), mp.mpf(float(xx[b]))
+                            if m == 0 and xa == xb:
+                                xb += mp.mpf('1e-40')
+                            ref = complex(mp_pair_sum(float(L), int(n), m, xa, xb, beta))
+                            pair = max(pair, abs(S[li, ii, a, b] - ref) / l1[li, ii, a, b])
+    return ok & check(pair <= CLOSED_TOL, 'the tail\'s pair sums over every w (pair_tau and the grid\'s part) against '
+                      'three-pole digamma sums, a pair split by 0 to 0.1 Ha', f'{pair:.1e} of the terms\' moduli')
+
+
+# ---------------------------------------------------------------------------- 2. exactness
+def check_exactness():
+    n = np.arange(HE_COUNTS['n_fermion'])
+    errs = {}
+    for closed in (True, False):
+        alg = he_backend(56, closed)
+        ref = Cycle1.from_backend(alg).sigma()(fermion_points(alg, n))
+        errs[closed] = rel(backend_delta_sigma(run_cycles(alg, 'sg_il', 'HF', 1), alg, 1, n), ref)
+    ok = check(errs[True] <= EXACT_TOL and errs[False] > 1e-4, 'Sigma^(1) at m_boson 56 against the closed forms of '
+               'cycle 1 (Cycle1), where the boson grid with today\'s tails misses', f'{errs[True]:.1e} on, '
+               f'{errs[False]:.1e} off')
+    today = {M: run_cycles(he_backend(M, False, factor_cut=1e-3), 'sg_il', 'HF', 2).sigmas[2] for M in (448, 896)}
+    ours = run_cycles(he_backend(56, factor_cut=1e-3), 'sg_il', 'HF', 2).sigmas[2]
+    nf = HE_COUNTS['n_fermion']
+    rich = {part: (8 * np.asarray(getattr(today[896], part)) - np.asarray(getattr(today[448], part))) / 7
+            for part in ('static', 'dyn')}
+    dyn = np.asarray(ours.dyn)
+    low = rel(dyn[nf:nf + 10], rich['dyn'][nf:nf + 10]) * np.abs(rich['dyn'][nf:nf + 10]).max() / np.abs(
+        rich['dyn']).max()
+    top, static = rel(dyn, rich['dyn']), rel(ours.static, rich['static'])
+    return ok & check(low <= RICHARDSON_LOW_TOL and max(top, static) <= RICHARDSON_TOL, 'SG-I/L\'s Sigma^(2) at '
+                      'm_boson 56 against today\'s at 448 and 896 with a Richardson step', f'the dynamic part '
+                      f'{low:.1e} at the lowest ten points and {top:.1e} over all, the static part {static:.1e}')
+
+
+# ---------------------------------------------------------------------------- 3. the O = 0 identity
+def o0_errors(alg):
+    """{route: error} of the tangent of Sigma^(1) along a static direction of the start line at O = 0 against central
+    finite differences of Sigma^(1) (as test_hedin_cycles_matsubara.tangent_errors)."""
+    g, N = alg.grids, alg.ctx.N
+    S0 = start_level(alg, 'HF')
+    box = g.vertex_n + g.n_fermion
+    Y = np.random.default_rng(1).normal(size=(N, N))
+    Y = Y + Y.T
+    Ys = np.zeros((len(g.boson_m), 1, N, N), dtype=complex)
+    Ys[g.boson_index(0), 0] = Y
+    out = {}
+    for route, level in (('Gamma/W', gw_level), ('I/L', il_level)):
+        def full(G):
+            return alg.sigma_h(G) + level(alg, S0)(G)
+        tan = Tangents(alg, Seed(alg.line0, ThreePoint(alg.ctx, False, Ys)))(full(alg.line0))
+        eta = 1e-5
+        fd = [full(Line(alg.ctx, np.diag(alg.e) + s * eta * Y)).at_grid() for s in (1, -1)]
+        fd = (fd[0] - fd[1]) / (2 * eta)
+        ours = tan.static[g.boson_index(0), 0][None] + tan.dyn[g.m_vertex, 0]
+        out[route] = rel(ours, fd[box])
+    return out
+
+
+def check_o0_identity():
+    on, off = he_backend(56), he_backend(56, False)
+    e_on, e_off = o0_errors(on), o0_errors(off)
+    paths = dict(on.closed_sums_info['paths'])
+    return check(max(e_on.values()) <= O0_TOL and max(e_off.values()) <= O0_TOL
+                 and paths.get('tangent: closed sums with step B', 0) == 2, 'the tangent at O = 0 is the derivative of '
+                 'the final sum, with the closed sums (step B and both tails) as without them',
+                 f'on {e_on}, off {e_off}, the tangents\' paths {paths}')
+
+
+# ---------------------------------------------------------------------------- 4. the grid check
+def check_grid():
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        bad, off = he_backend(28), he_backend(28, False)
+    info = bad.closed_sums_info
+    ran_bad, ran_off = run_cycles(bad, 'sg_gw', 'HF', 2), run_cycles(off, 'sg_gw', 'HF', 2)
+    named = 'hedin_closed_sums_grid' in flags_of(bad.numerical_flags) and 'by the check' in info.get('off', '')
+    ok = check(named and bad.closed_sums() is None and same(ran_bad, ran_off, 2)
+               and 'hedin_closed_sums_grid' in flags_of(ran_bad.numerical_flags),
+               'at m_boson = 2 m_vertex the grid check flags the backend, which sums as with the switch off, bitwise',
+               f"check {info['stepb_fit']:.1e}: {info.get('off', '')[-60:]}")
+    keys = {'closed_sums', 'stepb_fit', 'dlr_tail_residual'}
+    d_bad, d_off = ran_bad.diagnostics[0], ran_off.diagnostics[0]
+    ok &= check(keys <= set(d_bad) and d_bad['closed_sums'] is False and d_bad['stepb_fit'] == info['stepb_fit']
+                and not keys & set(d_off), "the start's diagnostics report the closed sums where the switch is on (here "
+                'not taken, with the check\'s value), and keep today\'s keys where it is off',
+                f"on: closed_sums {d_bad.get('closed_sums')}, stepb_fit {d_bad.get('stepb_fit')}, off: "
+                f'{sorted(keys & set(d_off))}')
+    good = he_backend(56)
+    sums, mb = good.closed_sums(), good.grids.m_boson
+    on_grid = True
+    for (O, kind), basis in sums._stepb.items():
+        w = np.arange(-mb, mb + 1)[basis.nodes]
+        on_grid &= bool(np.all(np.abs(w) <= mb - O) if kind == 'S3' else np.all(np.abs(w + O) <= mb))
+    return ok & check(sums is not None and sums.fit <= 1e-7 and on_grid and len(sums._stepb) == 30,
+                      'at m_boson 56 the check passes and step B\'s nodes lie on the rows of their summands',
+                      f'check {sums.fit:.1e}, {len(sums._stepb)} bases, columns up to '
+                      f"{good.closed_sums_info['stepb_columns']}, cond up to {good.closed_sums_info['stepb_cond']:.1e}")
+
+
+# ---------------------------------------------------------------------------- 5. the held-out residual
+def check_residual():
+    res = {}
+    for scheme, nf in (('sg_gw', 40), ('sg_gw', 165), ('sg_il', 165)):
+        alg = he_backend(56, n_fermion=nf)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            hist = run_cycles(alg, scheme, 'HF', 2)
+        res[scheme, nf] = (alg.closed_sums_info['tail_residual'],
+                           'hedin_dlr_tail_fit' in flags_of(hist.numerical_flags))
+    fires, quiet, il = res['sg_gw', 40], res['sg_gw', 165], res['sg_il', 165]
+    return check(fires[1] and fires[0] > 1e2 * HEDIN_DLR_TAIL_FIT_TOL and not quiet[1]
+                 and quiet[0] < HEDIN_DLR_TAIL_FIT_TOL and not il[1] and il[0] < 1e-11,
+                 'the final sums\' held-out residual flags SG-Gamma/W where the fermion grid ends below the boson grid',
+                 f'SG-Gamma/W {fires[0]:.1e} at n_fermion 40, {quiet[0]:.1e} at 165, SG-I/L {il[0]:.1e}')
+
+
+# ---------------------------------------------------------------------------- 6. the paths off
+def dimer_backend(U, closed, cycles_start='HF'):
+    system = hubbard_dimer(t=1.0, U=U, spin_adapted=True)
+    return MatsubaraBackend(system, cycles_start, Numerics(hedin=dict(DIMER_GRIDS, closed_boson_sums=closed)),
+                            n_workers=1)
+
+
+def check_paths_off():
+    default = Numerics()
+    hedin = dict(beta=10.0, m_boson=56)
+    ok = check(default.hedin.closed_boson_sums is False and default.identity() == DEFAULT_IDENTITY
+               == Numerics(hedin=dict(closed_boson_sums=False)).identity()
+               != Numerics(hedin=dict(closed_boson_sums=True)).identity()
+               and Numerics(hedin=hedin).identity() == HEDIN_IDENTITY
+               == Numerics(hedin=dict(hedin, closed_boson_sums=False)).identity()
+               != Numerics(hedin=dict(hedin, closed_boson_sums=True)).identity()
+               and he_backend(56, False)._closed is None,
+               'the switch is off by default and out of Numerics\' identity there (the identities of the code before '
+               'it, with a default hedin section and with one set)', '')
+    w14, w14_off = he_backend(56, w_order='1,4'), he_backend(56, False, w_order='1,4')
+    ok &= check(w14.closed_sums() is None and w14.closed_sums_info.get('off') == "w_order '1,4'"
+                and same(run_cycles(w14, 'sg_gw', 'HF', 2), run_cycles(w14_off, 'sg_gw', 'HF', 2), 2),
+                "w_order '1,4' sums as with the switch off, bitwise", '')
+    three, three_off = dimer_backend(1.0, True), dimer_backend(1.0, False)
+    h3 = run_cycles(three, 'sg_il', 'HF', 3)
+    off3 = same(h3, run_cycles(three_off, 'sg_il', 'HF', 3), 3) and three.closed_sums() is None
+    before = three.closed_sums_info['paths'].get('final sum: DLR tail', 0)
+    run_cycles(three, 'sg_il', 'HF', 2)
+    again = three.closed_sums() is not None and three.closed_sums_info['paths'].get('final sum: DLR tail', 0) > before
+    ok &= check(off3 and before == 0 and again, 'a run of three cycles sums as with the switch off, bitwise, and a '
+                'later run of two cycles takes the closed sums', f"paths {dict(three.closed_sums_info['paths'])}")
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        bad, bad_off = dimer_backend(3.0, True), dimer_backend(3.0, False)
+    h_bad = run_cycles(bad, 'sg_gw', 'HF', 2)
+    low = bad.cycle_diagnostics(h_bad, 0).get('start_bse_lowest_triplet')
+    ok &= check('hedin_closed_sums_unstable' in flags_of(bad.numerical_flags) and bad.closed_sums() is None
+                and bad.closed_sums_info.get('start_stable') is False
+                and same(h_bad, run_cycles(bad_off, 'sg_gw', 'HF', 2), 2),
+                'an unstable start (the dimer at U = 3t from HF) sums as with the switch off, bitwise, with its flag',
+                f'the triplet BSE\'s lowest real part {low}')
+    alg = he_backend(56, start='H')
+    n = np.arange(HE_COUNTS['n_fermion'])
+    err = rel(backend_delta_sigma(run_cycles(alg, 'sg_il', 'H', 1), alg, 1, n),
+              Cycle1.from_backend(alg).sigma()(fermion_points(alg, n)))
+    span = alg.closed_sums_info['span']
+    return ok & check(err <= EXACT_TOL and abs(span - np.ptp(alg.e)) == 0 and alg.closed_sums() is not None,
+                      "from 'H' the window is the Hartree levels' and Sigma^(1) matches Cycle1",
+                      f'{err:.1e}, span {span:.4f} Ha')
+
+
+# ---------------------------------------------------------------------------- 7. workers and time reversal
+def check_workers_mirror():
+    ok = True
+    if cpus() < 2:
+        print('  [skip] this process may run on one CPU, and the two-worker check needs two')
+    else:
+        with blas_single_threaded(min_threads=1):
+            algs = [he_backend(56, n_workers=k) for k in (1, 2)]
+            runs = [run_cycles(a, 'sg_gw', 'HF', 2) for a in algs]
+        info = [a.closed_sums_info for a in algs]
+        ok &= check(same(*runs, 2) and info[0]['paths'] == info[1]['paths']
+                    and info[0]['tail_residual'] == info[1]['tail_residual'], 'two workers give one worker\'s run '
+                    'bitwise, with the same path counts and residual', f"paths {dict(info[1]['paths'])}")
+    errs = {}
+    saved = tangents.USE_TRANSFER_SYMMETRY
+    for scheme in ('sg_gw', 'sg_il'):
+        try:
+            mirrored = run_cycles(he_backend(56), scheme, 'HF', 2).sigmas[2].at_grid()
+            tangents.USE_TRANSFER_SYMMETRY = False
+            full = run_cycles(he_backend(56), scheme, 'HF', 2).sigmas[2].at_grid()
+        finally:
+            tangents.USE_TRANSFER_SYMMETRY = saved
+        errs[scheme] = rel(mirrored, full)
+    return ok & check(max(errs.values()) <= MIRROR_TOL, 'the transfers -m filled from +m match the full box with the '
+                      'closed sums', f'{errs}')
+
+
+# ---------------------------------------------------------------------------- 8. the memory model
+def check_memory_model():
+    off = he_backend(56, False)
+    on = he_backend(56)
+    info, g, N = on.closed_sums_info, on.grids, on.ctx.N
+    r, p, rank = info['stepb_columns'], info['tail_nodes'], info['tail_rank']
+    nn = 2 * g.n_vertex
+    fixed = 16 * (p * N ** 4 + (p + rank) * 2 * g.n_fermion * N ** 2)
+    transfer = on._closed_bytes()[0]
+    ok = check(off._closed_bytes() == (0, 0) and on._closed_bytes()[1] == fixed
+               and transfer >= 16 * (3 * r * N * nn + (p + rank) * nn * N ** 2), 'the closed sums\' memory terms: '
+               '0 with the switch off, the formula with it on', f'{transfer / 1e6:.3g} MB per transfer, '
+               f'{fixed / 1e6:.3g} MB fixed on He')
+    peaks = {}
+    for closed, alg in ((False, off), (True, on)):
+        tracemalloc.start()
+        run_cycles(alg, 'sg_gw', 'HF', 2)
+        peaks[closed] = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+    extra = sum(on._closed_bytes())
+    ok &= check(peaks[True] <= peaks[False] + extra, 'a cycle-2 run with the closed sums holds at most the run without '
+                'them plus the model\'s closed-sum terms', f'tracemalloc\'s peaks {peaks[False] / 1e6:.3g} and '
+                f'{peaks[True] / 1e6:.3g} MB, the terms {extra / 1e6:.3g} MB')
+    system, beta = he()
+    small = MatsubaraBackend(system, 'HF', Numerics(hedin=dict(beta=beta, closed_boson_sums=True, m_boson=56,
+                                                               **HE_COUNTS), layout=dict(tile_gb=2e-6)), n_workers=1)
+    blocks = small._tangent_block()
+    err = rel(run_cycles(small, 'sg_gw', 'HF', 2).sigmas[2].at_grid(),
+              run_cycles(he_backend(56), 'sg_gw', 'HF', 2).sigmas[2].at_grid())
+    return ok & check(err <= MIRROR_TOL and blocks == 1, 'step B\'s nodes in blocks of one position (a tile of 2e-6 '
+                      'GB) give the run of one block', f'{err:.1e}')
+
+
+# ---------------------------------------------------------------------------- 9. the quasiparticles
+def check_quasiparticles():
+    on, off, on112 = he_backend(56), he_backend(56, False), he_backend(112)
+    ok = True
+    for scheme in ('sg_gw', 'sg_il'):
+        qp = {}
+        for alg in (on, off, on112):
+            hist = run_cycles(alg, scheme, 'HF', 2)
+            qp[alg] = {n: quasiparticles(alg, hist, n) for n in (1, 2)}
+
+        def shift(a, b, n):
+            return [(x.energy - y.energy) * HARTREE_TO_EV * 1e3 for x, y in zip(qp[a][n], qp[b][n])]
+
+        found = all(q.quasiparticle for q in qp[on][1] + qp[off][1])
+        one = shift(on, off, 1)
+        ok &= check(found and max(map(abs, one)) <= QP_TOL_MEV, f'{scheme}, cycle 1: the HOMO and LUMO with the '
+                    'closed sums against today\'s sums at m_boson = 4 m_vertex', f'{one[0]:+.4f} and {one[1]:+.4f} meV')
+        found = all(q.quasiparticle for q in qp[on][2] + qp[on112][2])
+        two, today = shift(on, on112, 2), shift(on, off, 2)
+        ok &= check(found and max(map(abs, two)) <= QP_TOL_MEV, f'{scheme}, cycle 2: the HOMO and LUMO with the '
+                    'closed sums at m_boson 56 against 112', f'{two[0]:+.4f} and {two[1]:+.4f} meV (today\'s sums at '
+                    f'56 differ by {today[0]:+.3f} and {today[1]:+.3f} meV, not checked)')
+    return ok
+
+
+def run():
+    warnings.simplefilter('ignore')
+    print('-- 1. the sums in closed form')
+    ok = check_closed_sums()
+    print('\n-- 2. exactness')
+    ok &= check_exactness()
+    print('\n-- 3. the O = 0 identity')
+    ok &= check_o0_identity()
+    print('\n-- 4. the grid check')
+    ok &= check_grid()
+    print('\n-- 5. the held-out residual')
+    ok &= check_residual()
+    print('\n-- 6. the paths off')
+    ok &= check_paths_off()
+    print('\n-- 7. workers and time reversal')
+    ok &= check_workers_mirror()
+    print('\n-- 8. the memory model')
+    ok &= check_memory_model()
+    print('\n-- 9. the quasiparticles')
+    ok &= check_quasiparticles()
+    print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
+    return ok
+
+
+def test_hedin_cycles_closed_sums():
+    assert run()
+
+
+if __name__ == '__main__':
+    sys.exit(0 if run() else 1)

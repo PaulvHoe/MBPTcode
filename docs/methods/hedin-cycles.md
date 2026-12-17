@@ -302,6 +302,82 @@ the peak grow by 4 MB (tracemalloc), within the memory model's term for the part
 continuation's amplification of that rounding (see Precision under the IP benchmark): Ne/6-31G's LUMO moved by up to
 0.2 eV between the two codes, as it does on the old code alone when only its summation blocks change.
 
+**The closed boson sums (cost lever 2, 2026-12-17, `Numerics.hedin.closed_boson_sums`, off by default).** A run of up
+to two cycles may sum three of its sums over the boson transfers over every integer m, in place of the boson grid
+|m| ≤ m_boson and a tail model beyond it (`matsubara/dlr.py`): the final self-energy sums' static part beyond the
+grid (the DLR tail, `MatsubaraBackend._three_point_sigma`), the same tail in the self-energy tangent's first term S1
+(the perturbed line G Y G in place of G, Y the direction), and step B, the tangent's terms S2 (the perturbed coupling)
+and S3 (the vertex's tangent) on the start line. Each summand is fitted at a few transfers, the nodes, by a discrete
+Lehmann representation (DLR): poles K(m, x) = tanh(βx/2)/(x − iΩ_m) at real frequencies x in a window |x| ≤ w_max,
+w_max = `HEDIN_DLR_WINDOW` (2) times the span of the start's levels (from `'H'` the Hartree levels'), and the sum
+over every m of each pole against a line's level ξ is known in closed form, β[f(x)f(−ξ) + f(ξ)f(−x)]/(x + iν − ξ)
+with f the Fermi function and ν the line's fermionic frequency. The pivoted QR that picks the frequencies keeps those
+above `HEDIN_DLR_EPS` = 1e-12 of the largest (18 to 20 at the measured windows, Λ = β w_max from 89 to 438), and the
+node weights U = Bn^−T c (Bn the kept columns at the nodes, condition number 1e12 to 4e13, c their closed sums) are
+only ever solved, never inverted. The three sums go together or not at all: at the transfer 0 the tangent is then the
+derivative of the final sums to rounding (8.8e-11 against finite differences at η = 1e-5, as without them), while a
+mix misses by 5e-5 to 1e-4 (the prototype's runs). The backend takes none (it sums as the switch off, bitwise) for
+`w_order` `'1,4'` (S2 is written for W(4,1)), for a run of three cycles (the tangents on cycle 2's Dyson lines are not
+covered, so cycles 1 and 2 of such a run sum without them too), for a start whose static response has passed an
+instability (an eigenvalue of 1 − Kχ(0) of the start's I/L or Γ/W BSE with a negative real part, the triplet's
+too in spatial orbitals, flag `'hedin_closed_sums_unstable'`: its responses carry poles off the real axis, which real
+poles do not hold, checked up to `HEDIN_DIAGNOSTICS_MAX_N` = 40 orbitals), and for a boson grid too small for step B.
+A tangent off the start line in a run that takes them raises `'hedin_closed_sums_mixed'` (none of the schemes'
+runs of up to two cycles does). `closed_sums_info` counts the paths taken (in the parent, so workers do not lose
+them), and `cycle_diagnostics` reports `closed_sums`, `stepb_fit` and `dlr_tail_residual` at n = 0 where the switch
+is on (off, a run reports today's keys).
+
+*Step B's grid.* Step B's summands are pole sums in w and w + O at cycle 2 (O the transfer of the vertex box), and
+its nodes must lie where the summand exists on the grid (S3: |w| ≤ m_boson − |O|, S2: w + O on the grid). It is exact
+only where the grid reaches beyond the shifted family's centre w = −O by about Λ/π transfers, m_boson ≥ 2 m_vertex +
+Λ/π (57 for He/cc-pVDZ at β = 30/gap, 133 for Ar/6-31+G*, so the ratio m_boson = 4 m_vertex with a box of twice the
+span meets it within a count or two). The backend checks this before any tangent (`dlr.stepb_fit`): every candidate
+frequency of the window, in both families of every transfer, summed against the start's levels through the node
+weights and in closed form at `HEDIN_STEPB_CHECK_POINTS` = 8 fermionic indices of the vertex box, must agree to
+`HEDIN_STEPB_FIT_TOL` = 1e-7 of its column's largest sum, else the run takes no closed sums and raises
+`'hedin_closed_sums_grid'` with the smallest m_boson that passes. On He/cc-pVDZ (Λ = 89, m_vertex 14) the check bounds
+step B's own error from 2 to 20 times above it (S2 and S3 against the grid at m_boson 224: 0.14, 5.2e-6, 6.8e-9,
+2.0e-10 and 1.0e-11 at m_boson 28, 40, 52, 64 and 112, the check 1.7, 9.1e-5, 7.5e-8, 2.7e-9 and 2.4e-11), and it
+passes from m_boson 51. At tier B's own grids (6-31+G*, Λ = 209 to 438) it reads 6.7e-9 to 1.6e-8. It costs 2 to 3 s
+there, beside about 1 s for step B's bases, which the tangents need anyway.
+
+*The tail and its check.* The final sums' summand is fitted at nodes among the transfers beyond the vertex box,
+m_vertex < |m| ≤ m_boson, averaged with the fit at the mirrored nodes, so that time reversal holds to rounding (1.3e-14
+against the full box in SG-Γ/W). Its held-out residual (`dlr.TailResidual`: the fit's error at the other transfers
+beyond the box, seen through `HEDIN_DLR_TAIL_PROBES` = 4 fixed rank-one probes, relative to the summand's largest
+value there) is rounding where the summand is a pole sum in the window (1.1e-13 in SG-I/L) and above
+`HEDIN_DLR_TAIL_FIT_TOL` = 1e-5 raises `'hedin_dlr_tail_fit'`. In SG-Γ/W the summand with W^(2) is no pole sum where
+the fermion grid ends near or below the boson grid's end: its residual reads 1.1e-6 on He/cc-pVDZ with the fermion
+grid's highest frequency ν_max = 80 Ha against the boson grid's ω_M = 2π m_boson/β = 27 Ha, 2.6e-3 at ν_max = 19 Ha,
+and 2.7e-5 (flagged) at ω_M = 54 Ha, so keep ν_max well above ω_M (tier B's 80 Ha against about 20 Ha is fine).
+
+*Accuracy.* The closed sums move results by the part of the boson sum that the grid cuts off. On He/cc-pVDZ at
+m_boson 56 (Λ = 89, m_vertex 14) Σ^(1) is within 4.8e-13 of the closed forms of cycle 1 (2.0e-14 from `'H'`), where
+the grid with today's tails misses by 1.1e-2 of its largest value at its worst point (9.6e-4 at the lowest ten), and
+SG-I/L's Σ^(2) is within 8.7e-11 of today's limit (a Richardson step from m_boson 448 and 896) at the lowest ten
+points, 6.7e-8 over all (the step's own error) and 2.0e-12 in its static part. SG-Γ/W's Σ^(2) stays 4.2e-7 from that
+limit at the lowest points and 2.8e-5 at the fermion grid's end, the residual's W^(2). On Ne/6-31G (Λ = 90, m_vertex
+14) SG-I/L's Σ^(2) moves by 4.1e-9 between m_boson 48 and the limit and by 3e-11 at 56, so the accuracy follows step
+B's condition and not a fixed m_boson. At tier B's grids the prototype moved Σ^(1) and Σ^(2) by 6e-3 to 1.8e-2
+relative just beyond ω_M and the cycle-1 HOMO IPs by 0.16 to 0.33 meV against today's sums, the part of the boson sum
+that tier B's records leave out.
+
+*Cost and memory.* At tier B's own grids the prototype, whose Σ the port reproduces (5e-14 in SG-I/L, 2e-10 in SG-Γ/W
+where S2 now takes its own rows), ran cycles 1 and 2 3.4 to 6.0 times faster than the reorderings alone on one worker,
+and 15 to 24 times faster than the code before both (ADA, 2026-12-16). Step B meets its nodes in the engine's tile
+blocks and writes the vertex box's result in place, so a transfer adds only its node weights, 3 r N n_box complex
+numbers for r ≤ 2 rank + 1 node columns, and S1's tail weights, (p + rank) n_box N² (n_box = 2 n_vertex, p the tail's
+nodes, rank its frequencies), and the run holds p N⁴ and (p + rank) 2 n_fermion N² more (`MatsubaraBackend
+._closed_bytes`, in `check_memory`'s model). A cycle-2 run of SG-Γ/W on He/cc-pVDZ held 45.9 MB with them against
+72.5 MB without (tracemalloc), as step B skips the boson grid's chain.
+
+*Reproducibility.* The bases are built once in the parent, so forked workers read them bitwise and runs over 1 and 2
+workers agree bitwise. A pivoted QR may break near ties another way under another BLAS or thread count, which moves
+the nodes and the results by the fits' accuracy (about 1e-9 in S2 and S3, below the grid check's bar): results with
+the closed sums are reproducible across BLAS libraries to that accuracy, not bitwise. Step B's basis keeps a constant
+column beside the poles (`StepBBasis.column_sums`), which sums to the symmetric window's limit −(β/2) tanh(βξ/2)
+and fits the summands' rounding alone, since S2's and S3's summands vanish at large |w|.
+
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
 frequency-dependent self-energy, kept on the one-particle grid. Its *model line* is the same with
@@ -689,7 +765,11 @@ there they return the inverse of a nearly singular matrix, unflagged.
   alone. On He/cc-pVDZ (14 of 15 factors at 1e-4) it moves the cycle-2 HOMO of SG-Γ/W by +0.34 meV and the
   LUMO by +0.05 meV, and 1e-6 moves nothing. The cut leaves the identities of the two routes as they are, and
   the tangent of a Hartree or exchange term is that of its value on the cut factors, so finite differences of
-  the values test the tangents only without a cut. The cutoffs aim at about 10 meV in the self-energy at full
+  the values test the tangents only without a cut. `closed_boson_sums` (`HEDIN_CLOSED_BOSON_SUMS` = False):
+  True sums a run's final self-energy sums' tail and its self-energy tangents' boson sums on the start line over
+  every integer transfer (cost lever 2, see The Matsubara backend), which wants m_boson ≥ 2 m_vertex + Λ/π (Λ =
+  β times twice the span of the start's levels). Left out of the numerics' identity at False, so records of the
+  code before it keep their identity. The cutoffs aim at about 10 meV in the self-energy at full
   coupling. Measured in milestone 3 on dΣ_pp(iν_0), the change of the HOMO's and LUMO's self-energy at the
   lowest Matsubara frequency, cycles 1 and 2 of both SG schemes, on H2/STO-3G, H2/6-31G, He/cc-pVDZ and
   H2O/STO-3G (spatial orbitals, the default β, each scan against its limit from a power-law tail):
@@ -1063,6 +1143,20 @@ the forked workers: the ranges, the children's rows bitwise the serial ones at 1
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
 fork that fails partway killed and reaped.
+`tests/test_hedin_cycles_closed_sums.py` (fast, 29 s) holds the closed boson sums (cost lever 2): a pole column's
+sum over every integer and the tail's pair sums against digamma sums in mpmath (8.4e-16 and 5.9e-14 of the terms'
+scale, a pair of levels split by 0 to 0.1 Ha), Σ^(1) on He/cc-pVDZ at m_boson 56 against the closed forms of cycle 1
+(4.8e-13, 1.1e-2 with the switch off) and SG-I/L's Σ^(2) against today's Richardson limit (8.7e-11 at the lowest ten
+points), the tangent at the transfer 0 against finite differences with and without them (8.8e-11 and 8.5e-11), the
+grid check flagging m_boson = 2 m_vertex with the switch-off run bitwise and step B's nodes on their summands' rows,
+the held-out residual flagging SG-Γ/W at n_fermion 40 (2.6e-3, 1.1e-6 at 165), the paths off bitwise (the default
+and its identity, `w_order` `'1,4'`, three cycles and a later two-cycle run taking them again, an unstable start on
+the Hubbard dimer at U = 3t), the `'H'` start's window, two workers bitwise one, the mirrored transfers against the
+full box (1.3e-14), the memory model's terms with tracemalloc's peak and step B's nodes in blocks of one position,
+and the HOMO and LUMO at m_boson = 4 m_vertex (cycle 1 against the switch off, −0.20 and −0.03 meV, cycle 2 against
+the closed sums at m_boson 112, at most 0.15 meV, within 0.5 meV). Cycle 2 is not checked against the switch off,
+since on He today's sums move its HOMO and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
+instability flags at large m_boson.
 
 `tests/test_hedin_cycles_cycle3.py` (fast, 43 s, milestone 5): stages A to C of cycle 3, its refusals and its
 memory model. Stage A, the tangents of objects built on a vertex with a part on the vertex box (cycle 2's Γ^(2) and

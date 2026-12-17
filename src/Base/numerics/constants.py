@@ -3716,6 +3716,65 @@ HEDIN_TRANSFER_SYMMETRY_TOL = 1e-12
 # Half the spacing keeps the fractions for every pair at Omega != 0, and at Omega = 0 for the levels at least pi / beta
 # apart, whose rounding stays within about 2 (|x| + |nu|) beta / (2 pi) times the direct product's.
 HEDIN_PARTIAL_FRACTION_GAP = 0.5
+# HEDIN_CLOSED_BOSON_SUMS: whether a run of up to two cycles takes the closed boson sums (cost lever 2,
+# Numerics.hedin.closed_boson_sums, the method page's section on them, matsubara/dlr.py): step B's sums S2 and S3 of
+# the self-energy tangent on the start line, S1's tail beyond the boson grid and the final self-energy sums' tail, all
+# summed over every integer transfer from a discrete Lehmann representation of their summands, all three or none. They
+# move results by the part of the boson sum that the grid cuts off (relative 6e-3 to 1.8e-2 of Sigma^(1) and
+# Sigma^(2) just beyond omega_M at tier B's grids, 0.16 to 0.32 meV in cycle 1's HOMO IPs). Off by default
+# (2026-12-17): the results and the numerics' identities of the code before them stay as they were, and a run asks for
+# them (Numerics.hedin.closed_boson_sums = True), which its identity then records.
+HEDIN_CLOSED_BOSON_SUMS = False
+# HEDIN_DLR_EPS, HEDIN_DLR_WINDOW, HEDIN_DLR_PANEL_POINTS, HEDIN_DLR_FINEST: the discrete Lehmann representation of the
+# closed boson sums (dlr.frequencies, dlr.candidates). Its candidates are HEDIN_DLR_PANEL_POINTS Chebyshev points on
+# each dyadic panel from w_max down to HEDIN_DLR_FINEST / beta, mirrored, with 0, w_max = HEDIN_DLR_WINDOW times the
+# span of the start's levels (the poles of cycle 2's summands lie at sums of two level differences at most, so twice
+# the span holds them, and the window's factor leaves room for a span that the start's levels set a little short), and
+# a pivoted QR keeps the candidates whose columns lie above HEDIN_DLR_EPS of the largest. Measured with these values
+# (2026-12-11 to 2026-12-14, the prototypes, Ne/6-31G and He/cc-pVDZ at Lambda = 2 beta span = 89 to 90): Sigma^(1)
+# from the tail within 4.8e-13 (He) and 1.6e-12 (Ne) of the closed forms of cycle 1 at m_boson = 4 m_vertex, SG-I/L's
+# Sigma^(2) within 8.7e-11 of the Richardson limit of the sums on the grid (He), and 18 to 19 frequencies in the
+# tail's basis, 26 to 28 nodes with their mirror images.
+HEDIN_DLR_EPS = 1e-12
+HEDIN_DLR_WINDOW = 2.0
+HEDIN_DLR_PANEL_POINTS = 24
+HEDIN_DLR_FINEST = 1e-8
+# HEDIN_STEPB_FIT_TOL, HEDIN_STEPB_CHECK_POINTS: step B's grid check (dlr.stepb_fit, ClosedSums.reasons). Every
+# candidate frequency of the window, in both families of a transfer, is summed against the start line's levels through
+# step B's node weights and in closed form at HEDIN_STEPB_CHECK_POINTS fermionic indices of the vertex box (with its two
+# innermost), and the largest difference relative to its column's largest sum must stay below HEDIN_STEPB_FIT_TOL at
+# every transfer, else the run takes no closed sum ('hedin_closed_sums_grid'). Calibrated (2026-12-17) against step B's
+# own error, S2 and S3 over every transfer relative to their size against the grid at m_boson 224, on He/cc-pVDZ
+# (SG-I/L, beta = 30 / gap, Lambda 89, m_vertex 14): at m_boson 28, 34, 40, 46, 52, 58, 64 and 112 the check reads 1.7,
+# 1.3e-2, 9.1e-5, 9.8e-7, 7.5e-8, 2.5e-8, 2.7e-9 and 2.4e-11, the error 0.14, 1.4e-3, 5.2e-6, 2.1e-7, 6.8e-9, 1.6e-9,
+# 2.0e-10 and 1.0e-11 (Sigma^(2)'s 6.8e-3 at 28, 9.8e-8 at 40, 1.3e-10 at 58), so the check bounds the error from 2 to
+# 20 times above. 1e-7 passes He from m_boson 51 (the rule m_boson >= 2 m_vertex + Lambda / pi gives 57), where
+# Sigma^(2) is within about 1e-10. At tier B's own grids (6-31+G*, m_boson = 4 m_vertex, Lambda 209 to 438) the check
+# reads 6.7e-9 (Ar), 1.2e-8 (HCl), 1.6e-8 (NH3) and 1.3e-8 (CH4), and it fails at the 3-row rule's smaller grids (9e-2
+# to 30). The check costs 2 to 3 s at those grids, beside 1 s for step B's bases, which the run needs anyway.
+HEDIN_STEPB_FIT_TOL = 1e-7
+HEDIN_STEPB_CHECK_POINTS = 8
+# HEDIN_DLR_TAIL_FIT_TOL, HEDIN_DLR_TAIL_HELD_OUT, HEDIN_DLR_TAIL_PROBES: the held-out residual of the final sums' DLR
+# tail (dlr.TailResidual): the summand beyond the vertex box seen through HEDIN_DLR_TAIL_PROBES fixed rank-one probes,
+# fitted at the tail's nodes and compared at the other transfers beyond the box, of which a grid must leave at least
+# HEDIN_DLR_TAIL_HELD_OUT. Above HEDIN_DLR_TAIL_FIT_TOL a final sum raises 'hedin_dlr_tail_fit'. Calibrated
+# (2026-12-17, He/cc-pVDZ at the counts 165,14,56,14 unless said, beta = 30 / gap): the residual is rounding (1.1e-13)
+# in SG-I/L, whose summands are pole sums, and in SG-Gamma/W's sums without W^(2). With W^(2) it reads 1.1e-6 at
+# n_fermion 165 (nu_max 80 Ha against omega_M 27 Ha), where Sigma^(2) is within 4.2e-7 of today's Richardson limit at
+# the lowest ten points and 2.8e-5 at the fermion grid's end, and 2.6e-3 at n_fermion 40 (nu_max 19 Ha, below omega_M).
+# 1e-5 (the review's value) separates the two. At m_boson 112 (omega_M 54 Ha, nu_max / omega_M = 1.5) it reads 2.7e-5
+# and flags the run, though Sigma^(2) lies no further from the limit there (2.2e-5 over all points against 2.8e-5 at
+# 56): the flag marks a fermion grid that ends too near the boson grid's end, where W^(2) stops being a pole sum.
+HEDIN_DLR_TAIL_FIT_TOL = 1e-5
+HEDIN_DLR_TAIL_HELD_OUT = 8
+HEDIN_DLR_TAIL_PROBES = 4
+# HEDIN_CONFLUENT_PAIR: two model levels closer than this (Hartree) take the slope of the Fermi function in place of its
+# divided difference in a pair weight (Line.model_pair_weights, and the DLR tail's pair sums at the transfer 0,
+# dlr.pair_tau). backend.fermi_difference / (x_b - x_a) is exact to 5.9e-15 relative down to splits of 1e-14 Ha at beta
+# up to 166 / Ha, and the slope in its place is off by beta |x_b - x_a| / 2 relative, 4.2e-11 at a split of 5e-13 Ha and
+# beta 166 (the review of lever 2, 2026-12-16, check_closed_sums.py part 3), so 1e-12 costs at most beta 5e-13
+# relative on the one term. CLOSED_FORMS_CONFLUENT_PAIR mirrors it.
+HEDIN_CONFLUENT_PAIR = 1e-12
 # HEDIN_MEMORY_ARRAYS, HEDIN_MAX_MEMORY_MB: the memory pre-flight of a run of two or more cycles
 # (MatsubaraBackend.check_memory, called by run_cycles before any work) and the threads it allows
 # (transfer_workers, one transfer per thread). The tangent engine builds a transfer's tangents one block of boson
@@ -3745,7 +3804,7 @@ HEDIN_MAX_MEMORY_MB = 4000
 # The closed forms of the Hedin cycles (`SingleReference.HedinCycles.closed_forms`).
 # CLOSED_FORMS_CONFLUENT_PAIR: a pair of start levels whose Matsubara denominator i Omega_m + x_b - x_a is smaller than
 # this (in Hartree) takes the confluent weight -beta f (1 - f), as the backend's model line does
-# (`matsubara.backend.Line.model_pair_weights`, which uses 1e-12). The closed forms must use the same rule to agree
+# (`matsubara.backend.Line.model_pair_weights`, HEDIN_CONFLUENT_PAIR). The closed forms must use the same rule to agree
 # with the backend to rounding: the term lives at Omega_m = 0 alone and is about 1e-5 of P there at the IP panel's
 # beta (beta gap / 2 = 15, kickoff check of 2026-12-07).
 CLOSED_FORMS_CONFLUENT_PAIR = 1e-12

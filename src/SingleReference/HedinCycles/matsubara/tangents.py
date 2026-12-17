@@ -67,8 +67,10 @@ import threading
 import numpy as np
 from scipy.special import expit
 
-from src.SingleReference.HedinCycles.matsubara.backend import (ThreePoint, apply_sandwich, depends_on, sandwich,
-                                                             static_coefficients)
+from src.Base.numerical_flags import flag
+from src.SingleReference.HedinCycles.matsubara import dlr
+from src.SingleReference.HedinCycles.matsubara.backend import (HedinClosedSumsWarning, ThreePoint, apply_sandwich,
+                                                             depends_on, sandwich, static_coefficients)
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
@@ -914,6 +916,11 @@ class Tangents:
             """G(nu + w + shift) for the box's nu and the boson positions pos: (len(pos), n, N, N)."""
             return line_at(G, n[None, :] + self.bosons[pos][:, None] + shift)
 
+        def node_blocks(count):
+            """Slices of count nodes in blocks whose tangent arrays fit the tile, as the chain's (_chain_blocks)."""
+            size = transfer_block_size(self.backend.numerics, 16 * R * ctx.naux * N ** 2)
+            return [slice(s0, min(s0 + size, count)) for s0 in range(0, count, size)]
+
         # the start line, diagonal: its sums take the reordered forms (the docstring's last paragraph)
         start = G.dyn is None and identity_basis(G)
         box_sums, use_fractions = start and 'box_sums' in REORDERINGS, start and 'fractions' in REORDERINGS
@@ -928,10 +935,45 @@ class Tangents:
         self.mirrored = self._mirrored(G, C, gam, tG, Xd)
         ks = [k for k, m in enumerate(self.transfers) if m >= 0] if self.mirrored else list(range(len(self.transfers)))
         fractions = None
+        # the closed boson sums (cost lever 2, MatsubaraBackend.closed_sums): in a run that takes them, S1's tail beyond
+        # the boson grid (dlr.pair_tail) and step B's S2 and S3 (dlr.StepBBasis) on the start line, as its final sums
+        # take the DLR tail, so that the tangent at the transfer 0 stays their derivative
+        closed = self.backend.closed_sums()
+        s1_tail = stepb = False
+        if closed is not None:
+            paths = self.backend.closed_sums_info['paths']
+            if start and Xd is None and not isinstance(t_vertex, BoxVertexTangent):
+                s1_tail, stepb = seeded, dcoupling is not None or t_vertex is not None
+                paths['tangent: closed sums' + (' with step B' if stepb else '')] += 1
+                if stepb:
+                    for k in ks:                # built here, before the workers fork, so that every worker reads them
+                        for kind in ('S2', 'S3'):
+                            closed.stepb(int(self.transfers[k]), kind)
+            else:
+                paths["tangent: today's sums in a run with closed sums"] += 1
+                flag('hedin_closed_sums_mixed', 'a self-energy tangent on a line that the closed boson sums do not '
+                     'cover (a self-energy on the line, its model not in its own basis, or a vertex with a part on the '
+                     'vertex box) in a run whose final sums take them: this tangent sums over the boson grid with '
+                     'today\'s tails, and at the transfer 0 it is the derivative of the final sums to about 1e-4 only',
+                     HedinClosedSumsWarning)
         if seeded:
-            # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
-            edges = {e: sandwich(C[g.boson_index(e)], gam[g.boson_index(e)])
-                     + (sandwich(B, corr[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
+            if s1_tail:
+                # the summand at the tail's nodes, Zt[(b, c), p, (a, d)] = sum_Q C^Q_ab Gam^Q_cd (+ B^Q_ab corr^Q_cd)
+                idx = np.atleast_1d(g.boson_index(closed.tail.nodes))
+                Zt = np.stack([sandwich(C[i], gam[i]) + (sandwich(B, corr[i]) if bare_part else 0) for i in idx])
+                Zt = Zt.transpose(2, 3, 0, 1, 4).reshape(N * N, len(idx), N * N)
+                chunk = min(nn, transfer_block_size(self.backend.numerics, 16 * (2 * mb + 1) * N * N))
+
+                def s1_op(m):
+                    """S1's DLR tail beyond the boson grid at the transfer m as a map in the layout of the partial
+                    fractions, [b, c, nu, a, d] (dlr.pair_tail: the perturbed line's sums beyond the grid at the
+                    tail's nodes, met by the summand there)."""
+                    W1 = dlr.pair_tail(G, n, int(m), closed.tail, chunk)                   # (p, nu, b, c)
+                    return (W1.transpose(2, 3, 1, 0).reshape(N * N, nn, -1) @ Zt).reshape(N, N, nn, N, N)
+            else:
+                # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
+                edges = {e: sandwich(C[g.boson_index(e)], gam[g.boson_index(e)])
+                         + (sandwich(B, corr[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
             # for each nu of the box, the box's frequencies j = nu + w whose w lies on the boson grid
             in_box = [(n[np.abs(n - xx) <= mb], g.boson_index(n[np.abs(n - xx) <= mb] - xx)) for xx in n]
             if use_fractions:
@@ -960,6 +1002,8 @@ class Tangents:
                         kept = {(int(b), int(c)): j for j, (b, c) in enumerate(pairs)}
                         for b, c in np.argwhere(small):
                             S[b, c] = ((W1[:, b] * W0[:, c]).T @ Hp[kept[(int(b), int(c))]]).reshape(nn, N, N)
+                    if s1_tail:
+                        S += s1_op(m)
                     out -= (Ys.reshape(R, N * N) @ S.reshape(N * N, -1)).reshape(R, nn, N, N)
                     del S
                 else:
@@ -971,6 +1015,8 @@ class Tangents:
                         S += _pair_operator(C[sl, None] @ Gwm[:, :, None], Gw[:, :, None] @ gam[sl, None])
                         if bare_part:
                             S += _pair_operator(B[None, None] @ Gwm[:, :, None], Gw[:, :, None] @ corr[sl, None])
+                    if s1_tail:
+                        S += s1_op(m).transpose(2, 3, 0, 1, 4).reshape(nn, N * N, N * N)
                     out -= _apply_pair_operator(S, Ys)
                 # the part on the vertex box, where nu + w = j lies in the box: one map per j
                 if Yd is not None:
@@ -982,12 +1028,14 @@ class Tangents:
                         lhs = U.reshape(-1, N, N, N, N).transpose(1, 4, 0, 2, 3).reshape(N * N, -1)  # (a d, j b c)
                         rhs = Yd[:, j + g.n_vertex].reshape(R, -1).T                                # (j b c, R)
                         out[:, i] -= (lhs @ rhs).reshape(N, N, R).transpose(2, 0, 1)
-                # beyond the grid the perturbed line carries the static direction alone
+                # beyond the grid the perturbed line carries the static direction alone (today's tail, where the closed
+                # sums do not add S1's tail to the map)
                 Yt = to_eig(G, Ys)                                                     # (R, N, N)
-                D = self.backend.tail_pair_weights(G, n, m, mb)                         # (n, N, N)
-                T2 = from_eig(G, Yt[:, None] * D[None])                                # (R, n, N, N)
-                for e in (mb, -mb):
-                    tail -= 0.5j * g.omega(e) * apply_sandwich(edges[e], T2)
+                if not s1_tail:
+                    D = self.backend.tail_pair_weights(G, n, m, mb)                     # (n, N, N)
+                    T2 = from_eig(G, Yt[:, None] * D[None])                            # (R, n, N, N)
+                    for e in (mb, -mb):
+                        tail -= 0.5j * g.omega(e) * apply_sandwich(edges[e], T2)
                 if Xd is not None:
                     # the perturbed line meets the vertex's box part where nu and w lie in the box
                     Dl = self._perturbed(G, Ys, Yd, m, nd)                                 # (nu + w, R, N, N)
@@ -1001,7 +1049,34 @@ class Tangents:
                         tail -= 0.5j * g.omega(e) * part.sum(axis=0)
             hi, lo = min(mb, mb + m), max(-mb, -mb + m)          # the range where dC is known
             edge_c, edge_v, edge_d = {}, {}, {}
-            for src in chain:
+            if stepb:
+                # step B: S2 and S3 over every integer w from their summands at the nodes (dlr.StepBBasis), the node
+                # weights U in place of the line's weights of the box sums, the nodes in blocks that fit the tile. At
+                # every node of S2, w = u + O lies on the grid (its rows), so dcoupling returns every node.
+                for kind, active in (('S2', dcoupling is not None), ('S3', t_vertex is not None)):
+                    if not active:
+                        continue
+                    sb = closed.stepb(int(m), kind)
+                    U = sb.weights(g.beta, x, n + m)                                    # (nodes, N, n)
+                    for sl0 in node_blocks(len(sb.nodes)):
+                        src, Ub = sb.nodes[sl0], U[sl0]
+                        if kind == 'S2':
+                            dst, dC = dcoupling(k, m, src)
+                            for sl in self._wblocks(per_w, len(dst)):
+                                q = dst[sl]
+                                E = np.matmul(dC[sl].transpose(0, 4, 1, 3, 2).reshape(len(q), N, R * N, Q),
+                                              gam[q].transpose(0, 2, 1, 3))
+                                lhs = E.transpose(2, 3, 0, 1).reshape(R * N * N, -1)              # ((R a d), (u b))
+                                out -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(R, N, N, nn).transpose(0, 3, 1, 2)
+                        else:
+                            dV = t_vertex.at(k, src)                                    # (b, R, Q, N, N)
+                            for sl in self._wblocks(per_w, len(src)):
+                                p = src[sl]
+                                E = np.matmul(full[p].transpose(0, 3, 2, 1),
+                                              dV[sl].transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * N))
+                                lhs = E.transpose(2, 3, 0, 1).reshape(N * R * N, -1)              # ((a R q), (w s))
+                                out -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(N, R, N, nn).transpose(1, 3, 0, 2)
+            for src in ([] if stepb else chain):
                 if dcoupling is not None:
                     dst, dC = dcoupling(k, m, src)                                      # dC at the positions dst
                     for e in (hi, lo):
@@ -1051,7 +1126,7 @@ class Tangents:
                         lhs = FG.transpose(1, 3, 0, 2, 4).reshape(nn * N, -1)          # (n a, w Q s)
                         rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * N)       # (w Q s, R q)
                         out -= (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
-            if dcoupling is not None:
+            if dcoupling is not None and not stepb:
                 for e, T, share in end_tails(hi, lo, lambda up, down: self.backend.tail_weights(
                         G, n, hi, -lo, sides=(up, down))):
                     i = g.boson_index(e)
@@ -1064,7 +1139,7 @@ class Tangents:
                     if e in edge_d:                          # the perturbed coupling's tail beyond the box
                         part = (edge_d[e][:, :, None] @ Td[None, None]) @ Xd[j][None]             # (R, Q, n, N, N)
                         tail -= 0.5j * g.omega(e) * part.sum(axis=1)
-            if t_vertex is not None:
+            if t_vertex is not None and not stepb:
                 T = self.backend.tail_weights(G, n + m, mb)
                 for e in (mb, -mb):
                     i = g.boson_index(e)

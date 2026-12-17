@@ -6,6 +6,13 @@ two-point bosons (P, W) and the transfers of every vertex's frequency-independen
 m in [-m_boson, m_boson], and the frequency-dependent part of a vertex on n in [-n_vertex, n_vertex)
 for transfers m in [-m_vertex, m_vertex] (zero outside that box). Outside its grid a line is replaced
 by its model line, the static part of its inverse alone, whose sums are done exactly.
+
+A run with the closed boson sums (Numerics.hedin.closed_boson_sums, matsubara/dlr.py) asks more of the boson grid:
+step B is exact only where m_boson >= 2 m_vertex + Lambda / pi, with Lambda = beta w_max and w_max = HEDIN_DLR_WINDOW
+(2) times the span of the start's levels (57 for He/cc-pVDZ at beta = 30 / gap, 133 for Ar/6-31+G*). The backend
+checks it (dlr.ClosedSums.stepb_fit) and sums with today's tails where it fails, raising 'hedin_closed_sums_grid' with
+the smallest m_boson the check passes. The ratio boson_box_ratio = 4 with a box of twice the span meets it within a
+count or two.
 """
 from dataclasses import dataclass
 

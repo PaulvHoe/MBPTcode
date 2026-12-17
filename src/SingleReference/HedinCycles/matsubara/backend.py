@@ -29,7 +29,20 @@ model line (the static part of a line's inverse), whose sums are exact: densitie
 A static kernel (Hartree and exchange, the start's) makes the BSE a pair-space solve at every bosonic
 frequency. A kernel at fixed form depends on frequency: it acts on a direction as the tangent of its level
 functional at a leaf copy of the line (Kernel.apply), and its BSE is solved by GMRES.
+
+A run of up to two cycles sums its boson sums over every integer transfer where it can (the closed boson sums, cost
+lever 2, MatsubaraBackend.closed_sums and dlr.py): the final self-energy sums' tail beyond the boson grid, and the
+self-energy tangent's S1 tail and step B's S2 and S3 on the start line, all three or none. The named flags:
+- 'hedin_closed_sums_grid': the grid cannot take them (step B's grid check, or too few transfers beyond the vertex box
+  for the DLR tail), and the backend sums over the boson grid with today's tails throughout.
+- 'hedin_closed_sums_unstable': the start's static response has passed an instability (start_bse_lowest below 0), its
+  summands carry poles off the real axis, and the backend sums with today's tails throughout.
+- 'hedin_dlr_tail_fit': a final sum's held-out residual (dlr.TailResidual) above HEDIN_DLR_TAIL_FIT_TOL, a summand
+  that is not a pole sum in the window beyond the vertex box (a fermion grid that ends below the boson grid, for one).
+- 'hedin_closed_sums_mixed': a self-energy tangent on a line that the closed sums do not cover, in a run whose final
+  sums take them (tangents.Tangents._sigma_terms).
 """
+import collections
 import itertools
 import os
 import warnings
@@ -39,11 +52,13 @@ from scipy.sparse.linalg import LinearOperator, gmres
 from scipy.special import expit, psi
 
 from src.Base.numerical_flags import collecting, flag, gathered
-from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_DIAGNOSTICS_MAX_N,
-                                         HEDIN_MAX_MEMORY_MB, HEDIN_MEMORY_ARRAYS, HEDIN_SPIN_SYMMETRY_TOL,
-                                         HEDIN_THERMAL_FACTOR, HEDIN_THERMAL_TOL)
+from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_CONFLUENT_PAIR,
+                                         HEDIN_DIAGNOSTICS_MAX_N, HEDIN_DLR_TAIL_FIT_TOL, HEDIN_MAX_MEMORY_MB,
+                                         HEDIN_MEMORY_ARRAYS, HEDIN_SPIN_SYMMETRY_TOL, HEDIN_THERMAL_FACTOR,
+                                         HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel.threads import resolve_workers
+from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
 
@@ -101,6 +116,10 @@ class HedinBSEWarning(UserWarning):
 
 class HedinThermalWarning(UserWarning):
     """A cycle's line has a level close enough to the chemical potential to be occupied at the run's beta."""
+
+
+class HedinClosedSumsWarning(UserWarning):
+    """The closed boson sums (cost lever 2) are off for a backend, or one of their checks failed in a run."""
 
 
 #: the readings of Sigma_xc = -G W Gamma: '4,1' meets W at the vertex's density end first, '1,4' at the
@@ -209,7 +228,8 @@ class Line:
     def model_pair_weights(self, m):
         """F_ab(Omega_m) = (1/beta) sum_nu 1/((i nu + i Omega - x_a)(i nu - x_b)) for the model levels: the
         difference f_b - f_a (fermi_difference, full relative precision for near and occupied pairs) over
-        i Omega + x_b - x_a, and its confluent limit -beta f (1 - f) (fermi_slope) where that is below 1e-12."""
+        i Omega + x_b - x_a, and its confluent limit -beta f (1 - f) (fermi_slope) where that is below
+        HEDIN_CONFLUENT_PAIR."""
         g = self.ctx.grids
         x = self.x
         iw = 1j * g.omega(m)
@@ -217,7 +237,7 @@ class Line:
         num = fermi_difference(x, g.beta)
         with np.errstate(divide='ignore', invalid='ignore'):
             F = num / den
-        tiny = np.abs(den) < 1e-12
+        tiny = np.abs(den) < HEDIN_CONFLUENT_PAIR
         F[tiny] = np.broadcast_to(fermi_slope(x, g.beta), F.shape)[tiny]
         return F
 
@@ -525,6 +545,71 @@ class MatsubaraBackend:
         self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut), system.spin, B)
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
+        # the closed boson sums (cost lever 2): built here, with the grid check and the start's stability, and taken by
+        # a run of up to two cycles (closed_sums)
+        self._closed, self._run_cycles = None, None
+        self.closed_sums_info = {'paths': collections.Counter(), 'tail_residual': None}
+        if self.numerics.hedin.closed_boson_sums:
+            closed_flags = []
+            with collecting(closed_flags):
+                self._closed = self._build_closed_sums()
+            self.numerical_flags = gathered(flags + closed_flags)
+
+    def _build_closed_sums(self):
+        """The closed boson sums of this backend (dlr.ClosedSums), or None where it sums over the boson grid with
+        today's tails throughout: w_order '1,4' (step B's sum S2 is written for W(4,1)), a grid that fails step B's
+        check or leaves the DLR tail too few transfers beyond the vertex box ('hedin_closed_sums_grid'), or a start
+        whose static response has passed an instability ('hedin_closed_sums_unstable': the smallest real part of an
+        eigenvalue of 1 - K chi(0) of the start's I/L or Gamma/W BSE below 0, in the triplet channel too in spatial
+        orbitals, cycle_diagnostics' start_bse_lowest). Above HEDIN_DIAGNOSTICS_MAX_N orbitals the start's stability
+        is not formed, and the held-out residual of the final sums ('hedin_dlr_tail_fit') is the only guard against a
+        pole off the real axis. The window is set by the start line's levels (from 'H' its Hartree levels)."""
+        info = self.closed_sums_info
+        if self.w_order != '4,1':
+            info['off'] = "w_order '1,4'"
+            return None
+        g = self.grids
+        closed = dlr.ClosedSums(g, self.line0.x, float(np.ptp(self.e)), g.vertex_n)
+        info.update(closed.info)
+        reasons = closed.reasons()
+        if reasons:
+            info['off'] = ' and '.join(reasons)
+            flag('hedin_closed_sums_grid', 'the closed boson sums are off for this backend, which sums over the boson '
+                 'grid with today\'s tails throughout: ' + ' and '.join(reasons), HedinClosedSumsWarning)
+            return None
+        stable = self._start_stable()
+        info['start_stable'] = stable
+        if stable is False:
+            info['off'] = 'an unstable start'
+            flag('hedin_closed_sums_unstable', 'the closed boson sums are off for this backend, which sums over the '
+                 'boson grid with today\'s tails throughout: the start\'s static response has passed an instability '
+                 '(an eigenvalue of 1 - K chi(0) with a negative real part, start_bse_lowest), so its responses carry '
+                 'poles off the real axis, which the closed sums\' real poles do not hold', HedinClosedSumsWarning)
+            return None
+        return closed
+
+    def _start_stable(self):
+        """True where every eigenvalue of 1 - K chi(0) of the start's I/L and Gamma/W BSEs (and of the triplet channel
+        in spatial orbitals) has a positive real part, False where one has passed 0 (_start_bse_spectrum), None above
+        HEDIN_DIAGNOSTICS_MAX_N orbitals, where the spectrum is not formed."""
+        from src.SingleReference.HedinCycles.schemes import start_level
+        S0 = start_level(self, self.start_name)
+        lows = list(self._start_bse_spectrum(S0)[1])
+        if self.ctx.spin == 2:
+            lows += list(self._start_bse_spectrum(S0, True)[1])
+        if any(v is None for v in lows):
+            return None
+        return bool(min(lows) > 0)
+
+    def closed_sums(self):
+        """The closed boson sums of the run in flight (dlr.ClosedSums), or None where it sums over the boson grid with
+        today's tails throughout: Numerics.hedin.closed_boson_sums off, a backend that cannot take them
+        (_build_closed_sums), or a run of three cycles (check_cycles), whose tangents on the Dyson lines of cycle 2 the
+        closed sums do not cover. The final sums take the DLR tail where this is not None, and the self-energy
+        tangent S1's tail and step B on the start line (tangents.Tangents._sigma_terms)."""
+        if self._closed is None or (self._run_cycles is not None and self._run_cycles > 2):
+            return None
+        return self._closed
 
     def _memory_parts(self, cycles=None, fixed_form3=None):
         """The memory model of a run of two or more cycles, in MB: (per transfer, pair maps, box, allowed). From cycle 2
@@ -542,18 +627,45 @@ class MatsubaraBackend:
         of twice its level span). A run of three cycles (the most asked of this backend, check_memory) adds to each
         transfer the arrays of the second-order tangents (second_order.second_order_bytes: (2 m_vertex + 1)
         (2 m_boson + 1) N_aux^3 N^2 complex numbers three times and N_aux^4 twice, among others), which a smaller tile
-        does not shrink. The allowance is this job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
+        does not shrink. A run that takes the closed boson sums (closed_sums) adds their arrays (_closed_bytes): step B
+        meets its nodes in the engine's blocks, so that only its node weights add to a transfer. The allowance is this
+        job's share of a SLURM allocation, else HEDIN_MAX_MEMORY_MB."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
         from src.SingleReference.HedinCycles.matsubara import tangents
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
         bosons = 2 * g.m_boson + 1
         position = naux ** 2 * N ** 2 * 16                     # bytes of one tangent array per boson position
+        closed_transfer, closed_fixed = self._closed_bytes()
         per_transfer = (HEDIN_MEMORY_ARRAYS * self._tangent_block() * position
                         + tangents.sigma_working_bytes(self.numerics, N, naux, 2 * g.n_vertex, bosons)
-                        + self._second_order_bytes(cycles) + self._inner_gmres_bytes(cycles, fixed_form3)) / 1e6
-        pair_maps = (3 * bosons * N ** 4 * 16 + self._fraction_bytes()) / 1e6
+                        + self._second_order_bytes(cycles) + self._inner_gmres_bytes(cycles, fixed_form3)
+                        + closed_transfer) / 1e6
+        pair_maps = (3 * bosons * N ** 4 * 16 + self._fraction_bytes() + closed_fixed) / 1e6
         box = 2 * (2 * g.m_vertex + 1) * naux * 2 * g.n_vertex * N ** 2 * 16 / 1e6    # a tangent's box part, twice
         return per_transfer, pair_maps, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
+
+    def _closed_bytes(self):
+        """The bytes the closed boson sums add (0, 0 where the run in flight takes none, closed_sums), as (per transfer,
+        fixed). Per transfer: step B's node weights and their column sums, three arrays of r N n_box complex numbers
+        (r the most columns of a transfer's basis, n_box = 2 n_vertex), and S1's tail, its node weights W1 (p n_box N^2,
+        p the tail's nodes), its pair sums (rank n_box N^2) and the products of its grid part in chunks of the tile
+        (at most n_box (2 m_boson + 1) N^2). The map that S1's tail adds to the static map is one of the two maps of
+        tangents.sigma_working_bytes. Fixed: the summand at the tail's nodes (p N^4, read by every transfer) and a final
+        sum's node weights and line sums (p and rank times 2 n_fermion N^2). Step B's tangents at the nodes are built in
+        the engine's blocks (HEDIN_MEMORY_ARRAYS of _tangent_block), as the sums on the grid are."""
+        closed = self.closed_sums()
+        if closed is None:
+            return 0, 0
+        from src.SingleReference.HedinCycles.matsubara.tangents import transfer_block_size
+        g, N = self.grids, self.ctx.N
+        n_box, info = 2 * g.n_vertex, closed.info
+        r, p, rank = info['stepb_columns'], info['tail_nodes'], info['tail_rank']
+        grid_part = 16 * n_box * (2 * g.m_boson + 1) * N ** 2
+        per_row = 16 * (2 * g.m_boson + 1) * N ** 2
+        chunk = min(grid_part, per_row * transfer_block_size(self.numerics, per_row))
+        per_transfer = 16 * (3 * r * N * n_box + (p + rank) * n_box * N ** 2) + chunk
+        fixed = 16 * (p * N ** 4 + (p + rank) * 2 * g.n_fermion * N ** 2)
+        return per_transfer, fixed
 
     def _fraction_bytes(self):
         """The bytes of the self-energy tangent's partial fractions on the start line (tangents.fraction_bytes, for the
@@ -671,11 +783,14 @@ class MatsubaraBackend:
     def check_cycles(self, scheme, cycles):
         """Refuse, before any work, the cycles whose tangents the engine does not have: every scheme runs up to cycle 3.
         Cycle 4 differentiates cycle 3's objects: along the map (the SG schemes) a third order with second-order
-        tangents of objects on G^(1), at fixed form (the cycle-based schemes) the kernel of a kernel of a kernel."""
+        tangents of objects on G^(1), at fixed form (the cycle-based schemes) the kernel of a kernel of a kernel. The
+        run's cycles decide whether it takes the closed boson sums (closed_sums)."""
         if cycles > 3:
             raise NotImplementedError(f'the Matsubara backend runs {scheme!r} up to cycle 3: cycle 4 differentiates '
                                       'the objects of cycle 3 (along-map results, or kernels of kernels at fixed form), '
                                       'whose tangents are not written')
+        self._run_cycles = cycles                # the closed boson sums cover runs of up to two cycles (closed_sums)
+        self.closed_sums_info['tail_residual'] = None
 
     # ------------------------------------------------------------------ one-particle
     def zero_self_energy(self):
@@ -1127,7 +1242,10 @@ class MatsubaraBackend:
         vertex as it is stored).
 
         The static part is summed over the boson grid and the frequency-dependent part over the transfer
-        box, and each sum is completed by its tail. The coupling and X side by side,
+        box, and each sum is completed by its tail. In a run that takes the closed boson sums (closed_sums) the static
+        part's tail is the DLR tail: its summand fitted at nodes beyond the vertex box and summed over every transfer
+        beyond the grid (dlr.final_weights), with the fit's held-out residual checked (dlr.TailResidual,
+        'hedin_dlr_tail_fit'). Otherwise: The coupling and X side by side,
         Z(nu; Omega) = sum_Q C^Q(Omega) (x) X^Q(nu; Omega), with G(nu + Omega) to go between them, decays
         as Z_1(nu) / (i Omega). Z_1 is taken from the two ends, (i Omega Z(Omega) + i Omega' Z(Omega')) / 2
         at m = +-M, where the next order cancels, and the rest of the sum is tail_weights. The tail is
@@ -1141,14 +1259,38 @@ class MatsubaraBackend:
         def static(m):
             return vertex.static_at(m) if vertex.bare else vertex.correction_at(m)
 
+        has_static = vertex.bare or vertex.static is not None
+        closed = self.closed_sums() if has_static else None
+        W, at_node, check = None, {}, None
+        if closed is not None:
+            # the DLR tail: the line's sums beyond the grid as node weights, met by the summand at the tail's nodes
+            W = dlr.final_weights(G, n, closed.tail)
+            at_node = {int(v): p for p, v in enumerate(closed.tail.nodes)}
+            check = dlr.TailResidual(closed.tail, ctx.N)
+        if has_static:
+            self.closed_sums_info['paths']['final sum: ' + ("today's tail" if closed is None else 'DLR tail')] += 1
         for m in g.boson_m:
             C, Gm = coupling(m), G.at(n + m)
-            out -= apply_sandwich(sandwich(C, static(m)), Gm)            # sum_Q C^Q G(nu + Omega) X^Q
+            Z = sandwich(C, static(m))
+            p = at_node.get(int(m))
+            out -= apply_sandwich(Z, Gm if p is None else Gm + W[p])         # sum_Q C^Q G(nu + Omega) X^Q
+            if check is not None:
+                check.add(m, Z)
             d = vertex.dyn_at(m)
             if d is not None:
                 out[box] -= ((C[:, None] @ Gm[box][None]) @ d).sum(axis=0)
         out = out / g.beta
-        if vertex.bare or vertex.static is not None:
+        if check is not None:
+            residual = check.value(g.beta)
+            info = self.closed_sums_info
+            info['tail_residual'] = max(residual, info['tail_residual'] or 0.0)
+            if residual > HEDIN_DLR_TAIL_FIT_TOL:
+                flag('hedin_dlr_tail_fit', f'a final self-energy sum\'s DLR tail misses its held-out transfers by '
+                     f'{residual:.2g} (HEDIN_DLR_TAIL_FIT_TOL = {HEDIN_DLR_TAIL_FIT_TOL:g}): its summand beyond the '
+                     f'vertex box is not a pole sum in the window there (a fermion grid that ends below the boson '
+                     f'grid, nu_max {g.nu(g.n_fermion - 1):.3g} Ha against omega_M {g.omega(g.m_boson):.3g} Ha, or a '
+                     f'pole outside the window or off the real axis)', HedinClosedSumsWarning)
+        elif has_static:
             M = g.m_boson
             T = self.tail_weights(G, n, M)
             for s in (M, -M):
@@ -1254,6 +1396,11 @@ class MatsubaraBackend:
                         active space, whose singlet TDHF Casida problem has omega^2 = -4.0e-4 Ha^2 in the FCI
                         split): -0.032 for the I/L BSE and -0.66 in the triplet channel, against +0.30 to +0.48 on
                         NaCl and H2O in 6-31G.
+        closed_sums, stepb_fit, dlr_tail_residual  (n = 0, only where Numerics.hedin.closed_boson_sums is on, so that a
+                        run with the switch off reports today's keys) whether the run took the closed boson sums
+                        (closed_sums), step B's grid check on this backend's grid (the largest relative error of its
+                        test columns, dlr.stepb_fit, None where the sums were not built), and the largest held-out
+                        residual of the run's final sums' DLR tail (dlr.TailResidual, None without them).
 
         The BSE of a kernel at fixed form (the cycle-based schemes) is solved by GMRES, and its spectrum is not
         formed."""
@@ -1268,6 +1415,10 @@ class MatsubaraBackend:
             out['start_bse_min'], out['start_bse_lowest'] = self._start_bse_spectrum(S0)
             if s == 2:
                 out['start_bse_min_triplet'], out['start_bse_lowest_triplet'] = self._start_bse_spectrum(S0, True)
+            if self.numerics.hedin.closed_boson_sums:
+                info = self.closed_sums_info
+                out['closed_sums'] = self.closed_sums() is not None
+                out['stepb_fit'], out['dlr_tail_residual'] = info.get('stepb_fit'), info['tail_residual']
             return out
         out['sigma_change'] = float(np.abs(hist.sigmas[n].at_grid() - hist.sigmas[n - 1].at_grid()).max())
         if n < len(hist.hartree_lines):

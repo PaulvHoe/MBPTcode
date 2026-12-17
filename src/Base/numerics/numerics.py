@@ -76,7 +76,7 @@ from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTIO
 from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER,
                                          HEDIN_BSE_TOL, HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_CONTINUATION,
                                          HEDIN_QP_CONTINUATIONS, HEDIN_QP_PADE_POINTS,
-                                         HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL)
+                                         HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL, HEDIN_CLOSED_BOSON_SUMS)
 from src.Base.numerics.constants import (ORBITAL_MULTIPLIER_MAX_ITER,
                                          ORBITAL_MULTIPLIER_RESIDUAL_TOL,
                                          ORBITAL_MULTIPLIER_TOL)
@@ -513,7 +513,10 @@ class HedinNumerics:
     Coulomb factor, a fraction in (0, 1) cuts the factors of every response (the kernels, the polarizabilities and
     the screening, the vertex's sources and every tangent) to those whose eigenvalue of the integrals' (pq),(rs)
     matrix is above it times the largest, while the start line and the values of the Hartree and exchange
-    self-energies keep all of them (MatsubaraBackend, leading_factors).
+    self-energies keep all of them (MatsubaraBackend, leading_factors). closed_boson_sums: whether a run of up to two
+    cycles sums its final self-energy sums' tail and the self-energy tangent's boson sums on the start line over every
+    integer transfer (cost lever 2, matsubara/dlr.py), False by default (HEDIN_CLOSED_BOSON_SUMS): results move by
+    the part of the boson sum that the grid cuts off, and False reproduces the code before them.
     """
     beta: Optional[float] = None
     beta_gap: float = HEDIN_BETA_GAP
@@ -533,6 +536,7 @@ class HedinNumerics:
     qp_pade_points: int = HEDIN_QP_PADE_POINTS
     qp_continuation: str = HEDIN_QP_CONTINUATION
     factor_cut: Optional[float] = None
+    closed_boson_sums: bool = HEDIN_CLOSED_BOSON_SUMS
 
     def __post_init__(self):
         def finite_positive(value):
@@ -564,6 +568,8 @@ class HedinNumerics:
         if self.qp_pade_points < 4:
             raise ValueError(f'hedin.qp_pade_points={self.qp_pade_points!r}: at least 4 (the stability check fits '
                              f'half of them)')
+        if not isinstance(self.closed_boson_sums, bool):
+            raise ValueError(f'hedin.closed_boson_sums={self.closed_boson_sums!r}: True or False')
         if self.qp_continuation not in HEDIN_QP_CONTINUATIONS:
             raise ValueError(f'hedin.qp_continuation={self.qp_continuation!r} not in {HEDIN_QP_CONTINUATIONS}')
         if ((self.n_vertex is not None and self.n_fermion is not None and self.n_vertex > self.n_fermion)
@@ -803,7 +809,8 @@ IDENTITY_EXCLUDED = (('isdf', 'runtime_radii'),)
 # is the identity at that default
 IDENTITY_AT_DEFAULT_OMITTED = (('isdf', 'test_set'), ('isdf', 'pivot_points'),
                               ('solvent', 'loop_force_fraction'),
-                              ('scf', 'test_set'), ('scf', 'pivot_points'))
+                              ('scf', 'test_set'), ('scf', 'pivot_points'),
+                              ('hedin', 'closed_boson_sums'))
 # fields that are no declaration of their own, with the one value every
 # object holds and the identity is hashed at; a record naming one at that
 # value is read without it, at any other value refused (the orbital-response solve's tolerances are the scf section's
@@ -908,9 +915,19 @@ class Numerics:
                 values[section].pop(name)
         for section, name, held in IDENTITY_RETIRED:
             values[section][name] = held
+
+        def at_default(section):
+            # a later section's default without its fields left out at
+            # their default (hedin.closed_boson_sums), so that a section at
+            # its default stays out of the identity as before them
+            default = asdict(SECTIONS[section]())
+            for omitted_section, name in IDENTITY_AT_DEFAULT_OMITTED:
+                if omitted_section == section:
+                    default.pop(name)
+            return default
         return record_hash({name: values[name] for name in IDENTITY_FIELDS
                             if name not in LATER_SECTIONS
-                            or values[name] != asdict(SECTIONS[name]())})
+                            or values[name] != at_default(name)})
 
     def solved_for_the_loop(self, solver):
         """This Numerics with the state solver a solvation loop drives --
