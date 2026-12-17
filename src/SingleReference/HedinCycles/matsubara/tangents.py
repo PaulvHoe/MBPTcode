@@ -43,7 +43,8 @@ Five exact reorderings (cost lever 1, 2026-12-11, REORDERINGS) cut the work wher
 line, which is diagonal (g_b(nu) = 1/(i nu - x_b)), the self-energy tangent's sums with a perturbed coupling or a vertex
 tangent contract the Coulomb factors once per boson frequency before the line meets them, and its static direction's
 map splits the product of its two lines into partial fractions, so that its sums over w run once per call and not once
-per transfer (Tangents._sigma_terms, _static_fractions). A static vertex's tangent solves A^-1 K first where the
+per transfer (Tangents._sigma_terms, _static_fractions), in blocks of boson frequencies sized by their own arrays
+(fraction_block_bytes) so that each block is one matrix product. A static vertex's tangent solves A^-1 K first where the
 triangles bring more right-hand sides (Tangents._solve_vertex), a static kernel applied to the pair propagator of the
 vertex it solves is read as that vertex's tangent (the BSE's fixed point, Tangents._apply_kernel), and a triangle asked
 for twice in a row is computed once (Tangents.triangle). Each keeps the code before it where its premise fails.
@@ -144,6 +145,32 @@ def fraction_bytes(N, n_box, m_vertex, pairs, bosons):
     for the `pairs` pairs of fraction_pairs, pairs n_b N^2 for the n_b = `bosons` boson frequencies. The backend's
     memory model adds them to the fixed part (MatsubaraBackend._memory_parts)."""
     return 16 * ((2 * n_box + 2 * m_vertex) * N ** 4 + pairs * bosons * N ** 2)
+
+
+#: the arrays per boson frequency, each of N^4 complex numbers, for which the static map's build on the start line
+#: (Tangents._static_fractions) sizes its blocks of boson frequencies: H_w and the bare part's product added to it
+FRACTION_BUILD_ARRAYS = 2
+
+
+def fraction_block_bytes(N):
+    """The bytes per boson frequency of the static map's build on the start line (Tangents._static_fractions):
+    FRACTION_BUILD_ARRAYS arrays of N^4 complex numbers (H_w and the bare part's product added to it) and one level's
+    copy of H_w, N^3. _sigma_terms gives the build blocks of the most frequencies whose arrays fit
+    Numerics.layout.tile_gb (transfer_block_size), so that each block adds into J_c and J_b in one matrix product.
+    Blocks sized by a transfer's products (SIGMA_PRODUCT_ARRAYS, until 2026-12-17) held one frequency at the IP
+    panel's tier B grids, where every frequency streamed the whole of J_c and J_b through memory: 12.3 s at Ar's grid
+    and 239 s at NH3's, against 1.4 s and 16.6 s at 64 frequencies per block, with J_c and J_b the same to 3e-15
+    relative."""
+    return 16 * (FRACTION_BUILD_ARRAYS * N ** 4 + N ** 3)
+
+
+def fraction_build_bytes(numerics, N, bosons):
+    """The bytes of one block of the static map's build (Tangents._static_fractions): fraction_block_bytes(N) per
+    boson frequency, for the most frequencies that fit Numerics.layout.tile_gb (one at least, all `bosons` at most).
+    The block lives while J_c and J_b fill, before the transfers, and the backend's memory model counts it with them
+    (MatsubaraBackend._fraction_bytes)."""
+    per_w = fraction_block_bytes(N)
+    return per_w * min(bosons, transfer_block_size(numerics, per_w))
 
 
 class LineTangent:
@@ -878,8 +905,9 @@ class Tangents:
 
         On the start line (no self-energy part, its model's eigenvectors the identity), G(nu) = diag g(nu) with
         g_b(nu) = 1/(i nu - x_b), and the sums take two exact reorderings (REORDERINGS). The static direction's map
-        comes from partial fractions whose sums over w run once per call ('fractions', _static_fractions), n_box N^4
-        per transfer to assemble it where the direct product costs n_box n_b N_aux N^4. The sums with dC and dGam
+        comes from partial fractions whose sums over w run once per call ('fractions', _static_fractions, in blocks of
+        their own, fraction_block_bytes), n_box N^4 per transfer to assemble it where the direct product costs
+        n_box n_b N_aux N^4. The sums with dC and dGam
         contract the factors first ('box_sums'), E[w, b, (R a), d] = sum_Q dC^{RQ}_ab(w) Gam^Q_bd(w) (and
         E'[w, s, a, (R q)] = sum_Q full^Q_as(w) dGam^{RQ}_sq(w)), which the line then meets over (w, b),
         N_aux^2 N^3 + n_box N_aux N^3 per boson frequency in place of n_box N_aux^2 N^3."""
@@ -977,7 +1005,8 @@ class Tangents:
             # for each nu of the box, the box's frequencies j = nu + w whose w lies on the boson grid
             in_box = [(n[np.abs(n - xx) <= mb], g.boson_index(n[np.abs(n - xx) <= mb] - xx)) for xx in n]
             if use_fractions:
-                fractions = self._static_fractions(G, C, gam, corr, bare_part, blocks,
+                # the build's own blocks (fraction_block_bytes), tens of frequencies where the products' hold one
+                fractions = self._static_fractions(G, C, gam, corr, bare_part, self._wblocks(fraction_block_bytes(N)),
                                                    [int(self.transfers[k]) for k in ks], weights)
                 Jc, Jb, first, pairs, Hp = fractions
                 gap, everywhere = fraction_gap(g.beta), np.arange(len(self.bosons))
@@ -1179,7 +1208,8 @@ class Tangents:
         where the direct product sums over w at every transfer (n_box n_b N_aux N^4). The pairs whose denominator can
         fall below fraction_gap(beta) (fraction_pairs: the diagonal and levels closer than the gap, at Omega = 0) keep
         the direct product there, from their rows of H, kept here. J_c and J_b are built in the layout the transfers
-        read, one block of boson frequencies (blocks) at a time, so that no copy of them is made. weights(nf, pos) gives
+        read, one block of boson frequencies (blocks) at a time, so that no copy of them is made, and each block adds
+        into them in one matrix product (_sigma_terms sizes the blocks by fraction_block_bytes). weights(nf, pos) gives
         g_b(nu + w) at the fermionic indices nf and the boson positions pos, (len(pos), N, len(nf)). Returns J_c, J_b,
         the first fermionic index of J_b, the kept pairs (b, c) in row-major order and their rows of H,
         [pair, w, (a, d)].

@@ -302,6 +302,18 @@ the peak grow by 4 MB (tracemalloc), within the memory model's term for the part
 continuation's amplification of that rounding (see Precision under the IP benchmark): Ne/6-31G's LUMO moved by up to
 0.2 eV between the two codes, as it does on the old code alone when only its summation blocks change.
 
+Since 2026-12-17 the partial fractions' sums over the boson frequencies run in blocks of their own, the most
+frequencies whose arrays fit the tile at `tangents.fraction_block_bytes` = 16 (2 N⁴ + N³) bytes per frequency (the
+product of the coupling and the vertex at one frequency, the bare part's product added to it, and one level's copy).
+Before, they took a transfer's blocks, sized by its products, which hold one frequency at the IP panel's tier B grids,
+so that every frequency streamed the whole of the two summed maps through memory. On synthetic inputs of tier B's
+sizes the build fell from 10.4 s to 1.4 s at Ar's grid and from 25.5 s to 3.5 s at HCl's (the workstation, one
+thread), and on ADA from 239 s to 16.6 s at NH3's (64 frequencies to a block). That is about 3 % of a run at Ar and 4
+to 9 % at NH3 and CH4 on one worker, and more with workers, since the build runs in the parent before the transfers
+fork (about 16 % at Ar with 16 workers). The summed maps agree with the one-frequency build to 2e-15 relative, so
+results change at rounding, and the IPs carry the continuation's amplification of it as above. The block adds at most
+the tile to the memory model's partial fractions (0.10 GB more peak footprint at Ar's grid).
+
 **The closed boson sums (cost lever 2, 2026-12-17, `Numerics.hedin.closed_boson_sums`, off by default).** A run of up
 to two cycles may sum three of its sums over the boson transfers over every integer m, in place of the boson grid
 |m| ≤ m_boson and a tail model beyond it (`matsubara/dlr.py`): the final self-energy sums' static part beyond the
@@ -867,7 +879,8 @@ frequency exceeds it, 0.85 GB a transfer on MgO/6-31G at the IP benchmark's box)
 boson frequency (the start line's, and a line with a frequency-dependent self-energy's map and its part beyond the
 model), the self-energy tangent's partial fractions on the start line, which every transfer reads
 (`tangents.fraction_bytes`: (4 n_vertex + 2 m_vertex) N⁴ complex numbers, and N² per boson frequency for each pair of
-start levels that keeps the direct product, since 2026-12-14), and a tangent's part on the vertex box twice ((2
+start levels that keeps the direct product, since 2026-12-14, with one block of their build, at most the tile,
+`tangents.fraction_build_bytes`, since 2026-12-17), and a tangent's part on the vertex box twice ((2
 m_vertex + 1) N_aux 2 n_vertex N² complex numbers), against the job's SLURM share, else `HEDIN_MAX_MEMORY_MB` = 4000.
 A run of three cycles adds to each transfer the second-order tangents' arrays (`second_order.second_order_bytes`) and,
 for the cycle-based schemes, the inner BSE's (`MatsubaraBackend._inner_gmres_bytes`), and a refused run leaves the
@@ -1117,7 +1130,7 @@ self-energy change (1.0e-10 from `'H'`, 1.5e-12 from `'HF'`), the net charge of 
 changing at λ⁴ and λ⁶ (extrapolated slopes 1.97, 3.97, 4.00 and 6.00), `other_hartree` keeping the screening, and
 the refusals.
 
-`tests/test_hedin_cycles_speedups.py` (fast, 19 s): the contractions as matrix products against einsum, the
+`tests/test_hedin_cycles_speedups.py` (fast, 24 s): the contractions as matrix products against einsum, the
 cut keeping the leading eigen-directions of the integrals (H2O/6-31G, 77 to 53 factors at 1e-4, to 1e-15), the cut
 on the responses only (He/cc-pVDZ: the start's levels and Σ^(0) bitwise those without the cut and no flag,
 cycle 1 the same through both routes to 1e-16, and the grid-edge gap of 3.6e-7 between SG-Γ/W without its lag
@@ -1137,8 +1150,11 @@ cycle 2 with all five against none and each alone against none to 1e-12 (measure
 H2/6-31G from both starts, each run taking its reorderings), the partial fractions with degenerate pairs and pairs
 1.001 times the gap apart (He/cc-pVDZ at β = 2.79 / Ha, 3.1e-15), the fallbacks bitwise (the cycle-based Γ/W kernel on
 the dimer from `'H'`, and the TDHF vertex's tangent along one direction on H2/6-31G), engines made and released in turn
-never handed another's triangle, and the memory model's partial fractions, which a run without the mirror holds
-exactly. `tests/test_processes.py` (fast, 2 s) holds
+never handed another's triangle, the partial fractions built in blocks of one, seven and all boson frequencies
+against each other on random inputs (8.9e-16) and a run's build in the blocks of `tangents.fraction_block_bytes` (two
+frequencies where a transfer's products take one, at a tile of 2e-5 GB), and the memory model's partial fractions
+with one block of their build, the fractions themselves held exactly by a run without the mirror.
+`tests/test_processes.py` (fast, 2 s) holds
 the forked workers: the ranges, the children's rows bitwise the serial ones at 1 to 3 workers, a child that fails in
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a

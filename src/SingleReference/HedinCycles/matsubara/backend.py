@@ -622,7 +622,8 @@ class MatsubaraBackend:
         of a line with a frequency-dependent self-energy), counted with the self-energy tangent's partial fractions on
         the start line, which every transfer reads (tangents.fraction_bytes: (4 n_vertex + 2 m_vertex) N^4 complex
         numbers, and n_b N^2 for each pair of start levels that keeps the direct product, tangents.fraction_pairs, with
-        'fractions' in tangents.REORDERINGS), and a tangent's part on the vertex box, (2 m_vertex + 1)
+        'fractions' in tangents.REORDERINGS, and one block of their build, tangents.fraction_build_bytes, at most the
+        tile), and a tangent's part on the vertex box, (2 m_vertex + 1)
         N_aux 2 n_vertex N^2 complex numbers, is held twice (its sums and the result, 10 GB each on MgO/6-31G at a box
         of twice its level span). A run of three cycles (the most asked of this backend, check_memory) adds to each
         transfer the arrays of the second-order tangents (second_order.second_order_bytes: (2 m_vertex + 1)
@@ -669,14 +670,16 @@ class MatsubaraBackend:
 
     def _fraction_bytes(self):
         """The bytes of the self-energy tangent's partial fractions on the start line (tangents.fraction_bytes, for the
-        pairs of start levels that keep the direct product, tangents.fraction_pairs), 0 without 'fractions' in
-        tangents.REORDERINGS."""
+        pairs of start levels that keep the direct product, tangents.fraction_pairs), with one block of their build
+        (tangents.fraction_build_bytes, freed before the transfers but held while the fractions fill), 0 without
+        'fractions' in tangents.REORDERINGS."""
         from src.SingleReference.HedinCycles.matsubara import tangents
         if 'fractions' not in tangents.REORDERINGS:
             return 0
-        g = self.grids
+        g, N, bosons = self.grids, self.ctx.N, 2 * self.grids.m_boson + 1
         pairs = int(tangents.fraction_pairs(self.line0.x, g.beta).sum())
-        return tangents.fraction_bytes(self.ctx.N, 2 * g.n_vertex, g.m_vertex, pairs, 2 * g.m_boson + 1)
+        return (tangents.fraction_bytes(N, 2 * g.n_vertex, g.m_vertex, pairs, bosons)
+                + tangents.fraction_build_bytes(self.numerics, N, bosons))
 
     def _second_order_bytes(self, cycles=None):
         """The second-order tangents' bytes per transfer (second_order.second_order_bytes) for a run of `cycles` cycles

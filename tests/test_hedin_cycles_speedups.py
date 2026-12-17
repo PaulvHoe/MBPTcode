@@ -64,16 +64,21 @@ tangents.REORDERINGS). Checks 4, 7 and 8 run with the reorderings, as every run 
    vertex's tangent along one direction (R N_aux <= N^2, the solve in the old order, K chi as the column scaling).
    Engines made and released in turn get their own triangle at m = 0, never the previous engine's (the review of
    2026-12-14, B.2), a second call shares the first's result and a third or one after release() computes it again.
-   The memory model counts the partial fractions (tangents.fraction_bytes, 0 without them), and a run without the
-   mirror holds exactly that.
+   The partial fractions' build takes blocks of its own (tangents.fraction_block_bytes, 2026-12-17): on random inputs
+   J_c, J_b and the kept rows of H from blocks of one, seven and all boson frequencies agree to MIRROR_TOL, and on
+   H2/6-31G at a tile of 2e-5 GB a run gives the build blocks of two frequencies, where a transfer's products take
+   one. The memory model counts the partial fractions (tangents.fraction_bytes, 0 without them) with one block of
+   their build (tangents.fraction_build_bytes, the build's largest block), and a run without the mirror holds exactly
+   the fractions.
 
-Run: python tests/test_hedin_cycles_speedups.py (19 s on one BLAS thread with the reorderings, two forked workers for a
+Run: python tests/test_hedin_cycles_speedups.py (24 s on one BLAS thread with the reorderings, two forked workers for a
 few seconds of it), or under pytest.
 """
 import contextlib
 import copy
 import os
 import sys
+import types
 import warnings
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -104,7 +109,7 @@ IDENTITY_TOL = 1e-12
 #: (measured 1.8e-9 against 2.9e-6, 6e-4 of it)
 LAG_SHIFT_FRACTION = 0.01
 #: the mirrored transfers and the blocks of boson frequencies against the full box and one block, relative (rounding:
-#: measured up to 5.6e-15 and 2e-16)
+#: measured up to 5.6e-15 and 2e-16, and 8.9e-16 for the partial fractions' build in blocks on random inputs)
 MIRROR_TOL = 1e-13
 #: the contractions as matrix products against einsum on random arrays, relative (measured 6.6e-16 and 1.4e-15)
 CONTRACTION_TOL = 1e-12
@@ -649,6 +654,62 @@ def check_shared_triangle():
                  f'{stale} stale of 50, sharing as described {rules}')
 
 
+def check_fraction_blocks():
+    """The partial fractions' build in blocks of its own (tangents.fraction_block_bytes): the same J_c, J_b and kept
+    rows of H from any blocks, and a run's blocks those that fit the tile by fraction_block_bytes."""
+    rng = np.random.default_rng(3)
+    N, Q, n_vertex, m_boson, m_vertex, beta = 6, 5, 3, 20, 3, 12.0
+    bosons, n = np.arange(-m_boson, m_boson + 1), np.arange(-n_vertex, n_vertex)
+    nb = len(bosons)
+
+    def cplx(*shape):
+        return rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    x = np.sort(rng.uniform(-1.5, 2.5, N))
+    x[3] = x[2]                                                 # a degenerate pair, which keeps the direct product
+    B = rng.standard_normal((Q, N, N))
+    C, gam = cplx(nb, Q, N, N), cplx(nb, Q, N, N)
+
+    def weights(nf, pos):
+        """g_b(nu + w) on the start line at the fermionic indices nf and boson positions pos, (len(pos), N, len(nf))."""
+        iv = 1j * (2 * (nf[None, :] + bosons[pos][:, None]) + 1) * np.pi / beta
+        return 1.0 / (iv[:, None, :] - x[None, :, None])
+    engine = types.SimpleNamespace(ctx=types.SimpleNamespace(B=B, N=N), bosons=bosons,
+                                   g=types.SimpleNamespace(vertex_n=n, beta=beta))
+    builds = {}
+    for size in (1, 7, nb):
+        blocks = [slice(s, min(s + size, nb)) for s in range(0, nb, size)]
+        builds[size] = Tangents._static_fractions(engine, types.SimpleNamespace(x=x), C, gam, gam - B[None], True,
+                                                  blocks, list(range(m_vertex + 1)), weights)
+    one = builds[1]
+    worst = max(relative(b[i], one[i]) for b in builds.values() for i in (0, 1, 4))
+    same = all(b[2] == one[2] and np.array_equal(b[3], one[3]) for b in builds.values()) and len(one[3]) > N
+    ok = check(worst < MIRROR_TOL and same, 'the partial fractions built in blocks of one, seven and all boson '
+               'frequencies agree (J_c, J_b and the kept rows of H)', f'{worst:.1e} relative, {len(one[3])} pairs kept')
+    # a run gives the build the blocks that fit the tile by fraction_block_bytes, more than a transfer's products take
+    h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
+    got, spy = [], Tangents._static_fractions
+
+    def recording(self, *args):
+        got.append([sl.stop - sl.start for sl in args[5]])
+        return spy(self, *args)
+    Tangents._static_fractions = recording
+    try:
+        alg = _cycle2(h2, 'HF', 'sg_gw', tile=2e-5)[2]
+    finally:
+        Tangents._static_fractions = spy
+    g, N = alg.grids, alg.ctx.N
+    nb = 2 * g.m_boson + 1
+    size = tangents.transfer_block_size(alg.numerics, tangents.fraction_block_bytes(N))
+    products = tangents.transfer_block_size(alg.numerics, 16 * N * N * 2 * g.n_vertex * alg.ctx.naux
+                                            * tangents.SIGMA_PRODUCT_ARRAYS)
+    want = [min(size, nb - s) for s in range(0, nb, size)]
+    return ok & check(bool(got) and all(b == want for b in got) and size > products,
+                      "a run gives the partial fractions' build the blocks that fit the tile by "
+                      "tangents.fraction_block_bytes, more frequencies than a transfer's products take",
+                      f'H2/6-31G at a tile of 2e-5 GB: {len(got)} build(s) in {len(want)} blocks of {size} '
+                      f'frequencies, the products {products}')
+
+
 def check_fraction_memory():
     h2 = molecule('H 0 0 0; H 0 0 0.74', '6-31g', 'H2/6-31G')
     alg = MatsubaraBackend(h2, 'HF', Numerics(hedin=MIRROR_GRIDS.section()), n_workers=1)
@@ -656,16 +717,19 @@ def check_fraction_memory():
     bosons = 2 * g.m_boson + 1
     pairs = int(tangents.fraction_pairs(alg.line0.x, g.beta).sum())
     expected = 16 * ((4 * g.n_vertex + 2 * g.m_vertex) * N ** 4 + pairs * bosons * N ** 2)
+    per_w = 16 * (2 * N ** 4 + N ** 3)                         # the build's H, the bare part's product and one copy
+    build = per_w * min(bosons, tangents.transfer_block_size(alg.numerics, per_w))
     model = alg._fraction_bytes()
     with reorderings(ALL_REORDERINGS - {'fractions'}):
         off = alg._fraction_bytes()
-    in_parts = alg._memory_parts()[1] == (3 * bosons * N ** 4 * 16 + expected) / 1e6
-    held = []
+    in_parts = alg._memory_parts()[1] == (3 * bosons * N ** 4 * 16 + expected + build) / 1e6
+    held, largest = [], []
     spy = Tangents._static_fractions
 
     def holding(self, *args):
         out = spy(self, *args)
         held.append(out[0].nbytes + out[1].nbytes + out[4].nbytes)
+        largest.append(max(sl.stop - sl.start for sl in args[5]))
         return out
     saved = tangents.USE_TRANSFER_SYMMETRY
     Tangents._static_fractions = holding
@@ -677,10 +741,13 @@ def check_fraction_memory():
         Tangents._static_fractions = spy
         tangents.USE_TRANSFER_SYMMETRY = saved
     exact = len(held) == 2 and held[0] < expected and held[1] == expected
-    return check(model == expected and off == 0 and in_parts and exact, 'the memory model counts the partial '
-                 'fractions (0 without them), and a run without the mirror holds exactly that',
-                 f'{expected / 1e6:.3g} MB on H2/6-31G ({pairs} pairs kept), held {[h / 1e6 for h in held]} MB with '
-                 f'and without the mirror')
+    block = bool(largest) and max(largest) * per_w == build
+    return check(model == expected + build and off == 0 and in_parts and exact and block, 'the memory model counts the '
+                 'partial fractions with one block of their build (0 without them), the build\'s largest block is the '
+                 'model\'s, and a run without the mirror holds exactly the fractions',
+                 f'{expected / 1e6:.3g} MB on H2/6-31G ({pairs} pairs kept) and a block of {build / 1e6:.3g} MB '
+                 f'({max(largest, default=0)} frequencies), held {[h / 1e6 for h in held]} MB with and without the '
+                 f'mirror')
 
 
 def run():
@@ -706,6 +773,7 @@ def run():
     ok &= check_fraction_pairs()
     ok &= check_fallbacks()
     ok &= check_shared_triangle()
+    ok &= check_fraction_blocks()
     ok &= check_fraction_memory()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
