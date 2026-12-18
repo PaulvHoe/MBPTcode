@@ -77,8 +77,10 @@ ZERO_MODE_BELOW = 1e-12
 #: Ha. A closed shell's lowest triplet forced to 0.0 against it forced to
 #: ULPS_OFF, whose frequency-independent denominators then move by a few
 #: ulps (eqp, eqp_lin and SigC): 1.1e-14 measured (H2's evPA eqp_lin; LiH
-#: 3.3e-16 at most).
-CLOSED_ZERO_MODE_GAP = 1e-12
+#: 3.3e-16 at most), and 1.3e-12 for H2's evPA eqp_lin on ADA's Linux nodes
+#: (OpenBLAS, two threads), whose rounding the evPA roots magnify as they do
+#: for Z below.
+CLOSED_ZERO_MODE_GAP = 1e-11
 #: Z there, absolute: 1.4e-13 (H2) and 1.1e-11 (LiH) measured in evPA, whose
 #: roots at the iterated energies magnify a few ulps of Sigma's slope, 1e-14
 #: at most in FLEX and osPA (bitwise, linearized).
