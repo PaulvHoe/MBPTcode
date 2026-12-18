@@ -120,6 +120,60 @@ of -(ij|W0|ab) is 4 Σ_kc (ab|kc)(kc|ij) / (ε_c - ε_k), the same integrals as
 that ring term. A root whose renormalization factor is not positive raises the named flag
 `'second_order_bse_zeta_nonpositive'`.
 
+## Without the paper's approximation (ii): `l1='L1'`
+
+The paper's kernel replaces the first cycle's response L^(1) by L_0^(2) before
+differentiating (its approximation (ii)). `l1='L1'` keeps L^(1). The kernel is then the
+particle-hole projection of δΣ_c^(1)/δG with Σ_c^(1) = i v G Ξ^(1) L^(1)[G]. It is
+`FirstCycleKernel` in `src/SingleReference/LinearResponse/first_cycle_kernel.py`.
+L^(1) is TDHF for the rule 'v', or the static BSE with W0 for the screened rules,
+evaluated at the energies `eps`. Approximations (i), (iii) and (iv) stay. L^(1) takes
+the Tamm-Dancoff switch of the quasiparticle sequence (`qp_tda`, else `tda`). In the TDA
+its bosons have Y = 0 and the rest of the kernel is unchanged. The blocks of L^(1)'s
+kernel between vo and ov pairs reach the kernel only through the bosons, so this is the
+exact derivative of the first cycle whose response drops those blocks.
+
+The kernel has the paper's terms with the bosons of L^(1) (TDHF poles and amplitudes
+instead of bare pairs). It also has three- and two-boson terms from the derivative of
+the ladder inside L^(1). With the kernel of L^(1) set to zero it is the paper's kernel
+exactly. The triplet kernel needs the triplet bosons of L^(1).
+
+With L^(1) kept the kernel is not symmetric, because Σ_c^(1) has v at one end and
+Ξ^(1) at the other, and B depends on ω. The code averages each block with its mirror,
+the kernel of the transposed self-energy: A(ω) = [A+(ω) + A-(-ω)]/2 and
+B(ω) = [B1(ω) + B2(-ω)]/2. In the L_0 limit this is the paper's (T + T̃)/2. The code
+then symmetrizes as for the paper's kernel.
+
+The rule '2sosex' is 2 avg(K_V = v - W0) - avg(K_V = v - v_x), with L^(1) the GW
+sequence's static BSE response in both terms. dBSE(2) adds B's frequency dependence,
+Xᵀ[B(Ω) - B(0)]Y + Yᵀ[B(-Ω) - B(0)]X, and its slopes. Both come from one form,
+zᵀM(ω)z = XᵀA(ω)X + YᵀA(-ω)Y + XᵀB(ω)Y + YᵀB(-ω)X, taken at Ω and at Ω ± `DYN_STEP`
+for the slope by central differences. The kernel is linear in its seed, so
+`FirstCycleKernel.form` evaluates it on the single seed Z = Σ_jb (X_jb e_bj + Y_jb e_jb)
+(`FirstCycleKernel.apply`), twice per frequency for the mirror average, and never
+builds the blocks.
+
+```python
+res = second_order_bse(mf, eps='Sigma_TDHF@L_TDHF', kernel='v', l1='L1')
+```
+
+The kernel costs O(o⁴v⁴ + n²o²v³) per frequency and holds the four-index integrals in
+memory.
+On one thread that is 0.5 s for H2O/cc-pVDZ and 23 s for N2/aug-cc-pVDZ. The static
+BSE(2) evaluates it once (twice for '2sosex'). One general seed costs about
+O(n²(ov)²), 0.1 s for N2/aug-cc-pVDZ (214 times less than the whole kernel), and a
+dBSE(2) root takes six of them (twelve for '2sosex', which share their slot-independent
+part). `l1='L1'` refuses a subset of `channels` and `rings=False`.
+
+`tests/test_first_cycle_kernel.py` checks five things:
+
+* the L_0 limit against `SecondOrderKernel` for the three rules;
+* the kernel against the Hedin-cycles backend's exact cycle-2 kernel from (HF), on
+  H2/6-31G (singlet and triplet) and H2O/STO-3G;
+* dBSE(2) in the L_0 limit against `dynamical_correction`;
+* the general seed (`apply`, `form`) against the four blocks it replaces, on H2O/6-31G;
+* dBSE(2) through the forms against the whole-kernel route it replaced.
+
 The kernel itself, `SecondOrderKernel` in
 `src/SingleReference/LinearResponse/second_order_kernel.py`, takes any orbital
 energies and returns A(2)(ω), dA(2)/dω and B(2), or the quadratic forms
