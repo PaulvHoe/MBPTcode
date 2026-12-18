@@ -330,6 +330,12 @@ LAYERS = {
     # the RPA downfolding builds on the response machinery and GW; its driver
     # reaches the methods through a registry, so the whole package sits here
     'src.EffectiveHamiltonian.Downfolding': 2.6,
+    # the Hedin cycles build on GW's quasiparticle selection, the FCI vertex
+    # split on ADC's Lanczos solver and the screened tadpole on the split, so
+    # all three sit with the methods built on GW
+    'src.SingleReference.HedinCycles': 2.6,
+    'src.SingleReference.GW.fci_vertex_split': 2.6,
+    'src.SingleReference.GW.screened_tadpole': 2.6,
     'src.fragments': 2.7,
     'src.gradients': 3.0,                               # the method-neutral core
     'src.gradients.rpa': 3.1,                           # the RPA screening GW-BSE is built on
