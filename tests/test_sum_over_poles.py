@@ -6,8 +6,8 @@ and any disagreement is an error in the contour algebra of one of them -- the
 convolution closed in the half plane free of the propagator pole
 (`sum_over_poles`) against the integral-plus-residues split
 (`contour_deformation`). A model screening also makes the failure mode testable:
-put omega beyond the lowest auxiliary pole and the denominators of Eq. (25)
-become resonant, which is the one thing no M repairs.
+put omega beyond the lowest auxiliary pole and the denominators of the pole
+sum become resonant, which is the one thing no M repairs.
 
 The physics gate at the end is the same comparison on water, where the fit is
 not exact and the residual is the compression error.
@@ -29,6 +29,7 @@ from src.SingleReference.GW.sum_over_poles import (compressible, fit_poles,
                                                    qp_energy_sop, sigma_sop,
                                                    sigma_sop_slope, sop_from_wc)
 from src.gradients.gwbse.sum_over_poles_adjoint import sigma_sop_backward
+from tests.molecules import WATER_ROUNDED
 
 EPS = np.array([-0.90, -0.62, -0.35, 0.18, 0.44, 0.83, 1.25, 1.70])
 NOCC = 3
@@ -151,7 +152,7 @@ def test_adjoint_is_the_transpose_of_the_fit():
 
 
 def test_the_wall_is_the_swept_poles_and_nothing_else():
-    """Eq. (27) separates; the obvious alternatives do not.
+    """The pole condition separates; the obvious alternatives do not.
 
     Calibrated against benzene/cc-pVDZ at M = 8, where the compression
     reproduces CD to 0.07 meV on every state with no swept pole beyond the gap
@@ -167,7 +168,7 @@ def test_the_wall_is_the_swept_poles_and_nothing_else():
     deep = -1.5                                   # below every occupied level
     ok, reach = compressible(deep, EPS, NOCC)
     assert not ok and reach > 1.0, reach
-    with pytest.warns(RuntimeWarning, match='Eq. \\(27\\)'):
+    with pytest.warns(RuntimeWarning, match='pole condition'):
         sigma_sop(deep, model_amplitudes(), POLES, EPS, NOCC)
 
 
@@ -177,7 +178,7 @@ def test_resonant_denominator_is_refused():
     Moving omega far away from every orbital energy makes the model safer, not
     more dangerous -- at 1.4 Ha below the lowest occupied level the clearance is
     0.14, comfortably inside the guard. What kills it is omega one auxiliary
-    pole away from an orbital, where a denominator of Eq. (26) passes through
+    pole away from an orbital, where a pole-sum denominator passes through
     zero and the sum is dominated by one term of a model that only ever had an
     envelope to offer.
     """
@@ -211,7 +212,7 @@ def test_water_frontier_against_contour_deformation(n_poles, tol_mev):
     from src.SingleReference.GW.contour_deformation import (qp_energy_cd,
                                                             wc_explicit)
     from src.Base.orbital_spaces import ov_energies
-    mol = gto.M(atom='O 0 0 0.117; H 0 0.757 -0.468; H 0 -0.757 -0.468',
+    mol = gto.M(atom=WATER_ROUNDED,
                 basis='cc-pvdz', verbose=0)
     mf = scf.RHF(mol).density_fit().run(conv_tol=1e-10)
     eps = np.asarray(mf.mo_energy, float)

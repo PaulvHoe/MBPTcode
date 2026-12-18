@@ -68,8 +68,9 @@ from src.environments.solvent_screening import SolventScreening
 from src.Base.utils.parallel.simulated_comm import run_simulated
 from src.SingleReference.ADC.eeADC import ee_fold, ee_r_sigma_df, ee_ri_fold
 from src.SingleReference.ADC.eeADC.solve import solve_ee_adc
-from tests.adc_common import H2CO, WATER_ORIGIN, check, df_rhf_converged, rhf_df
+from tests.adc_common import H2CO, WATER_ORIGIN, check, df_rhf_converged, rhf_df, ee_numerics
 from tests.pins import RECORDING_BLAS, matches
+from src.Base.numerics.numerics import Numerics
 
 
 def check_operator(mf):
@@ -132,10 +133,10 @@ def check_solves(mf):
     mol = mf.mol
     for spin in ee_ri_fold.SPINS:
         e, Z, res = solve_ee_adc(mf, level='adc2', spin=spin, nroots=3, fold=True,
-                                 frozen=1, auxbasis='cc-pvdz-ri', conv_tol=1e-9,
+                                 frozen=1, auxbasis='cc-pvdz-ri', numerics=ee_numerics(conv_tol=1e-9),
                                  return_fold=True)
         er, _ = solve_ee_adc(mf, level='adc2', df=True, spin=spin, nroots=3,
-                             frozen=1, auxbasis='cc-pvdz-ri', conv_tol=1e-9)
+                             frozen=1, auxbasis='cc-pvdz-ri', numerics=ee_numerics(conv_tol=1e-9))
         d = float(np.abs(e - er).max()) * HARTREE_TO_EV
         ok &= check(d < 1e-8 and res.converged.all() and
                     np.all((res.t1 > 0) & (res.t1 <= 1)),
@@ -151,7 +152,7 @@ def toluene(atom, basis):
     mol = gto.M(atom=atom, basis=basis, verbose=0)
     env = SolventScreening(mol, solvent='toluene')
 
-    return mol, env, env.mean_field(mol, df_rhf_converged)
+    return mol, env, env.mean_field(mol, df_rhf_converged, Numerics())
 
 
 def pyscf_tda_pcm(mf, eps_optical, spin, nroots):
@@ -180,9 +181,9 @@ def check_cis_pcm():
     for spin in ee_ri_fold.SPINS:
         ref = pyscf_tda_pcm(mf, env.eps, spin, 4)
         e1, _ = solve_ee_adc(mf, level='adc1', df=True, spin=spin, nroots=4,
-                             environment=env, conv_tol=1e-9)
+                             environment=env, numerics=ee_numerics(conv_tol=1e-9))
         e2, _ = solve_ee_adc(mf, level='adc1', spin=spin, nroots=4, fold=True,
-                             environment=env, conv_tol=1e-9, dense_limit=0)
+                             environment=env, numerics=ee_numerics(conv_tol=1e-9, dense_limit=0))
         d1 = float(np.abs(e1 - ref).max()) * HARTREE_TO_EV
         d2 = float(np.abs(e2 - ref).max()) * HARTREE_TO_EV
         ok &= check(d1 < 1e-6 and d2 < 1e-6,
@@ -190,7 +191,7 @@ def check_cis_pcm():
                     f'full {d1:.1e} eV, tiled {d2:.1e} eV')
         if spin == 'triplet':
             e0, _ = solve_ee_adc(mf, level='adc1', df=True, spin=spin, nroots=4,
-                                 conv_tol=1e-9, environment=NoEnvironment())
+                                 numerics=ee_numerics(conv_tol=1e-9), environment=NoEnvironment())
             ok &= check(float(np.abs(e0 - e1).max()) * HARTREE_TO_EV < 1e-8,
                         'triplet: no transition reaction field')
     return ok
@@ -202,7 +203,7 @@ def check_adc2_pcm():
     mol, env, mf = toluene(H2CO, 'aug-cc-pvdz')
     gas = rhf_df(H2CO, 'aug-cc-pvdz')
     kw = dict(level='adc2', nroots=2, frozen=2, auxbasis='aug-cc-pvdz-ri',
-              conv_tol=1e-8)
+              numerics=ee_numerics(conv_tol=1e-8))
     for spin in ee_ri_fold.SPINS:
         ef, _ = solve_ee_adc(mf, spin=spin, fold=True, environment=env, **kw)
         er, _ = solve_ee_adc(mf, spin=spin, df=True, environment=env, **kw)
@@ -229,9 +230,9 @@ def check_adc2_pcm():
 
 def check_gas_default(mf):
     """Check 7."""
-    a, _ = solve_ee_adc(mf, level='adc2', df=True, spin='singlet', nroots=2)
+    a, _ = solve_ee_adc(mf, level='adc2', df=True, spin='singlet', nroots=2, numerics=Numerics())
     b, _ = solve_ee_adc(mf, level='adc2', df=True, spin='singlet', nroots=2,
-                        environment=NoEnvironment())
+                        environment=NoEnvironment(), numerics=Numerics())
     # two solves: the same roots to a few ulp, not bitwise
     return check(matches(a, b, RECORDING_BLAS, quantity='root'),
                  'gas phase: NoEnvironment is the default')
@@ -253,7 +254,7 @@ def check_refusals(mf):
     ]
     for label, exc, kw in cases:
         try:
-            solve_ee_adc(mf, **kw)
+            solve_ee_adc(mf, **kw, numerics=Numerics())
             ok &= check(False, f'{label} raises')
         except exc as err:
             ok &= check(True, f'{label} raises', str(err)[:60])
@@ -300,19 +301,6 @@ def check_ranks(mf):
     return ok
 
 
-class _RankStub:
-    """Get_rank/Get_size of one rank, for a build that only asks its place."""
-
-    def __init__(self, rank, size):
-        self.rank, self.size = rank, size
-
-    def Get_rank(self):
-        return self.rank
-
-    def Get_size(self):
-        return self.size
-
-
 def check_split_bvv(mf):
     """Check 10."""
     ok = True
@@ -325,9 +313,11 @@ def check_split_bvv(mf):
     wvv = np.concatenate([whole.bvv(c, p0, p1) for c, (p0, p1) in enumerate(
         ee_ri_fold.aux_chunks(whole.naux, whole.nv, 1)[0])], axis=1)
     chunks, owners = ee_ri_fold.aux_chunks(whole.naux, whole.nv, 3, width)
-    for r in range(3):
-        part = ee_ri_fold.bare_factors(mol, mf, auxbasis='cc-pvdz-ri',
-                                       comm=_RankStub(r, 3), aux_chunk=width)
+    # the build is a collective over the ranks (the fit on rank 0's metric
+    # factor), so the three ranks run together, simulated
+    parts = run_simulated(lambda comm: ee_ri_fold.bare_factors(
+        mol, mf, auxbasis='cc-pvdz-ri', comm=comm, aux_chunk=width), 3)
+    for r, part in enumerate(parts):
         mine = [c for c, o in enumerate(owners) if o == r]
         # each chunk built again on the rank: to a few ulp
         same = (part.Bvv is None and sorted(part.bvv_chunks) == mine and all(

@@ -33,18 +33,22 @@ from src.photophysics.declaration import DeclarationRefused
 from src.photophysics.records import StageRefused
 from src.photophysics.stages import run_tadf, vertical
 from tests.photophysics_cases import declaration, run_at_r0, run_in
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
 #: meV: the continuation against the pole model on one declaration.
 CONTINUATION_VS_SOP_MEV = 3.0
 #: The continuation on a set declared by kind (the command line's default set
 #: is adaptive, which the continuation refuses).
-PADE = ('--residues', 'pade', '--qp-states', 'admitted')
+PADE = ('--residues', 'pade', '--qp-states', 'admitted', '--no-qp-hamiltonian')
 #: The comparison's declaration: one density-fitted mean field for both.
 SHARED = ('--basis', 'aug-cc-pvdz', '--scf', 'df', '--qp-states', 'admitted',
-          '--outside-scissor', 'curve')
+          '--outside-scissor', 'curve',
+          # the continuation solves every member alone, and the pole model it
+          # is compared with does the same: the diagonal scheme D
+          '--no-qp-hamiltonian')
 #: Water on a per-element basis, the factors and the ISDF-K mean field each on
 #: 400 pivoted AO-product points.
-WATER = 'O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59'
+WATER = WATER_AT_ORIGIN_COARSE
 HYBRID = ('--system', 'water', '--atom', WATER, '--basis', 'cc-pvdz',
           '--basis-for', 'O=aug-cc-pvdz', '--scf', 'isdf', '--scf-grid', 'G3',
           '--isdf-test-set', 'ao_products', '--pivot-points', '400',
@@ -104,7 +108,7 @@ def test_a_walk_stage_is_refused_before_any_scf(tmp_path, stages):
 def test_the_declaration_refuses_what_the_continuation_does_not_carry():
     with pytest.raises(DeclarationRefused, match='scheme-b-eq'):
         declaration(*PADE, '--environment', 'toluene', '--solvent-scheme',
-                    'scheme-b-eq', '--scf', 'df', '--qp-states', 'frontier',
+                    'scheme-b-eq', '--scf', 'df', '--qp-states', 'admitted',
                     '--no-qp-hamiltonian')
     with pytest.raises(DeclarationRefused, match='hamiltonian'):
         declaration(*PADE, '--qp-hamiltonian')

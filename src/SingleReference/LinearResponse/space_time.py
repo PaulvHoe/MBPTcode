@@ -50,6 +50,16 @@ rows (re-associated, the one reduced sum of the sweep), and chi0(i.nu) is
 accumulated on those rows with the serial elementwise update, so every row of
 chi0 is the serial update of its proj rows, bitwise.
 
+Grid tiles: the factors themselves are whole on no rank when the sweep runs
+on fixed grid tiles (`grid_factor_tiles`, `polarizability_tile_rows`): each
+(tau point, p tile) item holds its p rows while every q tile streams past
+from its owner, so a rank holds its tiles and one pass's working set, which
+falls with the rank count. The tiles are set by the grid and the budget, not
+by the rank count, so each item is the same calls at every rank count; the
+static screening adds the items in tile order along a chain of the ranks
+holding them and is the one-rank W bit for bit, while the GW chi0
+reduce-scatters the ranks' partials as above.
+
 `three_index_slice`, `b_block` and `three_index_ov` sit here for the same
 reason: one bra state's pair density, an arbitrary index block and the
 particle-hole block are the forward halves of the three-index chain, read by
@@ -79,19 +89,25 @@ from typing import NamedTuple
 
 import numpy as np
 
-from src.Base.numerics.constants import (BYTES_PER_GB, DEFAULT_TAU_TARGET,
+from src.Base.numerics.constants import (DEFAULT_TAU_TARGET,
                                          ISDF_SQUARE_TILE_ROWS, ISDF_TILE_GB)
 from src.Base.numerical_flags import flag
-from src.Base.factorization.sliced_factors import SlicedFactors
+from src.Base.factorization.sliced_factors import column_tiles
+from src.Base.numerics.numerics import Numerics, numerics_or_default
+from src.Base.utils.parallel.memory import fits
 from src.Base.utils.parallel.mpi_grid import (agreement, allgather_rows,
                                               contiguous_block, current_comm,
                                               exchange_rows, ordered_chain_sum,
                                               ordered_sum, partition,
                                               reduce_scatter_rows, reduce_sum)
+from src.Base.utils.parallel.mpi_grid import exchange_blocks
 from src.Base.utils.grids.time_frequency import (TimeFrequencyGrid,
-                                                 minimax_points_for_accuracy)
+                                                 minimax_points_for_accuracy,
+                                                 refuse_frequency_axis)
 from src.Base.orbital_spaces import (get_occ_virt_indices,
                                      particle_hole_window, transition_range)
+from src.Base.factorization.factor_storage import (grid_rows, grid_size,
+                                                   is_sliced, whole_shape)
 
 
 @dataclass(frozen=True)
@@ -240,15 +256,18 @@ class ProjRows:
         out[self.r0:self.r1] = own
         return allgather_rows(out, self.comm)
 
-    def blocks(self, cosft_wt, tile_gb, freq_indices=None, live=3):
+    def blocks(self, cosft_wt, tile_gb, freq_indices=None, live=3, team=1):
         """`FrequencyBlock` for every serial block of the frequency axis, or
         with owners for every round of it, on every rank and in the same
         order, since every rank holds rows of every frequency.
 
-        freq_indices: this rank's frequencies, the round-robin `partition`;
-        each is gathered whole to it alone, by rounds (`_rounds`): one
-        exchange hands each rank its frequency of the round, so every owner
-        factorizes at once. None gives every rank every frequency, gathered to
+        freq_indices: this rank's frequencies, the round-robin `partition`
+        (`team_frequencies` with `team`); each is gathered whole to it
+        alone, by rounds (`_rounds`): one exchange hands each owner its
+        frequency of the round, so every owner factorizes at once. team:
+        the round's j-th frequency goes to rank j * team, so that the
+        team - 1 ranks after an owner are free to help it
+        (`team_frequencies`); 1 is the round-robin owner. None gives every rank every frequency, gathered to
         all. Every rank transforms its rows of the whole serial block, one
         auxiliary row at a time, so a frequency's rows are the same bits
         whoever owns it.
@@ -258,11 +277,11 @@ class ProjRows:
         spans = frequency_blocks(nfreq, self.naux, tile_gb, live=live)
         if freq_indices is not None and size > 1:
             mine = sorted(int(k) for k in np.atleast_1d(freq_indices))
-            if mine != list(partition(nfreq, rank, size)):
+            if mine != team_frequencies(nfreq, rank, size, team):
                 raise ValueError('proj(tau) by rows routes each frequency to '
-                                 'its round-robin owner; this rank was '
-                                 f'handed {mine}')
-            yield from self._rounds(cosft_wt, spans)
+                                 'its owner (`team_frequencies`); this rank '
+                                 f'was handed {mine}')
+            yield from self._rounds(cosft_wt, spans, team)
             return
         nrows, empty = self.r1 - self.r0, np.empty((0, self.naux))
         for k0, k1 in spans:
@@ -278,9 +297,9 @@ class ProjRows:
             rows = None
             yield FrequencyBlock(block, None, block, chi0)
 
-    def _rounds(self, cosft_wt, spans):
-        """`FrequencyBlock` for every round of the frequency axis: rank j
-        owns the round's j-th frequency, which is its round-robin one.
+    def _rounds(self, cosft_wt, spans, team=1):
+        """`FrequencyBlock` for every round of the frequency axis: rank
+        j * team owns the round's j-th frequency (`team_frequencies`).
 
         Each serial block is transformed with the serial call, as `blocks`
         does, and its rows wait in `ready` until their round; one exchange
@@ -292,7 +311,7 @@ class ProjRows:
         nrows, empty = self.r1 - self.r0, np.empty((0, self.naux))
         todo, ready = iter(spans), {}
         serial = SerialFolds(spans)
-        for rnd in frequency_rounds(cosft_wt.shape[0], size):
+        for rnd in frequency_rounds(cosft_wt.shape[0], size // team):
             while not all(k in ready for k in rnd):
                 k0, k1 = next(todo)
                 block = list(range(k0, k1))
@@ -303,14 +322,15 @@ class ProjRows:
                 send[j * nrows:(j + 1) * nrows] = ready[k]
             for k in rnd:
                 ready.pop(k, None)
-            ks = rnd[rank:rank + 1]
+            owners = [j * team for j in range(len(rnd))]
+            ks = [k for k, owner in zip(rnd, owners) if owner == rank]
             chi0 = np.empty((len(ks), self.naux, self.naux))
-            exchange_rows(send, round_ranges(len(rnd), nrows, size),
+            exchange_rows(send, slot_ranges(owners, nrows, size),
                           chi0[0] if ks else empty,
                           [b if ks else (0, 0) for b in self.bounds],
                           self.comm)
             send = None
-            yield FrequencyBlock(rnd, list(range(len(rnd))), ks, chi0, serial)
+            yield FrequencyBlock(rnd, owners, ks, chi0, serial)
 
     def fold(self, cosft_wt, fb):
         """self += sum_{k in fb.block} cosft_wt[k, :] fb.chi0(k), on this
@@ -326,7 +346,7 @@ class ProjRows:
             rows = np.empty((len(fb.block) * nrows, self.naux))
             exchange_rows(fb.chi0[0] if fb.ks else empty,
                           [b if fb.ks else (0, 0) for b in self.bounds], rows,
-                          round_ranges(len(fb.block), nrows, size), self.comm)
+                          slot_ranges(fb.owners, nrows, size), self.comm)
             for j, k in enumerate(fb.block):
                 fb.serial.take(k, rows[j * nrows:(j + 1) * nrows])
             for (k0, k1), blk in fb.serial.whole():
@@ -414,7 +434,7 @@ class ProjRows:
 def tile_rows(M, tile_memory_gb, per_row_bytes):
     """Grid rows per tile so that `per_row_bytes` x rows fits in
     tile_memory_gb: at least one row, at most all M of them."""
-    return max(1, min(M, int(tile_memory_gb * BYTES_PER_GB / max(per_row_bytes, 1))))
+    return fits(tile_memory_gb, per_row_bytes, cap=M)
 
 
 def square_tile_rows(rows):
@@ -476,7 +496,7 @@ def split_branches(X, eps, nocc, mu=None, branches=None):
         mu = particle_hole_window(eps, nocc)[2]
     if branches is not None:
         X_o, X_v = branches
-    elif isinstance(X, SlicedFactors):
+    elif is_sliced(X):
         X_o, X_v = X.branches(occ, virt)
     else:
         X_o, X_v = np.ascontiguousarray(X[:, occ]), np.ascontiguousarray(X[:, virt])
@@ -703,25 +723,37 @@ def polarizability_rows_sweep(X_o, X_v, e_o, e_v, D, tau_points, comm=None,
 
 
 def chi0_frequency_rows(X, D, eps, nocc, grid, mu=None, comm=None,
-                        tile_memory_gb=ISDF_TILE_GB, branches=None):
+                        tile_memory_gb=ISDF_TILE_GB, tiles=None):
     """chi0(i.omega) held by auxiliary rows, `ProjRows` over the frequency
     axis: this rank's rows of every frequency, (nfreq, r1 - r0, naux).
 
-    The M^2 sweep is split over grid-row tiles as well as tau points
-    (`polarizability_rows_sweep`); each point's proj rows are folded in with
-    `chi0_imaginary_frequency`'s own update, elementwise, so a rank's chi0
-    rows are the serial update of the reduced proj rows bitwise and no rank
-    holds a whole (naux, naux) slice of chi0. Serially it is
-    `chi0_imaginary_frequency`, bitwise.
+    The M^2 sweep is split over grid-row tiles as well as tau points; each
+    point's proj rows are folded in with `chi0_imaginary_frequency`'s own
+    update, elementwise, so a rank's chi0 rows are the serial update of the
+    reduced proj rows bitwise and no rank holds a whole (naux, naux) slice of
+    chi0.
 
-    X: the MO collocation or `SlicedFactors`, whose two branches
-    `split_branches` gathers whole once (or `branches`, as split there); D
-    whole. comm: None is `current_comm()`.
+    With `tiles` (`grid_factor_tiles`), or X as `SlicedFactors`, the sweep
+    runs on the fixed grid tiles (`polarizability_tile_rows`): a rank holds
+    its tiles of X and D and never either array whole. Otherwise X and D are
+    whole, the tiles are the serial kernel's (`polarizability_rows_sweep`)
+    and serially it is `chi0_imaginary_frequency`, bitwise. comm: None is
+    `current_comm()`.
     """
     comm = current_comm() if comm is None else comm
     size = 1 if comm is None else comm.Get_size()
     rank = 0 if comm is None else comm.Get_rank()
-    X_o, X_v, e_o, e_v, _, _, _ = split_branches(X, eps, nocc, mu, branches)
+    if tiles is None and is_sliced(X):
+        tiles = grid_factor_tiles(X, D, eps, nocc, mu, comm,
+                                  layout_numerics(tile_memory_gb))
+    if tiles is not None:
+        naux = tiles.naux
+        r0, r1 = contiguous_block(naux, rank, size)
+        chi0 = np.zeros((grid.nfreq, r1 - r0, naux))
+        for k, rows in polarizability_tile_rows(tiles, grid.tau_points, comm):
+            chi0 += grid.cosft_wt[:, k, None, None] * rows
+        return ProjRows(chi0, naux, comm)
+    X_o, X_v, e_o, e_v, _, _, _ = split_branches(X, eps, nocc, mu)
     naux = D.shape[1]
     r0, r1 = contiguous_block(naux, rank, size)
     chi0 = np.zeros((grid.nfreq, r1 - r0, naux))
@@ -732,11 +764,305 @@ def chi0_frequency_rows(X, D, eps, nocc, grid, mu=None, comm=None,
     return ProjRows(chi0, naux, comm)
 
 
+def layout_tile_gb(numerics):
+    """GB of one pass of a grid-tile sweep: `numerics.layout.tile_gb`,
+    ISDF_TILE_GB where it is None."""
+    gb = numerics_or_default(numerics).layout.tile_gb
+    return ISDF_TILE_GB if gb is None else float(gb)
+
+
+def layout_numerics(gb):
+    """Numerics whose layout budget is `gb`, for a caller that was handed
+    the budget alone: the defaults where it is theirs."""
+    base = Numerics()
+    if gb is None or float(gb) == layout_tile_gb(base):
+        return base
+    return base.derive('the caller\'s working-set budget',
+                       layout={'tile_gb': float(gb)})
+
+
+def grid_tile_rows(npts, ncol, numerics=None):
+    """Rows of one fixed tile of a distributed grid sweep: four (rows, ncol)
+    blocks within the layout's budget, at most ISDF_SQUARE_TILE_ROWS
+    (`square_tile_rows`). Set by the grid, the column count and the budget
+    alone and never by the rank count, so a sweep made of tiles computes
+    every tile the same way at every rank count."""
+    return square_tile_rows(tile_rows(int(npts), layout_tile_gb(numerics),
+                                      4 * 8 * int(ncol)))
+
+
+class TiledFactors(NamedTuple):
+    """The separable factors as the distributed M^2 sweeps read them:
+    `tiles`, [X_mo | D] in fixed grid tiles (`GridTileRows`), the occupied
+    columns first; `nocc` and `nmo` split the columns, X_o = [:, :nocc],
+    X_v = [:, nocc:nmo], D = [:, nmo:]; e_o and e_v the energies shifted by
+    the chemical potential, as `split_branches` hands them out."""
+    tiles: object
+    nocc: int
+    nmo: int
+    e_o: np.ndarray
+    e_v: np.ndarray
+
+    @property
+    def naux(self):
+        return self.tiles.rows.shape[1] - self.nmo
+
+
+def grid_factor_tiles(X, D, eps, nocc, mu=None, comm=None, numerics=None,
+                      block=None):
+    """`TiledFactors` of the MO collocation X and the Coulomb factor D, the
+    layout of every distributed sweep of the polarizability.
+
+    X may be `SlicedFactors` over `comm`, D then None (their own D), the
+    same factors, or a whole D on their grid in another gauge (a reaction
+    field's bare factor), of which each rank cuts its own rows
+    (`SlicedFactors.coulomb_rows`): each rank hands in its own rows and
+    keeps its tiles, so X is whole on no rank. Whole arrays are cut into the
+    tiles directly. The tile rows are set by the grid, the column count and
+    `numerics.layout.tile_gb` (`grid_tile_rows`), never by the rank count,
+    and a sweep's pass works within the same budget; `block`, if given,
+    sets the tile rows instead (an adjoint's `GridTileRows` layout). D may
+    also be sliced factors of another gauge on X's rows. comm: None is
+    `current_comm()`."""
+    comm = current_comm() if comm is None else comm
+    size = 1 if comm is None else comm.Get_size()
+    eps = np.asarray(eps, float)
+    occ, virt = get_occ_virt_indices(eps, nocc)
+    if mu is None:
+        mu = particle_hole_window(eps, nocc)[2]
+    if is_sliced(X):
+        X.require(comm)
+        parts, npts, whole = [X.X_mo, X.coulomb_rows(D)], X.npts, False
+    else:
+        parts, npts, whole = [X, D], X.shape[0], True
+    ncol = parts[0].shape[1] + parts[1].shape[1]
+    gb = layout_tile_gb(numerics)
+    tiles = column_tiles(parts, npts,
+                         (grid_tile_rows(npts, ncol, numerics) if block is None
+                          else int(block)),
+                         comm if size > 1 else None, whole=whole)
+    tiles.pass_gb = gb
+    return TiledFactors(tiles, len(occ), len(occ) + len(virt),
+                        eps[occ] - mu, eps[virt] - mu)
+
+
+def _proj_items(tiled, tau_points, items, on_done):
+    """Every item (k, p) of `items` through the tile sweep: the grid rows of
+    tile p of proj(tau_k) before its D_p^T projection,
+
+        Y_p = sum_q (G^o(tau_k) * G^v(tau_k))[p, q] D[q],   q ascending,
+
+    and on_done(k, p, D_p, Y_p) in the items' order. Each (p, q) block is
+    the same three GEMMs at every rank count, on the same tile rows."""
+    F, no, nmo = tiled.tiles, tiled.nocc, tiled.nmo
+    naux = tiled.naux
+
+    def start(k, p, rows):
+        tau = tau_points[k]
+        return (rows[:, :no] * np.exp(tiled.e_o * tau),
+                rows[:, no:nmo] * np.exp(-tiled.e_v * tau),
+                np.zeros((rows.shape[0], naux)))
+
+    def step(state, q, rows):
+        xo, xv, Y = state
+        G = xo @ rows[:, :no].T
+        G *= xv @ rows[:, no:nmo].T
+        Y += G @ rows[:, nmo:]
+
+    def finish(k, p, rows, state):
+        on_done(k, p, rows[:, nmo:], state[2])
+
+    F.sweep(items, start, step, finish,
+            lambda p: (F.bounds[p][1] - F.bounds[p][0]) * 8
+            * (nmo + naux + F.rows.shape[1]))
+
+
+def polarizability_tile_rows(tiled, tau_points, comm=None, ordered=False):
+    """(k, this rank's auxiliary rows of proj(tau_k)) for every tau point in
+    order, (r1 - r0, naux), the rows its `contiguous_block` of naux owns,
+    from the grid tiles alone (`grid_factor_tiles`): no rank holds X or D
+    whole, only its tiles, the p tiles of its current pass and one streamed
+    q tile.
+
+    The (tau point, p tile) items go over the ranks in `sweep_waves` windows
+    (`wave_items`), a rank's items a contiguous run of the window's
+    tau-major list. Each item is the same calls at every rank count
+    (`_proj_items`), and proj(tau) = -2 sum_p D_p^T Y_p over the p tiles:
+
+      ordered=False: each rank adds its own items' terms, p ascending, onto
+        zeros, and each point's partials are reduce-scattered to rows (a rank
+        without items of it hands in zeros): a sum re-associated over the
+        ranks' items, as `polarizability_rows_sweep`'s.
+      ordered=True: the terms are added in p order onto zeros at every rank
+        count, the running sum of a point handed from one rank to the next
+        along its items (a lockstep round per hand-over, every point at
+        once); every rank runs its items in one sweep, adds the terms of a
+        point whose sum it starts at once and holds the others' until the sum
+        has arrived (`_ordered_window`). The sum is then
+        the one-rank sum, bitwise, and is sent to the row owners verbatim.
+        Serially both are that sum.
+
+    The row buffer is reused: read it before asking for the next point."""
+    comm = current_comm() if comm is None else comm
+    size = 1 if comm is None else comm.Get_size()
+    rank = 0 if comm is None else comm.Get_rank()
+    if size == 1:
+        comm = None
+    F, naux = tiled.tiles, tiled.naux
+    tau_points = np.asarray(tau_points, float)
+    ntau, nt = len(tau_points), len(F.bounds)
+    bounds = [contiguous_block(naux, r, size) for r in range(size)]
+    r0, r1 = bounds[rank]
+    rows = np.empty((r1 - r0, naux))
+    for k0, k1 in sweep_waves(ntau, size):
+        everyone = [wave_items(k0, k1, nt, r, size) for r in range(size)]
+        if not ordered:
+            partial = {}
+
+            def add(k, p, Dp, Y):
+                if k not in partial:
+                    partial[k] = np.zeros((naux, naux))
+                partial[k] += Dp.T @ Y
+
+            _proj_items(tiled, tau_points, everyone[rank], add)
+            zero = None
+            for k in range(k0, k1):
+                send = partial.pop(k, None)
+                if send is None:
+                    if zero is None:
+                        zero = np.zeros((naux, naux))
+                    send = zero
+                else:
+                    send *= -2.0
+                reduce_scatter_rows(send, comm, out=rows)
+                del send
+                yield k, rows
+            continue
+        # each point's rows popped as they are handed out, so the window's
+        # receive buffer is gone before the next window starts
+        window = _ordered_window(tiled, tau_points, everyone, rank, comm,
+                                 bounds)
+        for k in sorted(window):
+            rows[...] = window.pop(k)
+            yield k, rows
+        del window
+
+
+def _ordered_window(tiled, tau_points, everyone, rank, comm, bounds):
+    """{k: this rank's rows of proj(tau_k)} for one window of
+    `polarizability_tile_rows(ordered=True)`: `everyone[r]` is rank r's run
+    of the window's (k, p) items. Each point's chain is the ranks holding
+    its items, in rank order. Every rank runs all its items in one sweep
+    (one stream of the grid a pass, whatever the chain length): the terms of
+    a point whose chain it starts are added onto zeros as they finish, and
+    any other point's (D_p, Y_p) are held. Round h hands each running sum
+    from member h - 1 to member h, which adds its held terms onto it in p
+    order: the additions of a one-rank sweep, in its order. A finished sum
+    is scaled by -2 and its rows go to their owners after the round. The
+    held Y_p are this rank's share of one point's (npts, naux) at most."""
+    naux = tiled.naux
+    size = len(everyone)
+    pieces = [{} for _ in range(size)]
+    for r, items in enumerate(everyone):
+        for k, p in items:
+            pieces[r].setdefault(k, []).append(p)
+    chains = {}
+    for r in range(size):
+        for k in pieces[r]:
+            chains.setdefault(k, []).append(r)
+    totals, held, out = {}, {}, {}
+    for k, c in chains.items():
+        if c[0] == rank:
+            totals[k] = np.zeros((naux, naux))
+
+    def add(k, p, Dp, Y):
+        if k in totals:
+            totals[k] += Dp.T @ Y
+        else:
+            held.setdefault(k, []).append((Dp, Y))
+
+    _proj_items(tiled, tau_points,
+                [(k, p) for k in sorted(pieces[rank])
+                 for p in pieces[rank][k]], add)
+    for h in range(max(len(c) for c in chains.values())):
+        if h:
+            totals.update(_hand_over_round(chains, h, totals, rank, comm, naux))
+        mine = [k for k, c in sorted(chains.items())
+                if len(c) > h and c[h] == rank]
+        for k in mine:
+            for Dp, Y in held.pop(k, ()):
+                totals[k] += Dp.T @ Y
+        done = {}
+        for k in mine:
+            if chains[k][-1] == rank:
+                done[k] = totals.pop(k)
+                done[k] *= -2.0
+        finished = [k for k, c in sorted(chains.items()) if len(c) == h + 1]
+        out.update(_rows_to_owners(done, finished, chains, rank, comm,
+                                   bounds, naux))
+    return out
+
+
+def _hand_over_round(chains, h, totals, rank, comm, naux):
+    """Every running sum moved from member h - 1 of its chain to member h,
+    verbatim, in one exchange: {k: the sum this rank receives}. A rank is
+    one member of a chain at a time, so it sends and receives at most one."""
+    size = 1 if comm is None else comm.Get_size()
+    moves = [(k, c[h - 1], c[h]) for k, c in sorted(chains.items())
+             if len(c) > h]
+    send_k = [k for k, a, _ in moves if a == rank]
+    recv_k = [k for k, _, b in moves if b == rank]
+    if len(send_k) > 1 or len(recv_k) > 1:
+        raise RuntimeError(f'rank {rank} hands over {send_k} and receives '
+                           f'{recv_k} in one round; a chain runs along '
+                           'consecutive ranks')
+    if comm is None:
+        return {}
+    send = totals.pop(send_k[0]) if send_k else np.empty((0, naux))
+    to = [b for k, a, b in moves if a == rank]
+    frm = [a for k, a, b in moves if b == rank]
+    got = np.empty((naux, naux) if recv_k else (0, naux))
+    exchange_rows(send, [(0, naux) if to and r == to[0] else (0, 0)
+                         for r in range(size)],
+                  got, [(0, naux) if frm and r == frm[0] else (0, 0)
+                        for r in range(size)], comm)
+    return {recv_k[0]: got} if recv_k else {}
+
+
+def _rows_to_owners(done, finished, chains, rank, comm, bounds, naux):
+    """{k: this rank's rows of each finished sum}: `done` holds the sums this
+    rank finished, `finished` every point finished this round (its last
+    chain member the sender), each sent to the row owners verbatim, one
+    point a sender per round."""
+    size = 1 if comm is None else comm.Get_size()
+    r0, r1 = bounds[rank]
+    if comm is None:
+        return {k: a[r0:r1] for k, a in done.items()}
+    by_sender = {}
+    for k in finished:
+        by_sender.setdefault(chains[k][-1], []).append(k)
+    out = {}
+    for j in range(max((len(v) for v in by_sender.values()), default=0)):
+        sends = {s: ks[j] for s, ks in by_sender.items() if j < len(ks)}
+        order = sorted(sends)
+        k_own = sends.get(rank)
+        send = done.pop(k_own) if k_own is not None else np.empty((0, naux))
+        got = np.empty((len(order) * (r1 - r0), naux))
+        recv = [(0, 0)] * size
+        for i, s in enumerate(order):
+            recv[s] = (i * (r1 - r0), (i + 1) * (r1 - r0))
+        exchange_rows(send, list(bounds) if k_own is not None
+                      else [(0, 0)] * size, got, recv, comm)
+        for i, s in enumerate(order):
+            out[sends[s]] = got[i * (r1 - r0):(i + 1) * (r1 - r0)]
+    return out
+
+
 def frequency_blocks(nfreq, naux, tile_gb, live):
     """(k0, k1) ranges over the frequency axis such that `live` (naux, naux)
     arrays per frequency fit in tile_gb. The one knob for both the M-row tiles
     and the frequency blocks: a working-set budget, not a count."""
-    nb = max(1, min(nfreq, int(tile_gb * BYTES_PER_GB / max(live * naux * naux * 8, 1))))
+    nb = fits(tile_gb, live * naux * naux * 8, cap=nfreq)
     return [(k0, min(k0 + nb, nfreq)) for k0 in range(0, nfreq, nb)]
 
 
@@ -748,11 +1074,62 @@ def frequency_rounds(nfreq, size):
             for k0 in range(0, nfreq, size)]
 
 
-def round_ranges(n, nrows, size):
-    """Per rank, the rows of a round's buffer of n frequencies, nrows rows
-    each, that belong to the frequency rank j owns: the j-th, none past n."""
-    return [(j * nrows, (j + 1) * nrows) if j < n else (0, 0)
-            for j in range(size)]
+def slot_ranges(owners, nrows, size):
+    """Per rank, the rows of a round's buffer, nrows rows a frequency, that
+    belong to the frequency it owns: slot j is rank owners[j]'s, every other
+    rank's (0, 0)."""
+    out = [(0, 0)] * size
+    for j, owner in enumerate(owners):
+        out[owner] = (j * nrows, (j + 1) * nrows)
+    return out
+
+
+def frequency_team(n, size):
+    """The ranks that work on one of n frequencies (its owner and the
+    helpers after it): size // n where the ranks are at least twice the
+    frequencies, else 1 (each rank owns its round-robin frequencies,
+    `partition`)."""
+    return size // n if n and size >= 2 * n else 1
+
+
+def shared_with_helpers(ks, chi0, team, comm):
+    """(ks, chi0) of the frequency team this rank works in, of `team` ranks
+    (`team_frequencies`): an owner's own; on each of the team - 1 ranks
+    after it, a copy of the owner's, sent verbatim in one exchange (every
+    rank calling); empty on a rank that is neither. In teams of one it is
+    the rank's own."""
+    if team == 1 or comm is None or comm.Get_size() == 1:
+        return ks, chi0
+    size, rank = comm.Get_size(), comm.Get_rank()
+    owner = rank - rank % team
+    every_ks = comm.allgather([int(k) for k in ks])
+    nk = [len(x) for x in every_ks]
+    shape = tuple(np.shape(chi0)[1:]) if len(ks) else None
+    shape = next((s for s in comm.allgather(shape) if s is not None), (0, 0))
+    send = [np.asarray(chi0, dtype=np.float64)
+            if (rank % team == 0 and len(ks) and peer != rank
+                and peer - peer % team == rank)
+            else np.empty((0,) + shape) for peer in range(size)]
+    recv = [((nk[owner],) + shape if peer == owner and rank != owner
+             else (0,) + shape) for peer in range(size)]
+    got = exchange_blocks(send, recv, comm)
+    if rank == owner:
+        return ks, chi0
+    return every_ks[owner], got[owner]
+
+
+def team_frequencies(n, rank, size, team=1):
+    """The frequencies of n that `rank` owns: the round-robin `partition` at
+    team 1; with teams of `team` ranks, team g = rank // team owns the
+    round-robin `partition` of the size // team teams (frequency k is rank
+    (k % (size // team)) * team's, one a round of `frequency_rounds`), and
+    the team - 1 ranks after its owner own none (they help it), nor do the
+    ranks past the last whole team."""
+    if team == 1:
+        return [int(k) for k in partition(n, rank, size)]
+    if rank % team or rank // team >= size // team:
+        return []
+    return [int(k) for k in partition(n, rank // team, size // team)]
 
 
 def transform_rows(c, rows):
@@ -823,6 +1200,31 @@ def three_index_slice(X, D, p, tile_gb=ISDF_TILE_GB):
     return Bp
 
 
+def three_index_slices(X, D, states, numerics=None):
+    """[`three_index_slice`(X, D, p) for p in states], from sliced factors.
+
+    X and D are `SlicedFactors` (D another gauge on the same rows) or whole
+    arrays. The grid goes once, in `three_index_slice`'s tiles, each tile's
+    rows fetched from their owners verbatim (`grid_rows`), and every slice
+    takes the same products in the same order, so each is
+    `three_index_slice` on the whole factors bit for bit while no rank holds
+    either factor whole. A collective: every rank runs every tile, with its
+    own states (none is fine). numerics: the tiles' budget
+    (`layout_tile_gb`)."""
+    tile_gb = layout_tile_gb(numerics)
+    states = [int(p) for p in states]
+    M, norb = whole_shape(X, 'X_mo')
+    naux = whole_shape(D, 'D')[1]
+    out = [np.zeros((naux, norb)) for _ in states]
+    rows = tile_rows(M, tile_gb, norb * 8)
+    for p0 in range(0, M, rows):
+        p1 = min(p0 + rows, M)
+        Xr, Dr = grid_rows(X, 'X_mo', p0, p1), grid_rows(D, 'D', p0, p1)
+        for Bp, p in zip(out, states):
+            Bp += Dr.T @ (Xr[:, p, None] * Xr)
+    return out
+
+
 def b_block(X, D, p_idx, q_idx, Y=None):
     """B[P, p, q] = sum_k X[k,p] Y[k,q] D[k,P] for one index block, Y = X by default.
 
@@ -839,7 +1241,7 @@ def b_block(X, D, p_idx, q_idx, Y=None):
     return out
 
 
-def three_index_ov(X, D, eps, nocc, tile_gb=ISDF_TILE_GB):
+def three_index_ov(X, D, eps, nocc, tile_gb=ISDF_TILE_GB, columns=None):
     """C_ov[P, (i,a)] = sum_k D[k,P] X[k,i] X[k,a], (naux, nocc*nvirt).
 
     The particle-hole block of the three-index tensor -- the O(N^4) object a
@@ -847,21 +1249,33 @@ def three_index_ov(X, D, eps, nocc, tile_gb=ISDF_TILE_GB):
     no imaginary-time form and is built from it explicitly. Frontier states
     sweep no residues and never need it. Tiled so the (rows, nocc*nvirt) pair
     block stays inside tile_gb.
+
+    columns: (c0, c1), the pairs (i, a) with c0 <= i*nvirt + a < c1 alone,
+    (naux, c1 - c0): a rank's share of C_ov held by pairs (None: all).
+
+    X and D may be `SlicedFactors` (D another gauge on the same rows): each
+    tile's rows then come from their owners verbatim (`grid_rows`), so no
+    rank holds either factor whole and C is the whole factors' bit for bit;
+    every rank calls it together.
     """
     occ, virt = get_occ_virt_indices(eps, nocc)
-    M = X.shape[0]
+    M = grid_size(X)
     n_ov = len(occ) * len(virt)
-    C = np.zeros((D.shape[1], n_ov))
+    c0, c1 = (0, n_ov) if columns is None else columns
+    C = np.zeros((whole_shape(D, 'D')[1], c1 - c0))
     rows = tile_rows(M, tile_gb, n_ov * 8)
     for p0 in range(0, M, rows):
         p1 = min(p0 + rows, M)
-        Xo, Xv = X[p0:p1][:, occ], X[p0:p1][:, virt]
-        C += D[p0:p1].T @ (Xo[:, :, None] * Xv[:, None, :]).reshape(p1 - p0, n_ov)
+        Xr = grid_rows(X, 'X_mo', p0, p1)
+        Xo, Xv = Xr[:, occ], Xr[:, virt]
+        pair = (Xo[:, :, None] * Xv[:, None, :]).reshape(p1 - p0, n_ov)
+        C += grid_rows(D, 'D', p0, p1).T @ (pair if columns is None
+                                            else pair[:, c0:c1])
     return C
 
 
 def owned_frequency_blocks(proj_tau, cosft_wt, tile_gb, freq_indices=None,
-                           live=3):
+                           live=3, team=1):
     """(ks, chi0 rows) over the frequency axis, block by block.
 
     ks are the frequencies of the block this caller owns -- all of them when
@@ -888,11 +1302,12 @@ def owned_frequency_blocks(proj_tau, cosft_wt, tile_gb, freq_indices=None,
 
     proj_tau may be `ProjRows`: then every block is yielded on every rank --
     each holds rows of every frequency, so each takes part in every gather --
-    with its owned frequencies' chi0 gathered whole (`ProjRows.blocks`), ks
-    empty where it owns none.
+    with its owned frequencies' chi0 gathered whole (`ProjRows.blocks`, at
+    `team`), ks empty where it owns none.
     """
     if isinstance(proj_tau, ProjRows):
-        for fb in proj_tau.blocks(cosft_wt, tile_gb, freq_indices, live=live):
+        for fb in proj_tau.blocks(cosft_wt, tile_gb, freq_indices, live=live,
+                                  team=team):
             yield fb.ks, fb.chi0
         return
     nfreq, naux = cosft_wt.shape[0], proj_tau.shape[-1]
@@ -917,7 +1332,8 @@ def owned_frequency_blocks(proj_tau, cosft_wt, tile_gb, freq_indices=None,
 def laplace_representation_error(grid, eps, nocc, freq, pair_energies=None):
     """max over y = d +- freq of |y sum_k w_k e^{-y tau_k} - 1|: how well the
     grid's bare quadrature carries this real frequency, on the pair energies
-    that occur. inf when freq reaches the gap (a real pole).
+    that occur. inf when freq reaches the gap (a real pole). A grid whose time
+    axis is its frequency axis is refused (`refuse_frequency_axis`).
 
     pair_energies: d itself, in place of the pairs (eps, nocc) spans -- both
     spins of an unrestricted reference.
@@ -927,6 +1343,7 @@ def laplace_representation_error(grid, eps, nocc, freq, pair_energies=None):
     -2d/(d^2 - w^2) = -int 2 cosh(w tau) e^{-d tau} dtau holds only where the
     grid still represents e^{-y tau} on every y = d -/+ w.
     """
+    refuse_frequency_axis(grid, 'the Laplace form of W at a real frequency')
     if pair_energies is None:
         occ, virt = get_occ_virt_indices(eps, nocc)
         d = (np.asarray(eps)[virt][None, :]
@@ -1001,16 +1418,29 @@ def static_screening_grid(eps, nocc, ntau=None, tau_target=DEFAULT_TAU_TARGET):
 
     ntau: None or 'auto' sizes the grid from the chi0 transition range through
     `minimax_points_for_bse`.
+
+    eps and nocc are one spectrum and its occupied count, or the pairs of an
+    unrestricted reference: the grid then covers the transitions of both
+    spins, the smallest gap and the largest span of the two spectra
+    (`transition_range`), and its automatic size is the minimax count of
+    that range.
     """
-    e_min, e_max, _ = particle_hole_window(eps, nocc)
-    if ntau is None or (isinstance(ntau, str) and ntau.lower() == 'auto'):
-        ntau, _ = minimax_points_for_bse(eps, nocc, tau_target=tau_target)
+    auto = ntau is None or (isinstance(ntau, str) and ntau.lower() == 'auto')
+    if np.ndim(nocc) == 0:
+        e_min, e_max, _ = particle_hole_window(eps, nocc)
+        if auto:
+            ntau, _ = minimax_points_for_bse(eps, nocc, tau_target=tau_target)
+    else:
+        e_min, e_max = transition_range(eps, nocc)
+        if auto:
+            ntau, _ = minimax_points_for_accuracy(e_min, e_max,
+                                                  target=tau_target)
     return TimeFrequencyGrid.minimax_split(ntau, e_min, e_max, [0.0], [1.0],
                                            with_sine=False, with_inverse=False)
 
 
 def static_screening_matrix(X, D, eps, nocc, grid=None, mu=None, comm=None,
-                            tile_memory_gb=ISDF_TILE_GB, branches=None):
+                            tile_memory_gb=ISDF_TILE_GB, tiles=None):
     """W = [1 - chi0(i.omega = 0)]^-1 in the auxiliary basis, from the
     separable factors in imaginary time.
 
@@ -1026,37 +1456,39 @@ def static_screening_matrix(X, D, eps, nocc, grid=None, mu=None, comm=None,
     current `distributed` region's, whose ranks all call this in lockstep, on
     X, D, eps and a grid that already agree bit for bit across them --
     `mpi_grid.replicate` at the entry point, which `isdf_bse_factors` does
-    before it sizes the grid. Tau is the compute axis (every point is an M^2
-    sweep) and there is one frequency, so the whole result is a single
-    (naux, naux) accumulator, the best compute-per-byte sweep in the chain.
-    The inversion afterwards is replicated. Each rank computes its
-    consecutive tau points' addends and the running sum visits the ranks in
-    tau order (`ordered_chain_sum`), so chi0 is the one-rank bits at every
-    rank count. A rank holds its own tau addends of (naux, naux) each beside
-    the running sum and one copy in flight, and the sum crosses once per rank
-    that owns a point.
+    before it sizes the grid. The sweep runs on the fixed grid tiles
+    (`grid_factor_tiles`, or `tiles` already built from these factors), so a
+    rank holds its tiles of X and D and never either whole, and every
+    proj(tau) is summed over the tiles in tile order whatever the rank count
+    (`polarizability_tile_rows(ordered=True)`); chi0 is folded on auxiliary
+    rows with the elementwise update in tau order, so it is the one-rank
+    bits at every rank count. The rows are gathered and the inversion
+    afterwards is replicated.
 
-    X may be `SlicedFactors` over `comm` (`split_branches` gathers its
-    branches, or takes `branches` already gathered); D is then the whole,
-    gathered array. tile_memory_gb: the grid-row tile budget of each tau
-    point's sweep (`polarizability_projected_tau`).
+    X may be `SlicedFactors` over `comm`, D then None or the same factors, or
+    a whole D on their grid in another gauge (`grid_factor_tiles`).
+    tile_memory_gb: the working-set budget of the grid tiles and of a pass
+    of the sweep, read where `tiles` are not handed in.
     """
     comm = current_comm() if comm is None else comm
     grid = static_screening_grid(eps, nocc) if grid is None else grid
     rank, nranks = ((comm.Get_rank(), comm.Get_size()) if comm is not None
                     else (0, 1))
-    # consecutive tau points per rank, so the running sum crosses once per rank
-    owners = [r for r in range(nranks)
-              for _ in range(*contiguous_block(grid.ntau, r, nranks))]
-    t0, t1 = contiguous_block(grid.ntau, rank, nranks)
-    X_o, X_v, e_o, e_v, _, _, _ = split_branches(X, eps, nocc, mu, branches)
-    terms = dict(chi0_tau_terms(X_o, X_v, e_o, e_v, D, grid,
-                                range(t0, t1), tile_memory_gb))
-    naux = D.shape[1]
-    # chi0's tau addends in tau order (`ordered_chain_sum`): the one-rank bits
-    chi0 = ordered_chain_sum(terms, owners, comm,
-                             np.zeros((grid.nfreq, naux, naux)))[0]
-    return dyson_screening(chi0)
+    if tiles is None:
+        tiles = grid_factor_tiles(X, D, eps, nocc, mu, comm,
+                                  layout_numerics(tile_memory_gb))
+    naux = tiles.naux
+    r0, r1 = contiguous_block(naux, rank, nranks)
+    chi0 = np.zeros((grid.nfreq, r1 - r0, naux))
+    for k, rows in polarizability_tile_rows(tiles, grid.tau_points, comm,
+                                            ordered=True):
+        chi0 += grid.cosft_wt[:, k, None, None] * rows
+    whole = np.empty((naux, naux))
+    whole[r0:r1] = chi0[0]
+    del chi0
+    if nranks > 1:
+        allgather_rows(whole, comm)
+    return dyson_screening(whole)
 
 
 def static_screening_matrix_unrestricted(X_mos, D, spectra, noccs,
@@ -1146,7 +1578,24 @@ def rpa_correlation_energy_space_time(X, D, eps, nocc, grid, mu=None,
     flags: a dict, or None: receives under 'nonpositive_det' the frequencies,
     on every rank, whose det(1 - chi0) was not positive
     (`dielectric_log_determinant`).
+
+    An unrestricted reference: X, eps and nocc are the pairs (X_alpha,
+    X_beta) of collocations X_s = X_ao C_s, of spectra and of occupied
+    counts, on the one D. chi0 is then chi0_alpha + chi0_beta
+    (`spin_summed`), each spin at its own mid-gap, so `mu` is not taken
+    (ValueError); `grid` has to cover the transitions of both spins
+    (`transition_range`). There is no tape for two channels: the reverse
+    pass that reads it is restricted (want_tape is refused).
     """
+    two_spin = np.ndim(nocc) != 0
+    if two_spin and mu is not None:
+        raise ValueError(
+            'rpa_correlation_energy_space_time with two spin channels puts '
+            'each spin at its own mid-gap; mu is for one channel.')
+    if two_spin and want_tape:
+        raise NotImplementedError(
+            'rpa_correlation_energy_space_time: want_tape is for one spin '
+            'channel; the reverse pass that reads the tape is restricted.')
     n_mat, g = (None, None) if screening is None else screening
     comm = current_comm() if comm is None else comm
     rank, nranks = ((comm.Get_rank(), comm.Get_size()) if comm is not None
@@ -1156,9 +1605,14 @@ def rpa_correlation_energy_space_time(X, D, eps, nocc, grid, mu=None,
                   label='rpa_correlation_energy_space_time inputs')
     tau_mine = partition(grid.ntau, rank, nranks) if nranks > 1 else None
     nu_mine = partition(grid.nfreq, rank, nranks) if nranks > 1 else None
-    proj_tau = polarizability_projected_sweep(X, D, eps, nocc, grid.tau_points,
-                                              mu=mu, tau_indices=tau_mine,
-                                              tile_memory_gb=tile_gb)
+    if two_spin:
+        proj_tau = spin_summed(polarizability_projected_sweep, X, D, eps, nocc,
+                               grid.tau_points, tau_indices=tau_mine,
+                               tile_memory_gb=tile_gb)
+    else:
+        proj_tau = polarizability_projected_sweep(
+            X, D, eps, nocc, grid.tau_points, mu=mu, tau_indices=tau_mine,
+            tile_memory_gb=tile_gb)
     if nranks > 1:
         reduce_sum(proj_tau, comm)            # the others' slots are zero
     terms, mine = [], {}

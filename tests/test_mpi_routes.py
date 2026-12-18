@@ -63,6 +63,9 @@ Checks (path; standard):
     SCF runs are compared), mo_coeff across ranks (bitwise), the cderi slices
     tile naux (exact), PBE0 split_grid True against False (anchored, the same
     energy bar)
+  * the dRPA ground state's E_0^HF on a PBE0 ISDF-K mean field converged
+    over the ranks, `reference_energy` (context): against serial on rank 0's
+    orbitals (reduced, 1e-10 Ha); every rank holds rank 0's (bitwise)
   * the fixture's factors, `separable_factors` in the region (context):
     identical on every rank (bitwise)
   * the space-time GW window's low-memory path: `freq_block` (context),
@@ -158,7 +161,7 @@ Checks (path; standard):
     nothing reachable from it holding the grid whole beside a factor's or
     the fit's width, its rows the row fit's own at this rank's tiles
     (exact); the row fit's own adjoint in the nuclear assembly against the
-    whole adjoint, which refits the same estimator with `fit_M_stable`
+    whole adjoint, which refits the same estimator with `fit_M`
     (stated, FIT_REALIZATION_FORCE_TOL), and each assembly traced line by
     line in every frame under
     src/: no array of the grid by a factor's, the fit's or the test set's
@@ -222,6 +225,8 @@ from src.Base.declaration import QPStates
 from src.Base.factorization.distributed_df import distributed_df_storage, distributed_mean_field
 from src.Base.factorization.distributed_isdf_jk import scf_pair_layout
 from src.gradients.isdf_mean_field import isdf_jk_with_force
+from src.gradients.reference_mean_field import converged_factory
+from src.SingleReference.LinearResponse.rpa_energy import reference_energy
 from src.Base.utils.grids.grids import gauss_legendre_grid, minimax_time_grid
 from src.Base.utils.parallel.mpi_grid import (
     broadcast, contiguous_block, distributed, grid_comm, lockstep_stats,
@@ -276,6 +281,7 @@ from tests.reduction_bounds import reduced_sum_verdict
 from tests.isdf_test_grid import DUCHEMIN_BLASE_FIT, g1, g1_numerics
 from tests.chain_stages import casida_args
 from tests.pins import RECORDING_BLAS, matches
+from tests.molecules import WATER
 
 warnings.simplefilter('ignore')
 
@@ -298,17 +304,17 @@ SOP_ANCHOR_K = 5
 #: Fixed ulp draws the anchor takes the largest response over: one draw alone
 #: spans 3.9e-12 to 5.9e-11 on the adjoints.
 SOP_ANCHOR_SEEDS = 3
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 #: The package whose frames the assembly scan traces.
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
     __file__))), 'src') + os.sep
 #: One hydrogen 0.03 A along y, where a surface fits and differentiates anew.
 WATER_DISPLACED = 'O 0 0 0.1173; H 0 0.7872 -0.4692; H 0 -0.7572 -0.4692'
 #: The whole-array gathers of one composed force on sliced factors: the dRPA
-#: sweep and assembly, then the static W, the quasiparticle solve, the
-#: Davidson, the BSE cache and adjoint, the quasiparticle and chi0 adjoints
-#: and the excited assembly, one each.
-SLICED_CHAIN_GATHERS = {'X_mo': 7, 'D': 8, 'X_o': 3, 'X_v': 2}
+#: sweep, the Davidson, the BSE cache and adjoint and the ONE nuclear
+#: assembly, which E_c's adjoints ride, one each; the static W, its chi0
+#: adjoint, the quasiparticle solve and its adjoint read the grid tiles and
+#: gather none.
+SLICED_CHAIN_GATHERS = {'X_mo': 4, 'D': 4, 'X_o': 1}
 #: The row fit's tile edge here: water's 444 points in 7 tiles, so every rank
 #: count owns a different set of them and the tiled Cholesky crosses ranks.
 ROW_FIT_BLOCK = 64
@@ -319,10 +325,11 @@ ROW_FIT_BLOCK = 64
 ROW_FIT_BSE_CONV_TOL = 1e-9
 #: Trial vectors in the batch the recorded block action is applied to.
 RECORDED_BATCH = 3
-#: The grid-row section's working-set budget: water's 444 points in 16 chi0
-#: tiles and 4 self-energy blocks, so ranks share a tau point's tiles and
-#: block pairs, not whole points.
-ROW_TILE_GB = 3e-4
+#: The grid-row section's working-set budget: water's 600 points in 11 grid
+#: tiles of 57 rows (the last 30), so ranks share a tau point's tiles, not
+#: whole points; no tile edge is naux (84), so no tile block takes the shape
+#: of a whole (naux, naux) slice in the census.
+ROW_TILE_GB = 2e-4
 #: Its tau points: 3 and 8 ranks leave a last window of the sweep that splits
 #: a point's tiles and block pairs over the ranks.
 ROW_NTAU = 14
@@ -753,6 +760,39 @@ def scf_routes(gate, mol):
                        f'|dE| = {d_split:.2e} of {bar_e:.2e} Ha')
 
 
+def rpa_reference_routes(gate, mol):
+    """E_0^HF of the dRPA ground state on a Kohn-Sham ISDF-K mean field
+    converged over the ranks: the Hartree-Fock mirror's J and K from the
+    distributed SCF's slices, against the whole fit serially."""
+    gate.section('the dRPA reference energy on a distributed ISDF-K SCF')
+    counts, n_start = separable_ri.resolve_isdf_grid(
+        'G1', 'cc-pvdz', ['H', 'O'], auxbasis='cc-pvdz-ri')
+
+    def build(m):
+        out = isdf_jk_with_force(dft.RKS(m, xc='pbe0'), auxbasis='cc-pvdz-ri',
+                                 counts=counts, n_start=n_start)
+        out.conv_tol, out.conv_tol_grad, out.max_cycle = 1e-11, 1e-8, 100
+        return out
+
+    mf = converged_factory(build, Numerics())(mol)
+    e_ranks = reference_energy(mf)
+    n = gate.distinct(np.atleast_1d(e_ranks))
+    gate.check(n == 1, 'E_0^HF [context]: every rank holds rank 0\'s, bitwise',
+               f'{n} distinct of {gate.size}')
+    with distributed(None):
+        ref = build(mol)
+        ref.mo_coeff = np.array(mf.mo_coeff, copy=True)
+        ref.mo_occ = np.array(mf.mo_occ, copy=True)
+        ref.mo_energy = np.array(mf.mo_energy, copy=True)
+        ref.e_tot, ref.converged = mf.e_tot, True
+        e_serial = reference_energy(ref)
+    gap = abs(e_ranks - e_serial)
+    gate.check(gap < 1e-10, f'E_0^HF [context] over {gate.size} ranks == '
+               'serial on the same orbitals',
+               f'|dE| {gap:.2e} of 1e-10 Ha; E_0^HF - E_KS '
+               f'{e_serial - mf.e_tot:.4e} Ha')
+
+
 def gw_low_memory(gate, mf, mol, F):
     """The space-time GW window with W folded a frequency block at a time."""
     gate.section('GW low-memory path (freq_block, scratch_dir)')
@@ -983,9 +1023,9 @@ def sliced_factors_routes(gate, mf, mol, F):
                f'max|d| {np.abs(om_s - om_w).max() * HARTREE_TO_EV:.2e} eV')
     same_davidson(gate, 'BSE [context] on sliced factors', om_s, info_s)
     gathers = gate.everyone(dict(Fs.gathers))
-    # the window; the BSE's GW diagonal; its Davidson's action, which the
-    # probe after it reuses
-    once = {'D': 3, 'X_o': 3, 'X_v': 2, 'X_ao': 2}
+    # the window and the BSE's GW diagonal read the grid tiles and gather
+    # none; the Davidson's action gathers X_o once, which the probe reuses
+    once = {'X_o': 1}
     gate.check(all(g == once for g in gathers),
                'each whole-array gather once per solve or sweep, every rank',
                f'{gathers[0]} on rank 0')
@@ -1150,13 +1190,17 @@ def grid_row_sums(gate, mf, mol, F, w0_route):
 
 
 def planted_whole_slice(kernel):
-    """`kernel` with the whole Pi(tau) = Go * Gv of its tau point formed
-    beside it, (M, M): what the grid-row sweep exists not to hold."""
-    def whole_slice(X_o, X_v, e_o, e_v, D, tau, *args, **kwargs):
-        Pi = ((X_o * np.exp(e_o * tau)) @ X_o.T) * ((X_v * np.exp(-e_v * tau))
-                                                    @ X_v.T)
-        out = kernel(X_o, X_v, e_o, e_v, D, tau, *args, **kwargs)
-        del Pi
+    """`kernel`, the grid-tile sweep's `_proj_items`, with the whole
+    Pi(tau) = Go * Gv of its first tau point formed beside it, (M, M): what
+    the grid-tile sweep exists not to hold. Every rank calls the kernel in
+    lockstep, so the tiles' gather is collective."""
+    def whole_slice(tiled, tau_points, items, on_done):
+        F, no, nmo = tiled.tiles.gather(), tiled.nocc, tiled.nmo
+        tau = tau_points[items[0][0] if items else 0]
+        Pi = (((F[:, :no] * np.exp(tiled.e_o * tau)) @ F[:, :no].T)
+              * ((F[:, no:nmo] * np.exp(-tiled.e_v * tau)) @ F[:, no:nmo].T))
+        out = kernel(tiled, tau_points, items, on_done)
+        del F, Pi
         return out
     return whole_slice
 
@@ -1214,16 +1258,16 @@ def gw_grid_rows(gate, mf, mol, F):
     gate.check(n == 1, "the window and W(0) rank 0's on every rank, bitwise",
                f'{n} distinct of {gate.size}')
 
-    real = ls_space_time.polarizability_projected_tau
+    real = ls_space_time._proj_items
     gate.everyone(None)                        # every rank's run is done
-    ls_space_time.polarizability_projected_tau = planted_whole_slice(real)
+    ls_space_time._proj_items = planted_whole_slice(real)
     gate.everyone(None)                        # ...and every rank is planted
     try:
         planted = HeldCensus(solve_qp_energy_space_time.__code__, M, naux, nao)
         planted.trace(window_and_w0, Fs, gate.comm)
     finally:
         gate.everyone(None)                    # every planted run is done
-        ls_space_time.polarizability_projected_tau = real
+        ls_space_time._proj_items = real
     found = gate.everyone(sorted(planted.flags.get('grid square', ())))
     gate.check(all((M, M) in f for f in found), 'the census finds a planted '
                'whole Pi(tau) slice on every rank', f'{found}')
@@ -1547,7 +1591,7 @@ def sliced_chain_routes(gate, mol):
         g, e, diags = surface.total_gradient(here, mf_here)           # context
         # the reference's rows, which live as long as its mean field
         ex = surface.excited
-        ex.forward(ex.mol0, ex.mf0)
+        ex.follower.forward(ex.mol0, ex.mf0)
         out[tag] = (np.asarray(g), e, diags, ex)
     pyscf_threads_back(gate, threads)
     g_w, e_w, d_w, _ = out['whole']
@@ -1743,7 +1787,7 @@ def row_fit_chain_routes(gate, mol):
     `fit='rows'` builds each rank's rows with `separable_ri.fit_rows`, so no
     rank forms the fit whole; it is another realization of the whole fit's
     estimator (`fit_M_streaming` on the frozen layout, every product pair in
-    the Gram matrix), and so is the whole assembly's `fit_M_stable`: both
+    the Gram matrix), and so is the whole assembly's `fit_M`: both
     forces are gated at FIT_REALIZATION_FORCE_TOL, the resolution of the
     fit's Gram solve. A different estimator on either side (the Gram matrix
     over the screened pairs alone, say, on a molecule whose screen drops
@@ -1804,7 +1848,7 @@ def row_fit_chain_routes(gate, mol):
     nrows = len(rows)
     del arrays, rows
     # the nuclear assembly: the row fit's adjoint in its tiles against the
-    # whole adjoint, which refits the estimator with fit_M_stable
+    # whole adjoint, which refits the estimator with fit_M
     whole_asm = [(FactorChain, 'row_fit_branches', whole_row_fit_branches),
                  (factor_chain, 'orbital_rotation_rows', gathered_rotation)]
     g_asm = swapped(gate, whole_asm, lambda: force(**rows_kw)[1])
@@ -1822,11 +1866,11 @@ def row_fit_chain_routes(gate, mol):
                'row-fit state-pair surface holds no whole factor or fit '
                "array, only this rank's rows of the row fit",
                f'whole {whole}, {nrows} rows objects, faults {faults}')
-    adjoint_faults = [f for held, chain in zip(
-        ledgers, (surface.ground, surface.excited))
-        for f in ledger_faults(held, chain, gate.rank, gate.size,
-                               ROW_FIT_BLOCK)]
-    gate.check(not found and len(ledgers) == 2 and not adjoint_faults,
+    # one assembly: the excited half's, which E_c's adjoints ride
+    adjoint_faults = [f for held, chain in zip(ledgers, (surface.excited,))
+                      for f in ledger_faults(held, chain, gate.rank,
+                                             gate.size, ROW_FIT_BLOCK)]
+    gate.check(not found and len(ledgers) == 1 and not adjoint_faults,
                'row-fit nuclear assemblies form no array of the grid by a '
                'factor\'s, the fit\'s or the test set\'s width, their '
                "ledgers at this rank's tiles",
@@ -2252,6 +2296,7 @@ def main(comm):
         F = region_factors(gate, mf, mol)
 
         scf_routes(gate, mol)
+        rpa_reference_routes(gate, mol)
         gw_low_memory(gate, mf, mol, F)
         static_w(gate, mf, mol, F)
         bse_routes(gate, mf, mol, F)

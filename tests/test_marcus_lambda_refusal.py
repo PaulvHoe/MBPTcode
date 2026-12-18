@@ -26,8 +26,9 @@ from src.photophysics import rate_models
 from src.photophysics.minimum import from_gw_bse_record
 from src.photophysics import rates
 from tests.photophysics_cases import gw_bse_props, unit_modes
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
-WATER = 'O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59'
+WATER = WATER_AT_ORIGIN_COARSE
 OMEGA = np.array([0.01, 0.02, 0.03])
 #: Hartree: lambda_T = E_T1(R_S1) - E_T1(R_T1), lambda_S = E_S1(R_T1) - E_S1(R_S1)
 LAMBDA_T, LAMBDA_S = 0.025, 0.010
@@ -67,7 +68,7 @@ def table_on(monkeypatch, s_k):
     for name, fn in {
             'spin_vibronic_rate': lambda *a: (1.0, 1.0, 0.0),
             'radiative_rate': lambda *a: 1.0,
-            'internal_conversion_rate': lambda *a: (0.0, zeros),
+            'internal_conversion_rate': lambda *a, **k: (0.0, zeros),
             'photoluminescence': lambda *a, **k: dict.fromkeys(
                 ('k_prompt', 'phi_prompt', 'k_delayed', 'phi_delayed',
                  'phi_total'), 0.0)}.items():

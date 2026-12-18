@@ -96,9 +96,11 @@ MIRROR_TOL = 1e-13
 #: meV on He), cycle 2 with the switch on at m_boson 56 against 112 (measured 0.00 to 0.15 meV, the continuation's
 #: own sensitivity: SG-I/L's LUMO moves by 0.15 meV where Sigma^(2) moves by 1.8e-12)
 QP_TOL_MEV = 0.5
-#: Numerics' identity by default and with hedin=dict(beta=10.0, m_boson=56), as the code before the switch wrote them
-DEFAULT_IDENTITY = 'e6f716b5f3c99e8f25935d7854b7b9fdfb2c65b763a46434d3722475d0a6ad5d'
-HEDIN_IDENTITY = '6cb6370b24f91821b15e774f6efe81711b230ca3d63d3503afd9eeb5928ce70e'
+#: Numerics' identity by default and with hedin=dict(beta=10.0, m_boson=56), as the code without the switch writes
+#: them: since the merge of ArnoFoerster/MBPTcode main (c66a10c), whose sections and fields moved every identity, the
+#: code of that merge with closed_boson_sums taken out (the default is his main's own)
+DEFAULT_IDENTITY = 'a73300b5c5681d4c10e647256712a44c7a3435a805233da7bae3e0e0084aa375'
+HEDIN_IDENTITY = '574245289b9edf0c7aea1ec15668f56c8551eded661ad593691736748aa237cc'
 HE_COUNTS = dict(n_fermion=165, n_vertex=14, m_vertex=14)
 DIMER_GRIDS = dict(beta=10.0, n_fermion=64, n_vertex=8, m_boson=48, m_vertex=4)
 _CACHE = {}

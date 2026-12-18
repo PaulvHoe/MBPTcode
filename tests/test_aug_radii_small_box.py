@@ -25,6 +25,7 @@ from src.Base.factorization.isdf_jk import canonical_basis, solve_in_span
 from src.Base.factorization.separable_ri import (orbital_density_residual,
                                                  shipped_radii, shipped_radii_lookup)
 from src.SingleReference.GW.space_time import unrefused_separable_factors
+from tests.molecules import WATER
 
 TABLE = pathlib.Path(__file__).resolve().parent.parent / 'src' / 'Base' / \
     'factorization' / 'data' / 'optimized_radii.json'
@@ -46,16 +47,22 @@ def test_outer_shells_are_the_small_box_ones(element):
     assert outer == pytest.approx(OUTER_SMALL_BOX[element], rel=1e-12)
 
 
+def small_box_stamp(row):
+    """Whether a row carries the small-box restoration stamp. A row's
+    provenance is that stamp (a string) on the restored rows, and where the
+    optimizer wrote the row, the machine it ran on (a dict)."""
+    provenance = row.get('provenance')
+    return isinstance(provenance, str) and \
+        provenance.startswith('small-box table:')
+
+
 def test_every_small_box_row_names_its_source():
     raw = json.loads(TABLE.read_text())
     assert any(r['basis'] == 'aug-cc-pvdz' and r['from'] == 'small-box table'
                for r in raw['restorations'])
-    for key, row in raw['rows'].items():
-        stamped = row.get('provenance', '').startswith('small-box table:')
-        if key.split('|')[1] != 'aug-cc-pvdz':
-            assert not stamped, key
-    stamped = [k for k, r in raw['rows'].items()
-               if r.get('provenance', '').startswith('small-box table:')]
+    stamped = [k for k, r in raw['rows'].items() if small_box_stamp(r)]
+    for key in stamped:
+        assert key.split('|')[1] == 'aug-cc-pvdz', key
     assert len(stamped) == 40
     assert set(shipped_radii()) >= set(stamped)
 
@@ -67,7 +74,7 @@ def test_water_with_diffuse_shells_is_represented_in_the_span():
             a = 0.03 * 1.15**k
             base = base + [[0, [a, 1.0]], [1, [a, 1.0]]]
         return base
-    mol = gto.M(atom='O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692',
+    mol = gto.M(atom=WATER,
                 basis={'O': basis('O'), 'H': basis('H')}, verbose=0)
     auxmol = pyscf_df.addons.make_auxmol(mol, 'aug-cc-pvdz-ri')
     radii = {el: shipped_radii_lookup(el, 'aug-cc-pvdz', 'aug-cc-pvdz-ri',

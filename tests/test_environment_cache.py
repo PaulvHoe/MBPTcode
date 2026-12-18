@@ -36,7 +36,9 @@ from pyscf import gto
 
 from src.Base.numerics.constants import BOHR_TO_ANGSTROM, ENVIRONMENT_CACHE_SIZE
 from src.environments.solvent_screening import SolventScreening
+from src.gradients.evaluation import GeometryCache
 from src.gradients.rpa.factor_chain import FactorChain
+from tests.molecules import WATER_ROUNDED
 
 
 class Holder:
@@ -46,12 +48,15 @@ class Holder:
 
     def __init__(self, environment):
         self.environment = environment
-        self._environment_cache = collections.OrderedDict()
+        self._environment_cache = GeometryCache(ENVIRONMENT_CACHE_SIZE)
+        # the identity-keyed cache of `test_a_non_pinning_environment_needs_
+        # the_content_key`
+        self._identity_cache = collections.OrderedDict()
 
 
 @pytest.fixture(scope='module')
 def mol():
-    return gto.M(atom='O 0 0 0.117; H 0 0.757 -0.468; H 0 -0.757 -0.468',
+    return gto.M(atom=WATER_ROUNDED,
                  basis='sto-3g', verbose=0)
 
 
@@ -121,17 +126,17 @@ def test_a_non_pinning_environment_needs_the_content_key():
 
     def identity_keyed(self, mol):
         key = id(mol)
-        hit = self._environment_cache.get(key)
+        hit = self._identity_cache.get(key)
         if hit is not None:
-            self._environment_cache.move_to_end(key)
+            self._identity_cache.move_to_end(key)
             return hit
         hit = self.environment.for_geometry(mol)
-        self._environment_cache[key] = hit
-        while len(self._environment_cache) > ENVIRONMENT_CACHE_SIZE:
-            self._environment_cache.popitem(last=False)
+        self._identity_cache[key] = hit
+        while len(self._identity_cache) > ENVIRONMENT_CACHE_SIZE:
+            self._identity_cache.popitem(last=False)
         return hit
 
-    base = gto.M(atom='O 0 0 0.117; H 0 0.757 -0.468; H 0 -0.757 -0.468',
+    base = gto.M(atom=WATER_ROUNDED,
                  basis='sto-3g', verbose=0)
 
     def stale_hits(impl):

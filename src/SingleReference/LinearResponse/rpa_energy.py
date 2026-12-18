@@ -24,10 +24,11 @@ from pyscf import scf as pyscf_scf
 
 from src.Base.declaration import GroundState
 from src.Base.numerics.numerics import numerics_or_default, rpa_quadrature
-from src.Base.factorization.isdf_jk import ISDFJK
+from src.Base.factorization.distributed_df import distributed_fock, share_distributed
+from src.Base.factorization.isdf_jk import interpolated_exchange
 from src.Base.utils.grids.grids import gauss_legendre_grid, gap_scaled_w0, minimax_frequency_grid
 from src.Base.utils.parallel.mpi_grid import lockstep
-from src.Base.orbital_spaces import get_occ_virt_indices, particle_hole_window
+from src.Base.orbital_spaces import response_range, transition_range
 from src.SingleReference.LinearResponse.casida import CasidaSolver
 from src.SingleReference.LinearResponse.space_time import \
     dielectric_log_determinant
@@ -63,13 +64,42 @@ def rpa_correlation_energy_casida(lr_solver, nocc):
 def solve_polarizability_imaginary_axis(lr_solver, nocc, freq_points):
     """Z(i*omega_k) = P^(0)(i*omega_k).v in the whitened DF/RI-V basis (eq 27, Spadetto et al., JCTC 2023, 19, 1499).
 
-    Restricted spin, DF only. Recovered as Z = I - W^-1 from the already-computed
-    screened interaction W(iw), rather than rebuilding chi0 from scratch.
+    DF only; for an unrestricted solver (nocc the pair of occupied counts) Z
+    is the sum of the two spins' responses. Recovered as Z = I - W^-1 from
+    the already-computed screened interaction W(iw), rather than rebuilding
+    chi0 from scratch.
     """
     W_grid = lr_solver.solve_rpa_screening(freq_points, nocc, is_imaginary=True)
     naux = W_grid.shape[-1]
     eye = np.eye(naux)
     return np.array([eye - np.linalg.inv(W) for W in W_grid])
+
+
+def imaginary_axis_energy_grid(eps, nocc, numerics=None, grid='minimax'):
+    """(points, weights) of the frequency quadrature the imaginary-axis dRPA
+    correlation energy integrates on: `rpa_quadrature`'s count for `grid`,
+    'minimax' over the particle-hole window of eps, 'gauss_legendre' scaled
+    to the gap (`gap_scaled_w0`).
+
+    eps and nocc are one spectrum and its occupied count, or the pairs
+    (eps_alpha, eps_beta) and (nocc_alpha, nocc_beta) of an unrestricted
+    reference, whose grid covers the transitions of both spins: the smallest
+    gap and the largest span over the two (`response_range`).
+
+    The one recipe of `rpa_correlation_energy_imaginary_axis` and of the RPA
+    downfolding's imagfrequency route
+    (`EffectiveHamiltonian.Downfolding.methods.rpa`), which integrates the
+    active correlation energy on the same points so that the pair cancels."""
+    nfreq = rpa_quadrature(numerics_or_default(numerics), grid)[1]
+    if grid == 'minimax':
+        e_min, e_max = response_range(eps, nocc)
+        return minimax_frequency_grid(nfreq, e_min, e_max)
+    if grid == 'gauss_legendre':
+        if np.ndim(nocc) == 0:
+            return gauss_legendre_grid(nfreq, w0=gap_scaled_w0(eps, nocc))
+        gap = transition_range(eps, nocc)[0]
+        return gauss_legendre_grid(nfreq, w0=gap_scaled_w0(gap=gap))
+    raise ValueError(f"Unknown grid '{grid}'; choose 'minimax' or 'gauss_legendre'.")
 
 
 def rpa_correlation_energy_imaginary_axis(lr_solver, nocc, numerics=None, grid='minimax',
@@ -79,26 +109,28 @@ def rpa_correlation_energy_imaginary_axis(lr_solver, nocc, numerics=None, grid='
     E_c = (1/2pi) int dw Tr{log(1-Z(iw)) + Z(iw)} = sum_k w_k Tr{log(1-Z(i*wk)) + Z(i*wk)},
     with Tr[log(1-Z)] from `space_time.dielectric_log_determinant`, which
     warns about a frequency whose det(1 - Z) is not positive and names it in
-    flags['nonpositive_det'] when `flags` is a dict. Restricted spin, DF
-    only. Should agree with rpa_correlation_energy_casida to grid precision.
+    flags['nonpositive_det'] when `flags` is a dict. DF only. Should agree
+    with rpa_correlation_energy_casida to grid precision.
+
+    A restricted solver takes its occupied count. An unrestricted one takes
+    the pair (nocc_alpha, nocc_beta): Z is then the sum of the two spins'
+    responses and the grid that of both spectra
+    (`imaginary_axis_energy_grid`).
 
     grid: 'minimax' (default) or 'gauss_legendre' (uses w0, default gap_scaled_w0).
     numerics: the run's `Numerics`; the frequency count is `rpa_quadrature`'s
     for `grid`, the one every dRPA energy of the run reads.
     """
-    nfreq = rpa_quadrature(numerics_or_default(numerics), grid)[1]
-    eps = lr_solver.eps
-    occ, virt = get_occ_virt_indices(eps, nocc)
+    if np.ndim(nocc) == 0:
+        eps = lr_solver.eps
+    else:
+        eps = (lr_solver.eps_a, lr_solver.eps_b)
 
-    if grid == 'minimax':
-        e_min, e_max, _ = particle_hole_window(eps, nocc)
-        freq_points, freq_weights = minimax_frequency_grid(nfreq, e_min, e_max)
-    elif grid == 'gauss_legendre':
-        if w0 is None:
-            w0 = gap_scaled_w0(eps, nocc)
+    if grid == 'gauss_legendre' and w0 is not None:
+        nfreq = rpa_quadrature(numerics_or_default(numerics), grid)[1]
         freq_points, freq_weights = gauss_legendre_grid(nfreq, w0=w0)
     else:
-        raise ValueError(f"Unknown grid '{grid}'; choose 'minimax' or 'gauss_legendre'.")
+        freq_points, freq_weights = imaginary_axis_energy_grid(eps, nocc, numerics, grid)
 
     Z_grid = solve_polarizability_imaginary_axis(lr_solver, nocc, freq_points)
 
@@ -198,10 +230,21 @@ def reference_energy(mf, mol=None):
     with_df = getattr(mf, 'with_df', None)
     if with_df is not None:
         hf = hf.density_fit(auxbasis=with_df.auxbasis)
-    if isinstance(with_df, ISDFJK):
-        # the SCF's own factors: a new fit would carry its own interpolation
+    if interpolated_exchange(mf):
+        # the SCF's own factors: a new fit would carry its own interpolation,
+        # and under ranks the distributed SCF's slices with them, which answer
+        # the mirror's J and K inside `distributed_fock` (the fit itself is
+        # never built whole there)
         hf.with_df = with_df
-    e_hf = lockstep(float(hf.energy_tot(dm=dm)))
+        share_distributed(mf, hf, quadrature=False)
+    # the mean field's own one-electron Hamiltonian and nuclear energy: point
+    # charges (`qmmm.mm_charge`) and a solvation loop's held charges
+    # (`state_models.HFState`) live there, and a mirror on the gas phase's
+    # would drop Tr[h D] from E_HF while E_KS keeps it
+    h1 = mf.get_hcore(mol)
+    with distributed_fock(hf, build=False):
+        e_hf = lockstep(float(hf.energy_elec(dm=dm, h1e=h1)[0]
+                              + mf.energy_nuc()))
     if not hasattr(mf, 'with_solvent'):
         return e_hf
     # The reaction field is the same functional of the same density in both
@@ -210,7 +253,10 @@ def reference_energy(mf, mol=None):
     # surface with no solvation energy under a force that has one, which is
     # stationary for neither.
     gas = mf.undo_solvent()
-    return e_hf + lockstep(float(mf.e_tot) - float(gas.energy_tot(dm=dm)))
+    share_distributed(mf, gas)
+    with distributed_fock(gas, build=False):
+        e_gas = float(gas.energy_tot(dm=dm))
+    return e_hf + lockstep(float(mf.e_tot) - e_gas)
 
 
 def declared_ground_state(mf, kind='rpa'):

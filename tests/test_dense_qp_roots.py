@@ -44,6 +44,8 @@ from src.gradients.gwbse.surface_factory import potential_energy_surface
 from tests.pins import class_bar
 from tests.dense_qp import dense_max_weight_root
 from tests.test_dense_surfaces import FD_TOL
+from tests.molecules import WATER
+from src.Base.numerics.numerics import Numerics
 
 #: Roots and pole strengths of the two routes: the roots bar of tests/pins.py.
 ROOT_TOL = class_bar('root')
@@ -56,7 +58,7 @@ FD_STEPS = (2.5e-4, 1.25e-4)
 
 
 def water():
-    return gto.M(atom='O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692',
+    return gto.M(atom=WATER,
                  basis='cc-pvdz', verbose=0)
 
 
@@ -76,7 +78,7 @@ def all_orbital_surface(mol, spin='singlet'):
     return potential_energy_surface(
         mol, tight_rhf, ground_state=GroundState('rpa', 'hf'),
         excitation=Excitation(spin), chi0='dense-qb',
-        factorization='four-index', qp_states=QPStates('all'))
+        factorization='four-index', qp_states=QPStates('all'), numerics=Numerics())
 
 
 def every_root(qp, p):

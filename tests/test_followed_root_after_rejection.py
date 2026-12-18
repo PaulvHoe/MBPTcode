@@ -1,6 +1,6 @@
 """The root a walk followed is read at the geometry the walk returned.
 
-`ExcitedStateChain.tracked_state` logs a root at every evaluation, and an
+`StateFollower.tracked_state` logs a root at every evaluation, and an
 optimizer evaluates the steps it then rejects: after a trust radius collapses
 the last entry of `follow_log` is the root of a geometry the walk did not stay
 at. `followed_root`, which `refreeze` and `diagnostics.adaptive_check` read,
@@ -15,6 +15,7 @@ from pyscf import gto
 
 from src.properties.optimize import optimize
 from src.gradients.surface import followed_root
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
 class Crossing:
     """A walked state whose root changes off the start and whose energy rises
@@ -36,7 +37,7 @@ class Crossing:
 
 
 def water():
-    return gto.M(atom='O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59',
+    return gto.M(atom=WATER_AT_ORIGIN_COARSE,
                  basis='sto-3g', verbose=0)
 
 

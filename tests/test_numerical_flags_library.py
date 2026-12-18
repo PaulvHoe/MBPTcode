@@ -25,6 +25,8 @@ object the caller records:
 
 Stand-ins and tiny molecules (H2, H atom); each runs in well under a second.
 """
+import warnings
+
 import numpy as np
 import pytest
 from pyscf import gto, scf
@@ -42,7 +44,7 @@ from src.SingleReference.GW.qp_energy import calc_qp_energy
 from src.SingleReference.GW.sum_over_poles import sigma_sop
 from src.SingleReference.LinearResponse.davidson import _davidson_counters
 from src.SingleReference.LinearResponse.davidson_shared import guess_indices
-from src.Solvers.davidson import diagonal_seeds
+from src.Solvers.davidson import diagonal_seeds, solve_symmetric
 from src.Solvers.qp_equation import bracketed_root
 
 
@@ -74,14 +76,30 @@ def test_a_truncated_davidson_seed_is_a_named_flag():
     assert [f['flag'] for f in block] == ['davidson_guess_truncated'] * 2
 
 
+def test_unconverged_davidson_roots_are_a_named_flag():
+    """The symmetric Davidson out of cycles raises 'davidson_not_converged'
+    into the enclosing `collecting` block and keeps its roots."""
+    rng = np.random.default_rng(7)
+    a = rng.standard_normal((60, 60))
+    a = a + a.T + np.diag(np.arange(60.0))
+    block = []
+    with collecting(block), pytest.warns(RuntimeWarning, match='unconverged'):
+        e, X, conv = solve_symmetric(lambda x: a @ x, np.diag(a), nroots=3,
+                                     max_cycle=2, complete_lowest=False)
+    assert not conv.all() and e.shape == (3,)
+    assert [f['flag'] for f in block] == ['davidson_not_converged']
+
+
 def test_sigma_sop_names_an_excluded_state():
     eps = np.array([-10.0, -0.5, 0.3, 1.0])
     poles = np.array([0.8, 1.5])
     amplitudes = np.full((2, 4), 0.01)
-    out = {}
-    with pytest.warns(RuntimeWarning, match='excludes this state'):
+    out, block = {}, []
+    with collecting(block), pytest.warns(RuntimeWarning,
+                                         match='excludes this state'):
         value = sigma_sop(-9.9, amplitudes, poles, eps, 2, out=out)
     assert out['compression_excluded'] > 1.0
+    assert 'sop_compression_excluded' in [f['flag'] for f in block]
     assert value == sigma_sop(-9.9, amplitudes, poles, eps, 2, check=False)
 
 
@@ -162,10 +180,70 @@ def test_a_spin_contaminated_reference_is_flagged(monkeypatch):
     # the test is about the contamination flag, so the analysis is stood in
     monkeypatch.setattr(pyscf_interface.scf_stability, 'uhf_internal',
                         lambda mf, return_status, verbose: (None, True))
-    with pytest.warns(RuntimeWarning, match='spin-contaminated'):
+    block = []
+    with collecting(block), pytest.warns(RuntimeWarning,
+                                         match='spin-contaminated'):
         out = pyscf_interface.unrestricted_reference_diagnostics(mf, 'test')
     assert out['spin_contaminated'] is True
+    assert [f['flag'] for f in block] == ['uhf_spin_contaminated']
     assert mf.reference_diagnostics is out
+
+
+def test_reference_flags_reach_every_record_of_one_mean_field(monkeypatch):
+    """The diagnostics are computed once per converged mean field and warn
+    then; a later call on the same mean field does not warn again but hands
+    the named flags to its own collecting block, worded for its own caller:
+    every record built on that reference carries them."""
+    mf = scf.UHF(gto.M(atom='H 0 0 0', spin=1, basis='sto-3g',
+                       verbose=0)).run()
+    mf.spin_square = lambda: (1.5, 3.0)
+    calls = []
+    monkeypatch.setattr(pyscf_interface.scf_stability, 'uhf_internal',
+                        lambda *args, **kwargs: calls.append(1))
+    first, second = [], []
+    with collecting(first), pytest.warns(RuntimeWarning,
+                                         match='quasiparticle energies'):
+        out = pyscf_interface.unrestricted_reference_diagnostics(mf, 'one')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        with collecting(second):
+            again = pyscf_interface.unrestricted_reference_diagnostics(
+                mf, 'two', what='effective Hamiltonians')
+    assert again is out
+    assert [f['flag'] for f in first] == ['uhf_spin_contaminated']
+    assert [f['flag'] for f in second] == ['uhf_spin_contaminated']
+    assert first[0]['message'].startswith('one: ')
+    assert second[0]['message'].startswith('two: ')
+    assert 'its effective Hamiltonians describe' in second[0]['message']
+    # one orbital: no occupied-virtual rotation, so nothing to analyse
+    assert calls == [] and out['stable'] is True
+
+
+def test_an_unstable_reference_is_flagged(monkeypatch):
+    """An internally unstable determinant carries the named flag
+    'uhf_reference_unstable', worded for the caller. A reference without
+    any occupied-virtual pair (triplet H2 in a minimal basis) has no orbital
+    rotation and is stable without asking pyscf, whose analysis divides by
+    zero there."""
+    mol = gto.M(atom='H 0 0 0; H 0 0 0.74', spin=2, basis='sto-3g',
+                verbose=0)
+    block = []
+    with warnings.catch_warnings():
+        warnings.simplefilter('error')
+        with collecting(block):
+            out = pyscf_interface.unrestricted_reference_diagnostics(
+                scf.UHF(mol).run(), 'test')
+    assert out['stable'] is True and block == []
+    mf = scf.UHF(gto.M(atom='H 0 0 0; H 0 0 0.74', spin=2, basis='6-31g',
+                       verbose=0)).run()
+    monkeypatch.setattr(pyscf_interface.scf_stability, 'uhf_internal',
+                        lambda mf, return_status, verbose: (None, False))
+    with collecting(block), pytest.warns(
+            RuntimeWarning, match='the densities start from a saddle point'):
+        out = pyscf_interface.unrestricted_reference_diagnostics(
+            mf, 'test', what='densities')
+    assert out['stable'] is False
+    assert [f['flag'] for f in block] == ['uhf_reference_unstable']
 
 
 def test_an_ill_conditioned_ir_fit_is_kept_on_the_basis(monkeypatch):
@@ -176,9 +254,11 @@ def test_an_ill_conditioned_ir_fit_is_kept_on_the_basis(monkeypatch):
     b.fit_matsubara(n, values)
     assert b.last_fit['ill_conditioned'] is False
     monkeypatch.setattr(matsubara, '_COND_WARN', 0.0)
-    with pytest.warns(RuntimeWarning, match='conditioned at'):
+    block = []
+    with collecting(block), pytest.warns(RuntimeWarning, match='conditioned at'):
         b.fit_matsubara(n, values)
     assert b.last_fit['ill_conditioned'] is True
+    assert [f['flag'] for f in block] == ['matsubara_fit_ill_conditioned']
     assert b.last_fit['condition'] > 1.0
 
 
@@ -245,8 +325,9 @@ def test_a_followed_root_hands_its_branch_to_the_caller():
     out = {}
     w, z = bracketed_root(np.array([0.1, 0.1]), np.array([-1.0, 1.0]), 0.0,
                           0.0, out=out)
-    assert set(out) == {'labels', 'largest', 'followed', 'flipped', 'no_root',
-                        'z_outside'}
+    assert set(out) == {'labels', 'largest', 'followed', 'flipped', 'switched',
+                        'no_root', 'z_outside'}
+    assert out['switched'] is None
     assert out['no_root'] is False and out['z_outside'] is False
     assert out['flipped'] is False and 0.0 < z <= 1.0
 

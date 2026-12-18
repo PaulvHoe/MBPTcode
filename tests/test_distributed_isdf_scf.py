@@ -101,10 +101,10 @@ from tests.test_distributed_isdf_scf_mpi import memory_faults, tile_addends
 from tests.test_force_serial_shaped import racing_dgemm
 from tests.isdf_test_grid import g1
 from tests.pins import RECORDING_BLAS, assert_same, matches
+from tests.molecules import WATER
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 ETHYLENE = ('C 0 0 0.6695; C 0 0 -0.6695; H 0 0.9289 1.2321; '
             'H 0 -0.9289 1.2321; H 0 0.9289 -1.2321; H 0 -0.9289 -1.2321')
 #: Anthracene, the idealized D2h acene of three rings (C-C 1.40, C-H
@@ -712,9 +712,9 @@ def test_each_stage_runs_on_its_pool(monkeypatch):
 
 def test_the_loop_algebra_takes_the_pool(monkeypatch):
     """On the emulated node, a LRC-wPBEh SCF over two ranks: pyscf's
-    generalized eigensolve and DIIS's error vector, the dense nao^3 algebra
-    every rank runs whole, on the whole pool; `nr_rks` and the DF-J passes
-    still at one thread."""
+    generalized eigensolve, the dense nao^3 algebra every rank runs whole, and
+    the rows of DIIS's error vector each rank makes, on the whole pool;
+    `nr_rks` and the DF-J passes still at one thread."""
     mfs = [fresh(WATER, 'lrc-wpbeh') for _ in range(2)]
     seen = collections.defaultdict(set)
     on_the_node_pool(monkeypatch.setattr)
@@ -730,7 +730,7 @@ def test_the_loop_algebra_takes_the_pool(monkeypatch):
         release_distributed(mf)
     run_simulated(one, 2)
     want = {('eigh', 'pyscf.scf.hf', 'eig'): NODE_THREADS,
-            ('dot', 'pyscf.scf.diis', 'get_err_vec_orth'): NODE_THREADS,
+            ('dot', 'src.Base.factorization.distributed_diis', 'error_rows'): NODE_THREADS,
             ('nr_rks', dist_df.__name__, 'partial_xc'): 1,
             ('get_jk', dist_isdf.__name__, '__call__'): 1}
     # pyscf 2.13 solves through SCF._eigh (an orthogonalizing basis given),

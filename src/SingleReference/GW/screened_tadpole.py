@@ -4,7 +4,7 @@ correction to its quasiparticle energies and a per-state estimate of their error
     T_c(p) = <p|W_RPA(0)[dD_lin]|p> = sum_rs (pp|W_RPA(0)|rs) dD_lin_rs
 
 dD_lin is the linearized-GW correlation density of Sigma_c alone on G0, spin-summed: the house's
-unrelaxed GW density on the RPA screening (`DensityMatrix.density_matrix.GWDensityMatrixSolver`),
+unrelaxed GW density on the RPA screening (`GW.density_matrix.casida_unrelaxed_blocks`),
 whose ov block has no static term on a Hartree-Fock reference,
 
     dD_ij =  -4 sum_s,c w^s_ic w^s_jc / ((e_i - e_c - O_s)(e_j - e_c - O_s))
@@ -32,7 +32,7 @@ root finder (`Solvers.qp_equation.solve_qp_equation_poles`), with its linearized
 Everything runs on a three-index factor B_P,pq with sum_P B_P,pq B_P,rs = (pq|rs): the caller's
 (`df_coeff`), the fit of a density-fitted mean field (mf.with_df), or, for a small system, the
 exact factorization of `Base.pyscf.pyscf_interface.get_density_fitting_coefficients`. The RPA
-Casida problem is the house's (`GWDensityMatrixSolver.build_screening`, dense, every state), and
+Casida problem is the house's (`GW.density_matrix.casida_screening`, dense, every state), and
 the density is summed over its states in blocks of at most SCREENED_TADPOLE_BLOCK_GB, so no array
 of the states times nmo^2 is ever held. A frozen core (ncore) removes the ncore lowest orbitals
 from the screening, the density and the self-energy alike, as the FCI split's active space does.
@@ -45,11 +45,12 @@ from pyscf import scf
 
 from src.Base.environment_seam import NoEnvironment, environment_of
 from src.Base.numerical_flags import collecting, gathered
-from src.Base.numerics.constants import (FLOAT64_PER_GB, GW_DENSITY_SPIN_SUM, HARTREE_TO_EV,
+from src.Base.numerics.constants import (FLOAT64_PER_GB, HARTREE_TO_EV,
                                          QP_WINDOW_Z_MIN, SCREENED_TADPOLE_BLOCK_GB,
                                          SCREENED_TADPOLE_EXACT_FACTOR_GB)
-from src.Base.pyscf.pyscf_interface import get_density_fitting_coefficients, occupied_count
-from src.SingleReference.DensityMatrix.density_matrix import GWDensityMatrixSolver
+from src.Base.orbital_spaces import occupied_count
+from src.Base.pyscf.pyscf_interface import get_density_fitting_coefficients, get_spin_factor
+from src.SingleReference.GW.density_matrix import casida_screening
 from src.SingleReference.GW.fci_vertex_split import (check_core, default_orbitals, level_members,
                                                      pole_arrays)
 from src.SingleReference.LinearResponse.linear_response import static_screened_coulomb_aux
@@ -196,7 +197,10 @@ def linearized_gw_density(eps, B, nocc, omega, rho, block=None):
     dD[o, o], dD[v, v] = oo, vv
     dD[o, v] = (term1 + term2) / gap
     dD[v, o] = dD[o, v].T
-    return GW_DENSITY_SPIN_SUM * dD
+    # spin-summed as the house's density (`GW.density_matrix.casida_density_blocks`): the restricted
+    # amplitudes lack a sqrt(2), restored where they enter squared, and the spatial density sums two
+    # identical spin channels, one restricted spin factor each
+    return get_spin_factor('restricted') ** 2 * dD
 
 
 def _g0w0_root(eps, nocc, B, rho, omega, p, label):
@@ -264,7 +268,7 @@ def screened_tadpole(mf, orbitals=None, ncore=0, df_coeff=None, block=None):
         clock['factor'] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        omega, X, Y = GWDensityMatrixSolver(eps, df_coeff=B, eta=0.0).build_screening(m, 'RPA')
+        omega, X, Y = casida_screening(eps, m, df_coeff=B, polarizability='RPA')
         omega = np.asarray(omega, dtype=float)
         rho = transition_densities(B, m, np.asarray(X, dtype=float) + np.asarray(Y, dtype=float))
         del X, Y

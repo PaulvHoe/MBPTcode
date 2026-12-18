@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 from pyscf import gto, scf
 
+from src.Base.numerics.numerics import Numerics
 from src.Base.geometry.geometry import molecule_at
 from src.Base.numerics.constants import (BOHR_TO_ANGSTROM,
                                          BOLTZMANN_HARTREE_PER_KELVIN,
@@ -139,6 +140,8 @@ def test_gauche_is_chiral_and_counted_twice():
     assert [g for _, g in groups] == [[0], [1, 2]]
     w = boltzmann_weights([0.0, 0.0], degeneracies=[1, 2])
     assert w == pytest.approx([1.0 / 3.0, 2.0 / 3.0], rel=1e-14)
+    with pytest.raises(ValueError, match='not positive'):
+        boltzmann_weights([0.0, 1e-3], temperature=0.0)
 
 
 def test_symmetry_numbers():
@@ -345,7 +348,7 @@ def test_an_unconverged_point_is_halved_never_passed_on(monkeypatch):
     def relax(held, mol, **kw):
         # the increment from the last committed torsion, read before the
         # walk commits its own steps
-        far = abs(scan.wrapped(held.target - held.surface.followed)) > 20.0
+        far = abs(scan.wrapped(held.target - held.inner.followed)) > 20.0
         mol_opt, info = real(held, mol, **kw)
         if far:
             info = dict(info, converged=False, status='cycle cap reached')
@@ -380,7 +383,7 @@ def test_search_finds_the_twist_boat_through_a_pucker():
     is D2.)"""
     chex = molecule(CYCLOHEXANE)
     assert rotatable_bonds(chex) == []
-    surface = MeanFieldSurface(chex, scf_factory)
+    surface = MeanFieldSurface(chex, scf_factory, numerics=Numerics())
     found = search_conformers(surface, extra_starts=puckering_starts(chex),
                               refine=False, verbose=False)
     ring = flexible_rings(chex)[0]
@@ -407,7 +410,7 @@ def test_relaxed_scan_gives_the_butadiene_barrier():
     pytest.importorskip('geometric')
     mol = molecule(BUTADIENE)
     tor = rotatable_bonds(mol)[0]
-    surface = MeanFieldSurface(mol, scf_factory)
+    surface = MeanFieldSurface(mol, scf_factory, numerics=Numerics())
     points, status = torsion_scan(surface, mol, tor, [150, 120, 90, 60],
                                   engine='geometric', verbose=False)
     assert status == 'complete'
@@ -433,11 +436,11 @@ def test_twisted_triplet_is_a_different_conformer():
     torsion -- the twisted-ICT signature, flagged per pair with its
     adiabatic gap."""
     eth = molecule(ETHYLENE)
-    ground = search_conformers(MeanFieldSurface(eth, scf_factory),
+    ground = search_conformers(MeanFieldSurface(eth, scf_factory, numerics=Numerics()),
                                verbose=False)
     tor = Torsion(2, 0, 1, 4, (0, 2, 3), 1)
     pairs, minima = excited_conformers(ground, MeanFieldSurface(
-        eth, triplet_factory), torsions=[tor], nudge=0.05, verbose=False)
+        eth, triplet_factory, numerics=Numerics()), torsions=[tor], nudge=0.05, verbose=False)
     (pair,) = pairs
     assert pair['tict'] is True
     assert abs(abs(pair['twist'][0]) - 90.0) < 2.0

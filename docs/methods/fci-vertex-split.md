@@ -330,7 +330,7 @@ See [Warnings, flags and refusals](../warnings.md).
     active space);
   - Z to 2·10⁻⁷.
 - **The density side against independent code.** δD_lin is the house's unrelaxed GW density
-  (`GWDensityMatrixSolver`, RPA) to rounding, and T_c is the pilot's `screened_hartree_shift` to
+  (`casida_unrelaxed_blocks`, RPA) to rounding, and T_c is the pilot's `screened_hartree_shift` to
   rounding. T_c is −0.2804 eV for HF (bare −0.5333) and +0.0164 eV for LiH (bare +0.0474).
 - **Refusals and flags.**
   - Every refusal is raised before the active space is built, an ncore that splits HF/6-31G's

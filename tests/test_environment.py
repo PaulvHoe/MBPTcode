@@ -42,8 +42,9 @@ from src.SingleReference.GW.qp_energy import calc_qp_energy
 from src.SingleReference.GW.reaction_field import environment_quasiparticle_shift
 from src.gradients.rpa.ground_state import RPAGroundStateChain
 from tests.isdf_test_grid import g1
+from tests.molecules import WATER
 
-ATOM = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
+ATOM = WATER
 H2O_C1 = 'O 0.03 0.02 0.117; H 0.10 0.757 -0.468; H -0.05 -0.80 -0.40'
 BASIS, AUXBASIS = 'cc-pvdz', 'cc-pvdz-ri'
 #: two charges off the molecular plane, asymmetric so no component vanishes
@@ -192,15 +193,15 @@ def check_point_charges_move_the_mean_field_and_nothing_after_it(mol):
     see a different reference and the same interaction."""
     charges, coords = np.array([-0.4, 0.4]), np.array([[0, 0, 4.0], [0, 0, 5.0]])
     env = PointCharges(coords, charges)
-    mf = env.mean_field(mol, factory)
+    mf = env.mean_field(mol, factory, Numerics())
     ok = check(isinstance(mf, qmmm.itrf.QMMM) and mf.converged,
                'the SCF re-converges inside the charges',
                f'E = {mf.e_tot:.8f} Ha')
-    ok &= check(env.mean_field(mol, lambda _m: mf) is mf,
+    ok &= check(env.mean_field(mol, lambda _m: mf, Numerics()) is mf,
                 'a factory that already carries THESE charges is passed through')
     other = PointCharges(coords, -charges)
     try:
-        other.mean_field(mol, lambda _m: mf)
+        other.mean_field(mol, lambda _m: mf, Numerics())
         ok &= check(False, 'a factory carrying DIFFERENT charges is refused')
     except ValueError as exc:
         ok &= check('different set of point charges' in str(exc),
@@ -394,7 +395,7 @@ def check_the_gas_phase_is_the_default_everywhere(mol):
     return check(env.aux_kernel(auxmol) is None
                  and env.static_self_energy(mf) is None
                  and env.for_geometry(mol) is env
-                 and env.mean_field(mol, factory) is not None,
+                 and env.mean_field(mol, factory, Numerics()) is not None,
                  'NoEnvironment answers every channel with nothing')
 
 

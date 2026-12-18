@@ -76,11 +76,12 @@ from src.Base.factorization.separable_ri import (atomic_grid, build_separable_ri
 from src.Base.utils.parallel import threads
 from src.Base.utils.parallel.threads import blas_single_threaded, blas_threads
 import src.SingleReference.GW.qp_solve as qp_solve
+from src.SingleReference.common import mean_field_operators
 from src.SingleReference.GW.qp_solve import static_exchange_mean_field_matrix
 from tests.isdf_test_grid import g1
 from tests.pins import assert_same
+from tests.molecules import WATER
 
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 BASIS, AUX = 'cc-pvdz', 'cc-pvdz-ri'
 #: The control on where the wrap ends needs a fit whose Gram matrix BLAS really
 #: does thread; water at cc-pVDZ is small enough that the library may serve it
@@ -106,9 +107,9 @@ _needs_threadpoolctl = pytest.mark.skipif(
 
 def built(mf, mol):
     """The static term from a fresh build: the operator the mean field
-    holds (`qp_solve.mean_field_static_operator`) dropped first, so the
+    holds (`mean_field_operators.mean_field_static_operator`) dropped first, so the
     thread policy under test is the one the build runs under."""
-    qp_solve._STATIC_OPERATORS.clear()
+    mean_field_operators._STATIC_OPERATORS.clear()
     return static_exchange_mean_field_matrix(mf, mol)
 
 
@@ -296,11 +297,12 @@ def test_the_static_term_below_the_threshold_is_the_unwrapped_build(water,
         return seen[-1]
 
     monkeypatch.setattr(qp_solve, 'blas_single_threaded', probe)
+    monkeypatch.setattr(mean_field_operators, 'blas_single_threaded', probe)
     wrapped = built(water['mf'], water['mol'])
     assert seen and all(isinstance(c, contextlib.nullcontext) for c in seen), (
         'the build armed the wrap below the threshold')
-    monkeypatch.setattr(qp_solve, 'blas_single_threaded',
-                        contextlib.nullcontext)
+    for module in (qp_solve, mean_field_operators):
+        monkeypatch.setattr(module, 'blas_single_threaded', contextlib.nullcontext)
     plain = built(water['mf'], water['mol'])
     assert_same(wrapped, plain, quantity='root', label='below the threshold')
 
@@ -343,6 +345,40 @@ def test_the_isdf_factors_do_not_move_across_the_wrap(isdf_grid, streaming,
     for name, plain, wrapped in (('M', M, M_w), ('X', X, X_w), ('Z', Z, Z_w)):
         assert relative(plain, wrapped) < FACTOR_TOL, (
             f'{name} moved by {relative(plain, wrapped):.3e} across the wrap')
+
+
+@_needs_threadpoolctl
+@pytest.mark.skipif(threads.ThreadpoolController is None,
+                    reason='threadpoolctl < 3 has no controller to keep')
+def test_the_libraries_are_found_once_per_stage(monkeypatch):
+    """The loaded libraries are found at the outermost wrap and not again by
+    the `blas_full_pool` stages inside it, which set and read back the same
+    counts as before.
+
+    Finding them is a dl_iterate_phdr walk per call; the SCF's driver entered
+    `blas_full_pool` 824 times in one CzBN1 force, 2.8 s on every rank.
+    """
+    made = []
+
+    class Counting(threads.ThreadpoolController):
+        def __init__(self):
+            made.append(1)
+            super().__init__()
+
+    monkeypatch.setattr(threads, 'ThreadpoolController', Counting)
+    monkeypatch.setattr(threads, '_CONTROLLERS', {})
+    before = blas_threads()
+    made.clear()
+    with blas_single_threaded(min_threads=1):
+        assert len(made) == 1, 'the outermost wrap did not find them again'
+        assert blas_threads() == 1
+        for _ in range(5):
+            with threads.blas_full_pool() as count:
+                assert count == before
+                assert blas_threads() == before
+            assert blas_threads() == 1
+    assert blas_threads() == before
+    assert len(made) == 1, f'{len(made)} scans of the loaded libraries'
 
 
 @_needs_threadpoolctl

@@ -127,13 +127,15 @@ from pyscf.solvent.smd import solvent_db
 
 from src.Base.basis.ri_fallback import auxbasis_for, element_basis_name, pure_element
 from src.Base.geometry.geometry import elements_of
-from src.Base.numerics.constants import (BYTES_PER_GB, BOHR_TO_ANGSTROM, HARTREE_TO_EV, ISDF_TILE_GB,
+from src.Base.numerics.numerics import required_numerics
+from src.Base.numerics.constants import (BOHR_TO_ANGSTROM, HARTREE_TO_EV, ISDF_TILE_GB,
                                          COSMO_RADII_ANGSTROM, PCM_LEBEDEV_ORDER,
                                          SOLVENT_PLASMON_EV,
                                          SOLVENT_RI_PROBE_ORBITALS,
                                          SOLVENT_RI_RESIDUAL_MAX)
-from src.Base.factorization.distributed_df import distributed_mean_field
+from src.Base.factorization.distributed_df import distributed_mean_field, scf_prelude
 from src.Base.environment_seam import attach_environment
+from src.Base.utils.parallel.memory import fits
 from src.environments.pcm_derivatives import (bound_pyscf_pcm_blocks, by_atom,
                                               cavity_blocks,
                                               solver_bilinear_gradient)
@@ -581,7 +583,7 @@ class SolventScreening:
         held per block.
         """
         per = 8.0 * nbasis * nbasis * max(live, 1)
-        nk = max(1, int(budget_gb * BYTES_PER_GB / per))
+        nk = fits(budget_gb, per)
         return [(k0, min(k0 + nk, self.ngrids))
                 for k0 in range(0, self.ngrids, nk)]
 
@@ -793,7 +795,7 @@ class SolventScreening:
         pair = np.empty((npair, auxmol.nao_nr()))
         ao_loc = auxmol.ao_loc_nr()
         per = 8.0 * mol.nao_nr() ** 2
-        step = max(1, int(budget_gb * BYTES_PER_GB / per)
+        step = max(1, fits(budget_gb, per, least=0)
                    * auxmol.nbas // max(auxmol.nao_nr(), 1))
         for s0 in range(0, auxmol.nbas, step):
             s1 = min(s0 + step, auxmol.nbas)
@@ -1018,7 +1020,7 @@ class SolventScreening:
                                 frozen_polarization=self.frozen_polarization,
                                 **dielectric, **self._cavity)
 
-    def mean_field(self, mol, scf_factory):
+    def mean_field(self, mol, scf_factory, numerics):
         """The factory's mean field inside the ground-state reaction field.
 
         Non-equilibrium solvation is two dielectric constants, not one. The
@@ -1039,6 +1041,11 @@ class SolventScreening:
         under ranks every rank runs pyscf's loop against the distributed J/K
         and quadrature the factory's SCF left on the mean field, with the
         reaction field rank 0's on every rank (`distributed_fock`).
+        The factory's SCF is then a prelude (`distributed_df.scf_prelude`):
+        only its density is used, so a factory's mean field marked as one
+        (`distributed_df.mark_prelude`) is converged to the run's
+        `numerics.scf.prelude_tol`, the SCF in the continuum to its own
+        thresholds. Both are converged on `numerics`.
 
         The optical response is not attached to the returned mean field: a
         gradient chain or surface carries this object itself. A caller handing
@@ -1046,7 +1053,13 @@ class SolventScreening:
         (`Base.environment_seam.attach_environment(mf, self)`); without it the
         quasiparticles are gas-phase GW on a solvated SCF.
         """
-        mf = scf_factory(mol)
+        numerics = required_numerics(numerics, 'SolventScreening.mean_field')
+        if self.eps_static is None:
+            mf = scf_factory(mol)
+        else:
+            # its density alone starts the SCF in the continuum
+            with scf_prelude(numerics):
+                mf = scf_factory(mol)
         if hasattr(mf, 'with_solvent'):
             self.check_ground_state_continuum(mf.with_solvent)
             bound_pyscf_pcm_blocks(mf.with_solvent)
@@ -1077,7 +1090,8 @@ class SolventScreening:
         # pyscf's own PCM force and Hessian block by max_memory alone
         bound_pyscf_pcm_blocks(wrapped.with_solvent)
         with blas_single_threaded():
-            distributed_mean_field(wrapped, dm0=mf.make_rdm1())
+            distributed_mean_field(wrapped, dm0=mf.make_rdm1(),
+                                   numerics=numerics)
         if not wrapped.converged:
             raise RuntimeError(
                 f'the SCF did not re-converge inside PCM(eps = '

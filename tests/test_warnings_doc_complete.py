@@ -260,3 +260,70 @@ def test_every_flag_and_warning_class_has_a_row():
     assert not missing, (
         'docs/warnings.md does not name these flags or warning classes '
         f'(name: files raising it): {missing}')
+
+
+# warnings.warn calls in src that are not numerical shortfalls: the number a
+# caller gets is the same (a route or pool choice, a provenance stamp), so
+# there is no flag to record.
+NOT_NUMERICAL = {
+    'src/Base/numerical_flags.py': 1,                    # `flag` itself
+    'src/Base/utils/linear_algebra/diagonalization.py': 4,   # GPU / ELPA fall back to the host solve
+    'src/Base/utils/parallel/threads.py': 1,             # pool capped at the CPUs the thread may use
+    'src/Base/utils/record_io.py': 1,                    # the commit is stamped 'unknown' in the record
+    # per element, silenced under `register`, which flags 'ri_tier_short';
+    # and max_error picking the tightest tiers, the max_error=None set
+    'src/Base/basis/cp2k_basis.py': 2,
+    # form=None takes the exact form where the Laplace one cannot run
+    'src/SingleReference/ADC/eeADC/ee_dbse2_ri_fold.py': 1,
+    # the vertex box's transfer workers capped at what the job's memory holds, the
+    # result bitwise the same for any number of workers
+    'src/SingleReference/HedinCycles/matsubara/backend.py': 1,
+}
+
+# plain numerical warnings still to become named flags, by file: a count that
+# may only go down (a file that drops to zero leaves the list)
+PLAIN_WARNING_DEBT = {
+    'src/SingleReference/ADC/eeADC/ee_fold.py': 2,
+}
+
+
+def plain_warnings():
+    """{source file: number of warnings.warn calls} in src."""
+    found = {}
+    for d, _, files in os.walk(os.path.join(REPO, 'src')):
+        for f in files:
+            if not f.endswith('.py'):
+                continue
+            path = os.path.join(d, f)
+            with open(path) as fh:
+                text = fh.read()
+            if 'warnings' not in text:
+                continue
+            for node in ast.walk(ast.parse(text)):
+                if (isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == 'warn'
+                        and _name_of(node.func.value) == 'warnings'):
+                    where = os.path.relpath(path, REPO)
+                    found[where] = found.get(where, 0) + 1
+    return found
+
+
+def test_every_numerical_warning_is_a_named_flag():
+    """A numerical shortfall warns through `numerical_flags.flag`, so its
+    name reaches the record; a plain warnings.warn is either not numerical
+    (NOT_NUMERICAL) or a debt that only shrinks (PLAIN_WARNING_DEBT)."""
+    allowed = dict(PLAIN_WARNING_DEBT)
+    for k, v in NOT_NUMERICAL.items():
+        allowed[k] = allowed.get(k, 0) + v
+    found = plain_warnings()
+    over = {k: (v, allowed.get(k, 0)) for k, v in found.items()
+            if v > allowed.get(k, 0)}
+    assert not over, (
+        'plain warnings.warn calls beyond the lists (file: (found, allowed)); '
+        f'raise a named flag with numerical_flags.flag instead: {over}')
+    stale = {k: (found.get(k, 0), v) for k, v in allowed.items()
+             if found.get(k, 0) < v}
+    assert not stale, (
+        'lower these counts in PLAIN_WARNING_DEBT / NOT_NUMERICAL, the '
+        f'warnings are gone (file: (found, listed)): {stale}')

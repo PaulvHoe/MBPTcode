@@ -32,7 +32,7 @@ class Environment(Protocol):
     of Duchemin, Guido, Jacquemin and Blase, Chem. Sci. 9, 4430 (2018) Eq. (18).
     That shift is the static approximation to Sigma[W_dressed] - Sigma[W_bare],
 
-    `static_self_energy` is the other channel the
+    `static_self_energy` is the other channel: the
     static COHSEX Sigma^solv of Duchemin, Jacquemin and Blase, J. Chem. Phys.
     144, 164106 (2016) Eqs. (20)-(22), summed over every orbital rather than
     taken on the self-element, for the routes that never form Delta W -- the ADC
@@ -70,9 +70,11 @@ class Environment(Protocol):
         This environment around the atoms of `mol` (a cavity moves with them).
         """
 
-    def mean_field(self, mol, scf_factory):
+    def mean_field(self, mol, scf_factory, numerics):
         """
-        The converged mean field of `mol` in this environment, built with `scf_factory`.
+        The converged mean field of `mol` in this environment, built with
+        `scf_factory`, on the run's `numerics` (the settings that act on the
+        SCF: its prelude thresholds, the layout's shared eigensolves).
         """
 
     def aux_kernel(self, auxmol):
@@ -139,7 +141,7 @@ class NoEnvironment:
     def for_geometry(self, mol):
         return self
 
-    def mean_field(self, mol, scf_factory):
+    def mean_field(self, mol, scf_factory, numerics):
         return scf_factory(mol)
 
     def aux_kernel(self, auxmol):

@@ -16,7 +16,7 @@ fuse_nested_numerator (uniform order tag). NH3/sto-3g (5 occ / 3 vir) is the
 smallest system where t3_2 AND t4_2 are genuinely nonzero, so the split really
 replaces nonzero materialized tensors (LiH/H2O zero t3_aaaaaa -> vacuous).
 
-Run:  ~/anaconda3/envs/py310/bin/python -u tests/test_mp4_t2_3_laplace.py
+Run:  python -u tests/test_mp4_t2_3_laplace.py
 """
 import inspect
 import os
@@ -46,7 +46,7 @@ from src.CodeGeneration.generate_mpn_density import amp_out_indices
 from src.CodeGeneration.laplace_codegen import (
     fuse_amplitude_rank3_tags, assemble_laplace_fused)
 from src.Base.utils.grids.grids import minimax_time_grid
-from src.SingleReference.CC.cached_einsum import einsum
+from src.Base.utils.cached_einsum import einsum
 
 NTAU = 6
 TOL = 1e-7          # ntau=6 minimax accuracy on NH3 (converges with ntau)

@@ -99,7 +99,7 @@ from pyscf.fci import spin_op
 from src.Base.numerics.constants import HARTREE_TO_EV
 from src.SingleReference.LinearResponse import soft_mode as SM
 from src.SingleReference.LinearResponse.casida import CasidaInstability
-from src.Solvers.active_space_solver import PyscfFCISolver
+from src.EffectiveHamiltonian.solvers.backends import PyscfFCISolver
 from tests.soft_mode_references import GEOMETRIES, rhf
 
 #: The plane's invariance, its restriction's eigenvalues, orthonormality and diagonal metric,

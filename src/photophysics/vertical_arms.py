@@ -56,7 +56,7 @@ from src.Base.numerics.constants import (CONTINUATION_ROUTE, HARTREE_TO_EV,
                                          SCF_ENERGY_GRAD_TOL, VERTICAL_FRONTIER_LISTED,
                                          VERTICAL_WORST_LISTED)
 from src.Base.declaration import Excitation, QPStates
-from src.Base.pyscf.pyscf_interface import occupied_count
+from src.Base.orbital_spaces import occupied_count
 from src.Base.factorization.separable_ri import UnrepresentedOrbitals
 from src.gradients.gwbse.state_manifold import StateEvaluation, StateManifold
 from src.photophysics import chain
@@ -116,8 +116,7 @@ def arm_mean_field_factory(declaration, max_memory, histories, span):
     return chain.mean_field_factory(
         declaration.reference, energy_numerics(declaration.numerics),
         max_memory, histories, finish=declaration.policies.scf_finish,
-        warm_start=None, span=span,
-        surface_route=declaration.numerics.scf.route)
+        warm_start=None, span=span)
 
 
 def reported_states(declaration):
@@ -286,7 +285,7 @@ def vertical_arm(declaration, arm, max_memory):
                qp_hamiltonian=d.numerics.qp.hamiltonian,
                bse_conv_tol=d.numerics.bse.conv_tol,
                auxbasis=chain.factor_auxbasis(mol),
-               scf_auxbasis=chain.scf_auxbasis(mol, d.numerics.scf.route),
+               scf_auxbasis=chain.scf_auxbasis(mol),
                **grid_record(spec, mol))
     walls = {}
     histories = []
@@ -294,7 +293,7 @@ def vertical_arm(declaration, arm, max_memory):
     t0 = time.time()
     factory = arm_mean_field_factory(d, max_memory, histories,
                                      (span['n_kept'], span['cut']))
-    mf = reference_mean_field(mol, factory, env)
+    mf = reference_mean_field(mol, factory, env, energy_numerics(d.numerics))
     walls['scf'] = time.time() - t0
     if getattr(mf, 'span', None) is not None:
         rec['span'] = mf.span

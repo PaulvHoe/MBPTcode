@@ -2,8 +2,8 @@
 (GWGammaInf, PSDn), chosen by method name (`METHOD_REGISTRY`)."""
 import numpy as np
 from src.Base.utils.parallel.threads import blas_single_threaded, row_map
-from src.Base.pyscf.pyscf_interface import spin_index
-from src.SingleReference.GW.transition_amplitudes import AmplitudeGenerator
+from src.Base.pyscf.pyscf_interface import get_spin_factor, spin_index
+from src.SingleReference.LinearResponse.transition_amplitudes import AmplitudeGenerator
 from src.Base.orbital_spaces import get_occ_virt_indices
 from src.Base.numerics.constants import (DEFAULT_BROADENING_ETA, DEFAULT_BLOCK_SIZE,
                                          QSGW_BLOCK_ELEMS, QSGW_SRG_QUAD_TOL,
@@ -117,6 +117,52 @@ def _combine_vertex(mode, sums, prefactor, scales, triplet):
     if triplet == 'unrestricted':
         return k * val + w_unrestricted * s_t
     return k * val + w_restricted * ((0.5 * prefactor) * s_t)
+
+
+def pole_sum_terms(vertex_mode, chi_a, chi_b=None, omega=None, chi_b_t=None,
+                   omega_t=None, prefactor=2.0):
+    """A restricted self-energy of `vertex_mode` as weighted pole sums:
+    ([(left, right, omega_k)], weights), so that
+
+        Sigma_pq(w) = sum_k weights[k]/2 sum_{S,r} [left_Srp right_Srq + (p <-> q)]
+                      / (w - eps_r + s_r omega_k,S),
+
+    whose diagonal is `self_energy_evaluator`'s at eta = 0. Amplitudes
+    (nstate, nmo, nmo), axes (state, internal r, external p); chi_b_t and
+    omega_t the triplet excitons of a mode with a triplet sum. prefactor:
+    the spin factor (2 restricted)."""
+    factors = _singlet_factors(vertex_mode, chi_a, chi_b)
+    terms = [(left, right, omega) for left, right, _ in factors]
+    scales = [scale for _, _, scale in factors]
+    triplet = None
+    if vertex_mode in TRIPLET_VERTEX_MODES:
+        triplet = 'restricted'
+        terms.append((chi_b_t, chi_b_t, omega_t))
+    weights = _combine_vertex(vertex_mode, np.eye(len(terms)), prefactor, scales,
+                              triplet)
+    return terms, np.asarray(weights, float)
+
+
+def diagonal_poles(vertex_mode, eps, nocc, chi_a, chi_b=None, omega=None,
+                   chi_b_t=None, omega_t=None):
+    """(num, pol): Sigma_pp(w) = sum_i num_i / (w - pol_i) of a restricted
+    self-energy of `vertex_mode` at eta = 0, from the amplitudes of one
+    external orbital p, (nstate, nmo) over (state, internal r): the diagonal
+    of `pole_sum_terms`, poles pol = eps_r - s_r omega_S (s_r = +1 occupied,
+    -1 virtual), flattened."""
+    terms, weights = pole_sum_terms(vertex_mode, chi_a, chi_b, omega, chi_b_t, omega_t)
+    num = [(c * left * right).ravel() for c, (left, right, _) in zip(weights, terms)]
+    pol = [pole_positions(eps, nocc, om) for _, _, om in terms]
+    return np.concatenate(num), np.concatenate(pol)
+
+
+def pole_positions(eps, nocc, omega):
+    """The poles of a restricted Lehmann pole sum, P_Sr = eps_r - s_r omega_S
+    (s_r = +1 occupied, -1 virtual), flattened state-major as the amplitudes
+    (state, internal r) are."""
+    eps = np.asarray(eps, float)
+    sign = np.where(np.arange(len(eps)) < nocc, 1.0, -1.0)
+    return (eps[None, :] - sign[None, :] * np.asarray(omega, float)[:, None]).ravel()
 
 
 def _pole_sums(weights, omegas, w_grid, eps, nocc_spin, eta, calc_imag,
@@ -332,12 +378,14 @@ class SelfEnergySolver(AmplitudeGenerator):
         return get_occ_virt_indices(eps, nocc)
 
     def _spin(self, nocc, spin_channel):
-        """(eps, nocc_spin, prefactor) of one spin channel: the unrestricted
-        channel's own orbitals at weight 1, the restricted ones at 2."""
+        """(eps, nocc_spin, prefactor) of one spin channel; the prefactor is
+        `get_spin_factor`: the unrestricted channel's own orbitals at weight 1,
+        the restricted ones at 2."""
+        prefactor = get_spin_factor(self.spin_mode)
         if self.spin_mode == 'unrestricted':
             eps = (self.eps_a, self.eps_b)[spin_index(spin_channel)]
-            return eps, nocc[spin_index(spin_channel)], 1.0
-        return self.eps, nocc, 2.0
+            return eps, nocc[spin_index(spin_channel)], prefactor
+        return self.eps, nocc, prefactor
 
     def calculate_self_energy(self, p_state, freq, nocc, eigenvalues_casida, chiXYa, chiXYb=None,
                               eigenvalues_casida_t=None, chiXYb_t=None, spin_channel='alpha', vertex_mode='GW',

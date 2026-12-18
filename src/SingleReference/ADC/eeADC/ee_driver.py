@@ -22,6 +22,9 @@ from src.SingleReference.ADC.eeADC import (ee_u_dense_full, ee_u_sigma_full,
                                      ee_ri_density, ee_state_specific,
                                      ee_fold, ee_ri_fold, ee_u_r_sigma_df)
 from src.SingleReference.ADC.eeADC import ee_relaxed_density as erd
+from src.SingleReference.ADC.eeADC import ee_ri_transition as ert
+from src.SingleReference.LinearResponse.exciton_descriptors import (
+    exciton_descriptors_tdm)
 from src.SingleReference.ADC.eeADC.ee_spin_adapt import channel_basis, csf_isometry
 from src.Base.numerics.constants import EE_ADC_DENSE_LIMIT, EE_FOLD_RESIDUAL_GAP
 from src.environments.solvent_vocabulary import SS_DENSITY_DEFAULT
@@ -90,7 +93,7 @@ def reaction_field_environment(mf, mol, environment, route):
         if with_solvent is None:
             raise ValueError(
                 'the continuum has an eps_static but the mean field was not '
-                'relaxed in it; build it with env.mean_field(mol, factory)')
+                'relaxed in it; build it with env.mean_field(mol, factory, numerics)')
         env.check_ground_state_continuum(with_solvent)
     return env
 
@@ -109,7 +112,7 @@ def solve_folded_ri(mf, mol, level, nroots, spin, conv_tol, en_dress, frozen,
                     numerics=None, state_specific='off',
                     ss_density=SS_DENSITY_DEFAULT, scaling=None,
                     relaxed_density=False, start=None, residual_tol=None,
-                    full_check=False):
+                    full_check=False, exciton_descriptors=False):
     """fold=True: the density-fitted tiled fold of ee_ri_fold; start and
     full_check the block solver's (ee_fold.solve_folded), level 'adc2'."""
     if route != 'spinfree' or isinstance(mf, _scf.uhf.UHF):
@@ -170,6 +173,8 @@ def solve_folded_ri(mf, mol, level, nroots, spin, conv_tol, en_dress, frozen,
         res.delta_density_relaxed = relaxed_densities(res, mol, mf, frozen,
                                                       tile_gb, auxbasis,
                                                       numerics=numerics)
+    if exciton_descriptors:
+        res.exciton_descriptors = fold_exciton_descriptors(res, mol, mf, frozen)
     return EEResult((e, Z, res) if return_fold else (e, Z), res.converged)
 
 
@@ -183,12 +188,29 @@ def relaxed_densities(res, mol, mf, frozen, tile_gb, auxbasis, roots=None,
     op, env = res.operator, res.environment
     roots = range(res.omega.size) if roots is None else roots
     with _bare(mf):
-        Bc = erd.core_factors(mol, mf, frozen, auxbasis) if frozen else None
+        Bc = (erd.core_factors(mol, mf, frozen, auxbasis, op.comm) if frozen
+              else None)
         return [erd.relaxed_density(
                     erd.tiled_pieces(op, res.y[:, k], res.omega[k], tile_gb),
                     op, mf, mol, frozen, res.t1[k], Bc=Bc, env=env,
                     pcm_response=pcm_response, numerics=numerics)
                 for k in roots]
+
+
+def fold_exciton_descriptors(res, mol, mf, frozen):
+    """exciton_descriptors_tdm of every root of an ADC(2) fold result solved on
+    mf, from each root's ISR ground-to-state transition density
+    (ee_ri_transition) at sqrt(2) times its alpha block: charge / sqrt(2) for
+    a singlet, spin / sqrt(2) for an Ms = 0 triplet. A collective over the
+    operator's ranks, tiled by the operator's own tile bound."""
+    op = res.operator
+    keys = [(op.spin, k) for k in range(res.omega.size)]
+    roots = {key: (op, res.y[:, k], res.omega[k], res.t1[k])
+             for k, key in enumerate(keys)}
+    got = ert.transition_densities(roots, grounds=keys, tile_gb=op.tile_gb)
+    which = 0 if op.spin == 'singlet' else 1                # (charge, spin)
+    gamma = np.stack([got[ert.GROUND, key][which] for key in keys]) / np.sqrt(2.0)
+    return exciton_descriptors_tdm(mol, _active_orbitals(mol, mf, frozen, op), gamma)
 
 
 def _active_orbitals(mol, mf, frozen, op):
@@ -254,7 +276,7 @@ def _solve_cis_ri(op, nroots, conv_tol, dense_limit):
 
 def solve_unrestricted(mf, mol, level, nroots, matrix_free, conv_tol,
                        en_dress=None, frozen=0, auxbasis=None, df=True,
-                       dense_limit=EE_ADC_DENSE_LIMIT, threshold=5000):
+                       dense_limit=EE_ADC_DENSE_LIMIT, numerics=None):
     """Open-shell production route: unrestricted DF sigma, Delta-Ms = 0.
 
     The sector is enforced by the vector layout rather than by a mask -- there
@@ -290,7 +312,7 @@ def solve_unrestricted(mf, mol, level, nroots, matrix_free, conv_tol,
     dense = not matrix_free or d['nH'] <= dense_limit
     kw = {} if dense else {'max_memory': _subspace_memory(mf)}
     e, Z, conv = _eigensolve(aop, diag, nroots, conv_tol, dense,
-                             threshold=threshold,
+                             numerics=numerics,
                              label='ee-ADC (unrestricted)', **kw)
     return EEResult((e, Z), conv)
 
@@ -298,7 +320,7 @@ def solve_unrestricted(mf, mol, level, nroots, matrix_free, conv_tol,
 def solve_spin_free(mf, mol, level, nroots, df, spin, matrix_free,
                     conv_tol, en_dress=None, frozen=0, auxbasis=None,
                     max_subspace=None, return_parity=False,
-                    dense_limit=EE_ADC_DENSE_LIMIT, threshold=5000, env=None):
+                    dense_limit=EE_ADC_DENSE_LIMIT, numerics=None, env=None):
     """max_subspace caps the Davidson subspace. It is a MEMORY knob, and at
     scale the dominant one: the doubles vector is no^2 nv^2, the solver holds
     the operator's image alongside the subspace (so TWICE that per trial
@@ -332,7 +354,7 @@ def solve_spin_free(mf, mol, level, nroots, df, spin, matrix_free,
                                          nv)
     return _spin_free_solve(aop, diag, dims, no, nv, level, nroots, spin,
                             matrix_free, conv_tol, max_subspace,
-                            return_parity, dense_limit, threshold, mf)
+                            return_parity, dense_limit, numerics, mf)
 
 
 def _with_reaction_field(aop, diag, env, mol, mf, frozen, no, nv):
@@ -390,7 +412,7 @@ def _spin_free_operator(mf, mol, level, df, spin, en_dress, act, no, eps,
 
 def _spin_free_solve(aop, diag, dims, no, nv, level, nroots, spin,
                      matrix_free, conv_tol, max_subspace, return_parity,
-                     dense_limit, threshold, mf):
+                     dense_limit, numerics, mf):
     """Solve the spin-free operator: dense below dense_limit, else Davidson;
     one spin channel in its flip-pair basis when spin is given."""
     n = dims['nH']
@@ -409,7 +431,7 @@ def _spin_free_solve(aop, diag, dims, no, nv, level, nroots, spin,
                            'max_subspace': max_subspace,
                            'max_memory': _subspace_memory(mf)}
     e, Z, conv = _eigensolve(aop, diag, nroots, conv_tol, dense, embed,
-                             restrict, threshold=threshold,
+                             restrict, numerics=numerics,
                              label='ee-ADC (spin-free)', **kw)
     if Z is None:
         # a distributed dense solve: the eigenvectors are rank 0's alone
@@ -450,7 +472,7 @@ def _subspace_memory(mf):
 
 def solve_spin_orbital(mf, mol, level, nroots, spin, matrix_free,
                        conv_tol, en_dress=None, ms_sector='auto',
-                       dense_limit=EE_ADC_DENSE_LIMIT, threshold=5000):
+                       dense_limit=EE_ADC_DENSE_LIMIT, numerics=None):
     eps, g, nocc = spin_orbital_arrays(mf, mol)
     norb = len(eps)
     is_uhf = isinstance(mf, _scf.uhf.UHF)
@@ -474,7 +496,7 @@ def solve_spin_orbital(mf, mol, level, nroots, spin, matrix_free,
         T = csf_isometry(nocc, len(eps), spin=spin, level=level)
         e, Z, conv = _eigensolve(None, None, nroots, conv_tol, True,
                                  matrix=lambda: T.T @ (supermatrix() @ T),
-                                 threshold=threshold)
+                                 numerics=numerics)
         return EEResult((e, Z), conv)
     mask = None
     if ms_sector is not None:
@@ -507,7 +529,7 @@ def solve_spin_orbital(mf, mol, level, nroots, spin, matrix_free,
     label = ('ee-ADC (spin-orbital)' if mask is None else
              'ee-ADC (spin-orbital, Ms sector)')
     e, Z, conv = _eigensolve(aop, diag, nroots, conv_tol, dense, embed,
-                             restrict, matrix=matrix, threshold=threshold,
+                             restrict, matrix=matrix, numerics=numerics,
                              label=label, **(kw or {}))
     return EEResult((e, Z), conv)
 
@@ -560,9 +582,9 @@ def _dense_matrix(aop, n):
 
 
 def _eigensolve(aop, diag, nroots, conv_tol, dense, embed=None, restrict=None,
-                matrix=None, threshold=5000, label='ee-ADC', **davidson):
+                matrix=None, numerics=None, label='ee-ADC', **davidson):
     """(e, Z, conv): the lowest nroots eigenpairs of the symmetric operator
-    aop, dense (eigh_symmetric, distributed above threshold) or by Davidson
+    aop, dense (eigh_symmetric on `numerics`'s layout) or by Davidson
     (solve_symmetric, conv_tol its residual tolerance).
 
     embed, restrict: a subspace to solve in (a spin channel's flip-pair basis,
@@ -582,7 +604,7 @@ def _eigensolve(aop, diag, nroots, conv_tol, dense, embed=None, restrict=None,
 
     if dense:
         H = matrix() if matrix is not None else _dense_matrix(aop, len(diag))
-        e, Z, _ = eigh_symmetric(H, threshold=threshold)
+        e, Z, _ = eigh_symmetric(H, numerics=numerics)
         e = e[:nroots]
         Z = None if Z is None else Z[:, :nroots]
         conv = np.ones(len(e), bool)

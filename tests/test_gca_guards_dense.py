@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from pyscf import gto
 
+from src.Base.numerics.numerics import Numerics
 from src.Base.utils.record_io import read_record, write_record
 from src.Base.geometry.geometry import molecule_at
 from src.gradients.gwbse.dense_surfaces import (DenseBSESurface, DenseRPASurface,
@@ -34,11 +35,11 @@ def h2():
 def test_tda_quasiparticle_surface_declares_no_rpa_ground_state(h2):
     """A G0W0-TDA surface carries E_c = 0 and must not pair with dRPA's E_0."""
     qp = QuasiparticleSurface(h2, tight_rhf, charge_change=-1,
-                              screening='tda')
+                              screening='tda', numerics=Numerics())
     with pytest.raises(ValueError, match='Tamm-Dancoff'):
         qp.physics
     with pytest.raises(ValueError, match='Tamm-Dancoff'):
-        compare_surfaces(qp, DenseRPASurface(h2))
+        compare_surfaces(qp, DenseRPASurface(h2, numerics=Numerics()))
 
 
 def test_dense_surfaces_refuse_a_mean_field_of_another_geometry(h2):
@@ -46,9 +47,9 @@ def test_dense_surfaces_refuse_a_mean_field_of_another_geometry(h2):
     moved = molecule_at(h2, h2.atom_coords() + np.array([[0, 0, 0],
                                                           [0, 0, 0.05]]))
     mf = tight_rhf(h2)
-    rpa = DenseRPASurface(h2)
-    qp = QuasiparticleSurface(h2, tight_rhf, charge_change=-1)
-    bse = DenseBSESurface(h2)
+    rpa = DenseRPASurface(h2, numerics=Numerics())
+    qp = QuasiparticleSurface(h2, tight_rhf, charge_change=-1, numerics=Numerics())
+    bse = DenseBSESurface(h2, numerics=Numerics())
     for call in (rpa.total_energy, rpa.total_gradient, qp.total_energy,
                  qp.total_gradient, bse.total_energy, bse.total_gradient,
                  bse.excitation):
@@ -86,7 +87,7 @@ class Composed:
 
 def test_force_cache_tells_two_composed_surfaces_apart(h2, tmp_path):
     """A refrozen composed surface must not read its predecessor's forces."""
-    surface = MeanFieldSurface(h2, tight_rhf)
+    surface = MeanFieldSurface(h2, tight_rhf, numerics=Numerics())
     surface_hessian(Composed(surface, {'conventions': 1}), h2,
                     cache_dir=tmp_path)
     with pytest.raises(RuntimeError, match='another Hessian.*conventions'):
@@ -122,7 +123,7 @@ class Single:
 
 def test_force_cache_tells_two_single_chain_surfaces_apart(h2, tmp_path):
     """A refrozen single chain must not read its predecessor's forces."""
-    surface = MeanFieldSurface(h2, tight_rhf)
+    surface = MeanFieldSurface(h2, tight_rhf, numerics=Numerics())
     surface_hessian(Single(surface, {'points': 1}), h2, cache_dir=tmp_path)
     with pytest.raises(RuntimeError, match='another Hessian.*conventions'):
         surface_hessian(Single(surface, {'points': 2}), h2,
@@ -132,7 +133,7 @@ def test_force_cache_tells_two_single_chain_surfaces_apart(h2, tmp_path):
 def test_force_cache_refuses_a_chain_that_records_nothing(h2, tmp_path):
     """A FactorChain surface whose factorization writes no record is refused
     a cache instead of stamping ''."""
-    surface = MeanFieldSurface(h2, tight_rhf)
+    surface = MeanFieldSurface(h2, tight_rhf, numerics=Numerics())
     chain = Single(surface, None)
     chain.factorization = object()
     with pytest.raises(ValueError, match='cache_dir=None'):
@@ -142,7 +143,7 @@ def test_force_cache_refuses_a_chain_that_records_nothing(h2, tmp_path):
 def test_force_cache_ignores_the_fit_wall_time(h2, tmp_path):
     """Two factorizations that differ only in the seconds their fit took are
     one set of conventions: a rebuilt chain reads its own forces."""
-    surface = MeanFieldSurface(h2, tight_rhf)
+    surface = MeanFieldSurface(h2, tight_rhf, numerics=Numerics())
     surface_hessian(Single(surface, {'points': 1, 'seconds': 1.0}), h2,
                     cache_dir=tmp_path)
     surface_hessian(Single(surface, {'points': 1, 'seconds': 2.0}), h2,

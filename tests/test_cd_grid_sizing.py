@@ -40,6 +40,7 @@ import src.gradients.gwbse.qp_set as qp_set_module
 from src.SingleReference.GW import contour_deformation
 from src.gradients.gwbse.excited_state import ExcitedStateChain
 from tests.isdf_test_grid import g1_numerics
+from tests.molecules import WATER
 
 #: Cholesky against LU on the same chi0(i.nu): both backward stable on a
 #: matrix with eigenvalues in [1, ~2], so wc agrees to rounding, relative to
@@ -60,16 +61,19 @@ def factory(mol):
 @pytest.fixture(scope='module')
 def water():
     warnings.simplefilter('ignore')
-    mol = gto.M(atom='O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692',
+    mol = gto.M(atom=WATER,
                 basis='cc-pvdz', verbose=0)
     return mol, factory(mol)
 
 
 def chain_on(water, nfreq_cd=None, **route):
-    """(chain, the arguments of a forward set solve on its factors)."""
+    """(chain, the arguments of a forward set solve on its factors), on the
+    diagonal quasiparticle scheme D: the grid is sized per set member."""
     mol, mf = water
     chain = ExcitedStateChain(mol, factory, mf=mf,
-                              numerics=g1_numerics(mol, numerics_of({**route, 'nfreq_cd': nfreq_cd})))
+                              numerics=g1_numerics(mol, numerics_of({
+                                  **route, 'nfreq_cd': nfreq_cd,
+                                  'qp_hamiltonian': False, 'qp_switch': None})))
     x_mo, d, eps, mu = chain.factors_for(mol, mf)[:4]
     return chain, (x_mo, d, eps, mu, 0.0, np.zeros(len(chain.resolved.qp_set)))
 
@@ -161,9 +165,9 @@ def test_an_asked_grid_is_a_floor_under_the_pole_model_grid(water,
 
 def test_a_set_on_the_quadrature_takes_the_plain_grid_once(water,
                                                            monkeypatch):
-    """The O 1s is outside Eq. (27), so it falls back to a residue route: the
-    set is solved on `CD_NFREQ` points, which it keeps, and solved again
-    there from the roots it froze."""
+    """The O 1s is outside the pole condition, so it falls back to a residue
+    route: the set is solved on `CD_NFREQ` points, which it keeps, and solved
+    again there from the roots it froze."""
     chain, args = chain_on(water, qp_window=[0, 3, 4], residue_route='sop')
     calls = recorded_solves(monkeypatch)
     chain.quasiparticles.qp_set_solve(*args)

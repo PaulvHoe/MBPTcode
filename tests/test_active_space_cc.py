@@ -1,6 +1,7 @@
-"""CoupledClusterSolver (src/Solvers/active_space_solver.py): CCSDT and CCSDTQ
-on a Hartree-Fock reference in the active space, and the 'ccsdt' / 'ccsdtq'
-backends of the downfolding dispatcher (src/Solvers/active_space.py).
+"""CoupledClusterSolver (src/EffectiveHamiltonian/solvers/backends.py): CCSDT
+and CCSDTQ on a Hartree-Fock reference in the active space, and the 'ccsdt' /
+'ccsdtq' backends of the downfolding dispatcher
+(src/EffectiveHamiltonian/solvers/solve.py).
 
 Checks:
   1. H4/STO-3G (4 electrons in 4 orbitals): CCSDTQ is FCI to round-off;
@@ -32,14 +33,15 @@ import numpy as np
 import pytest
 from pyscf import ao2mo, gto, mcscf, scf
 
-from src.MultiReference.QDPT.perturbative import build_effective_hamiltonian
+from src.EffectiveHamiltonian.QDPT.perturbative import (
+    build_effective_hamiltonian)
 from src.SingleReference.CC import amplitudes
 from src.SingleReference.CC.integrals import energy_denominators
-from src.Solvers import active_space_solver
-from src.Solvers.active_space import _spatial_active_hamiltonian, solve
-from src.Solvers.active_space_solver import (ActiveSpaceCCNotConverged,
-                                             CoupledClusterSolver,
-                                             PyscfFCISolver)
+from src.EffectiveHamiltonian.solvers import backends
+from src.EffectiveHamiltonian.solvers.solve import (
+    _spatial_active_hamiltonian, solve)
+from src.EffectiveHamiltonian.solvers.backends import (
+    ActiveSpaceCCNotConverged, CoupledClusterSolver, PyscfFCISolver)
 
 H4_CHAIN = 'H 0 0 0; H 0 0 1.0; H 0 0 2.0; H 0 0 3.0'
 H4_BENT = 'H 0 0 0; H 1.8 0 0; H 0.54 2.34 0; H 2.52 1.62 0.9'
@@ -97,8 +99,7 @@ def test_the_dispatcher_solves_a_downfolded_hamiltonian():
     mf = scf.RHF(mol).run(conv_tol=1e-12, conv_tol_grad=1e-9)
     g_eff, space = build_effective_hamiltonian(mol, mf, 1, 3, max_pt_order=2,
                                                max_vertex=2, spin_free=True)
-    args = (g_eff, space['n_orbs'], space['n_elec_active'], space['act_idx'],
-            space['act_occ_idx'], space['act_vir_idx'])
+    args = (g_eff, space['n_orbs'], space['n_elec_active'])
     eri = g_eff[2].transpose(0, 2, 1, 3)
     assert np.max(np.abs(eri - eri.transpose(1, 0, 2, 3))) > 1e-3   # not eightfold
     e_fci = solve('pyscf_fci', *args, spin_free=True)[0]
@@ -117,8 +118,7 @@ def test_paired_electrons_give_the_singlet_where_a_triplet_lies_lower():
     g_eff, space = build_effective_hamiltonian(mol, mf, 1, 3, max_pt_order=3,
                                                max_vertex=2, spin_free=True,
                                                shift=-0.5)
-    args = (g_eff, space['n_orbs'], space['n_elec_active'], space['act_idx'],
-            space['act_occ_idx'], space['act_vir_idx'])
+    args = (g_eff, space['n_orbs'], space['n_elec_active'])
     h1, eri, norb, nelec = _spatial_active_hamiltonian(
         g_eff, space['n_orbs'], space['n_elec_active'], True, True, 'ccsdtq')
     fci_solver = PyscfFCISolver()
@@ -166,7 +166,7 @@ def test_ccsdt_matches_the_spin_orbital_ccsdt_on_a_hermitian_vertex():
     h1 = mc.get_h1eff()[0]
     eri = (ao2mo.restore(1, mc.get_h2eff(), 6)
            + 0.04 * _hermitian_without_eightfold(6, seed=3))
-    reference = active_space_solver._active_space_reference(h1, eri, 6, 3, 3)
+    reference = backends._active_space_reference(h1, eri, 6, 3, 3)
     solver = CoupledClusterSolver(order=3)
     e_cc = solver.roots(h1, eri, 6, 6)[0][0]
 
@@ -203,7 +203,7 @@ def test_refusals(h4):
         CoupledClusterSolver(order=4).roots(h1, eri, norb, nelec, spin=2)
 
     g_eff = {1: h1, 2: eri.transpose(0, 2, 1, 3)}
-    args = (norb, nelec, None, None, None)
+    args = (norb, nelec)
     three_body = {**g_eff, 3: np.full((norb,) * 6, 1e-3)}
     for name in ('ccsdt', 'ccsdtq'):
         with pytest.raises(ValueError, match='one- and two-body'):
@@ -212,11 +212,14 @@ def test_refusals(h4):
     non_hermitian = {1: h1, 2: (eri + x - x.transpose(1, 0, 3, 2)).transpose(0, 2, 1, 3)}
     with pytest.raises(ValueError, match='needs a Hermitian Hamiltonian'):
         solve('ccsdt', non_hermitian, *args, spin_free=True, symmetrize=False)
+    # one state, refused rather than truncated or padded
+    with pytest.raises(ValueError, match='at most 1 root'):
+        solve('ccsdt', g_eff, *args, spin_free=True, nroots=2)
 
 
 def test_an_unconverged_iteration_warns_flags_and_keeps_its_energy(h4, monkeypatch):
     h1, eri, norb, nelec = h4
-    monkeypatch.setattr(active_space_solver, 'CC_ACTIVE_MAX_CYCLE', 2)
+    monkeypatch.setattr(backends, 'CC_ACTIVE_MAX_CYCLE', 2)
     solver = CoupledClusterSolver(order=3)
     with pytest.warns(ActiveSpaceCCNotConverged, match='did not converge'):
         energies, _ = solver.roots(h1, eri, norb, nelec)

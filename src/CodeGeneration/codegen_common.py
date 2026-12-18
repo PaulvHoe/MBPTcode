@@ -26,7 +26,7 @@ SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 ADC_OUT_DIR = os.path.join(SRC_DIR, 'SingleReference', 'ADC', 'generatedADC')    # not committed
 DM_OUT_DIR = os.path.join(SRC_DIR, 'SingleReference', 'DensityMatrix')          # generated_mpn*/
 CC_OUT_DIR = os.path.join(SRC_DIR, 'SingleReference', 'CC')                     # generated_*/
-QDPT_OUT_DIR = os.path.join(SRC_DIR, 'MultiReference', 'QDPT')
+QDPT_OUT_DIR = os.path.join(SRC_DIR, 'EffectiveHamiltonian', 'QDPT')
 
 __all__ = [
     'OCC_LETTERS', 'VIR_LETTERS', 'OCC_FAMILY', 'VIR_FAMILY', 'OCC_SUBSCRIPTS', 'VIR_SUBSCRIPTS',
@@ -37,7 +37,7 @@ __all__ = [
     'generated_header', 'write_source', 'write_module', 'module_subdir', 'write_adc_module',
     'shape_expr', 'amp_leaves', 'signed_terms', 'term_has_factor', 'pq_terms']
 
-EINSUM_IMPORTS = "import numpy as np\nfrom src.SingleReference.CC.cached_einsum import einsum\n"
+EINSUM_IMPORTS = "import numpy as np\nfrom src.Base.utils.cached_einsum import einsum\n"
 # Laplace-fused modules build their minimax grid in the function body.
 LAPLACE_IMPORTS = EINSUM_IMPORTS + "from src.Base.utils.grids.grids import minimax_time_grid\n"
 

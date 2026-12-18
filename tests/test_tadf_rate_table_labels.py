@@ -20,8 +20,9 @@ from src.photophysics import rate_models
 from src.photophysics.minimum import from_gw_bse_record
 from src.photophysics import rates
 from tests.photophysics_cases import gw_bse_props, unit_modes
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
-WATER = 'O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59'
+WATER = WATER_AT_ORIGIN_COARSE
 
 
 def table(offset):
@@ -65,7 +66,7 @@ def test_each_minimum_is_read_at_its_own_labels(monkeypatch):
             'marcus_rate': lambda *a, **k: 0.0,
             'marcus_levich_jortner_rate': lambda *a, **k: 0.0,
             'radiative_rate': lambda w, d: dipoles.append(list(d)) or 0.0,
-            'internal_conversion_rate': lambda *a: (0.0, zeros),
+            'internal_conversion_rate': lambda *a, **k: (0.0, zeros),
             'photoluminescence': lambda *a, **k: {},
             # the stub displacement's zero sum rule would refuse every
             # Franck-Condon row, and the T2 channels with them; the

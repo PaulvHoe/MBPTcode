@@ -61,11 +61,12 @@ in s^-1.
 """
 import re
 import warnings
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 
 from src.Base.geometry.geometry import molecule_at
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import (BOLTZMANN_HARTREE_PER_KELVIN,
                                          DUSCHINSKY_CLASSICAL_BELOW_CM,
                                          HARTREE_TO_CM, HARTREE_TO_EV,
@@ -74,9 +75,12 @@ from src.Base.numerics.constants import (BOLTZMANN_HARTREE_PER_KELVIN,
                                          RATE_MIXING_RATIO_MAX,
                                          RATE_MLJ_N_MAX, TRIPLET_SUBLEVELS)
 from src.photophysics import rates
-from src.photophysics.rate_models import RateRefused
+from src.photophysics.rate_models import (RateRefused,
+                                          require_defined_derivative,
+                                          undefined_derivative)
 from src.photophysics.records import key_of
-from src.properties.duschinsky import (DuschinskyModel, DuschinskyOscillators,
+from src.properties.duschinsky import (COORDINATES, DuschinskyModel,
+                                       DuschinskyOscillators,
                                        displacement_from_gradient,
                                        displacement_from_minima,
                                        duschinsky_density, duschinsky_guard,
@@ -94,7 +98,6 @@ TRIPLET_MODELS = ('manifold', 'T1')
 DENSITIES = ('multimode', 'mlj')
 MIXINGS = ('auto', 'diabatic', 'perturbative')
 HUANG_RHYS_ROUTES = ('curvilinear', 'cartesian', 'gradient')
-DUSCHINSKY_COORDINATES = ('curvilinear', 'rectilinear')
 
 #: The gradient keys of `RateInputs`: 'S1@T1' is S1's gradient at the T1
 #: minimum, 'T1@S1' T1's at the S1 minimum.
@@ -172,8 +175,7 @@ class RateModel:
                               ('triplets', TRIPLET_MODELS),
                               ('density', DENSITIES),
                               ('mixing', MIXINGS),
-                              ('duschinsky_coordinates',
-                               DUSCHINSKY_COORDINATES),
+                              ('duschinsky_coordinates', COORDINATES),
                               ('huang_rhys_route', HUANG_RHYS_ROUTES)):
             if getattr(self, name) not in allowed:
                 raise ValueError(f'RateModel.{name} = {getattr(self, name)!r} '
@@ -377,16 +379,16 @@ class _Bath:
                 self.direction, broadening=np.sqrt(self.width2))[:-1]
             low = rho < self.floor
             if low.any():
-                warnings.warn(f'{int(low.sum())} Duschinsky densities below '
-                              f'{self.floor:.3g} / Ha, the real-time '
-                              f'integral\'s roundoff floor: those rates are '
-                              f'not resolved', FCDensityAtRoundoff)
+                flag('fc_density_at_roundoff',
+                     f'{int(low.sum())} Duschinsky densities below '
+                     f'{self.floor:.3g} / Ha, the real-time '
+                     f'integral\'s roundoff floor: those rates are '
+                     f'not resolved', FCDensityAtRoundoff, stacklevel=1)
                 self._flag('fc_density_at_roundoff')
             return rho
         shifted = de + (self.zpe if m.zero_point else 0.0)
         if m.density == 'mlj':
-            s_sum = float(self.s_g.sum())
-            om_eff = float((self.s_g * self.omega_g).sum() / max(s_sum, 1e-30))
+            s_sum, om_eff = rates.effective_mode(self.s_g, self.omega_g)
             return np.array([rates.mlj_density(e, self.lam, s_sum, om_eff,
                                                self.temperature,
                                                RATE_MLJ_N_MAX)
@@ -395,6 +397,26 @@ class _Bath:
             shifted, self.s_g, self.omega_g, self.temperature,
             lambda_classical=self.lam,
             broadening=np.sqrt(self.sigma2)))
+
+
+def duschinsky_bath(model, dmodel, direction, lam, temperature, reach, flags,
+                    soft=None):
+    """rho_FC(dE) of one `direction` of the Duschinsky model `dmodel` on the
+    declared `model` (duschinsky on), memoized like the chain's own: `lam`
+    the classical reorganization (Hartree) with the soft block's, `soft` the
+    `ClassicalSoftBlock` taken out of `dmodel` (its zero-point shift outside
+    the correlation function's phase), `reach` the widest gap asked for
+    beyond the modes, `flags` the list its numerical events are named in.
+    For a pair outside the chain's S1 <-> T1 bath (S1 -> S0 internal
+    conversion)."""
+    if not model.duschinsky:
+        raise ValueError('duschinsky_bath is the Duschinsky density: the '
+                         'model has duschinsky off')
+    sign = 1.0 if direction == 'absorption' else -1.0
+    zpe_block = 0.0 if soft is None else soft.zero_point_shift(direction)
+    return _Bath(model, dmodel, None, None, direction, lam,
+                 sign * dmodel.zero_point_shift(), temperature, reach, flags,
+                 zpe_block=zpe_block)
 
 
 def _element(minimum, singlet, triplet):
@@ -423,10 +445,11 @@ def _pair_rate(at, de, average, model, omega_modes, modes, masses, rotation,
     w = np.zeros(0)
     rec, mixing = {}, None
     if model.coupling == 'spin_vibronic':
-        if at.soc_dv_cart is None:
+        if at.derivative('soc_dv_cart') is None:
             raise RateRefused(f'{at.method} at {at.where} has no derivative '
                               f"of its element: coupling='spin_vibronic' "
                               f"needs one, 'condon' does not")
+        require_defined_derivative(at)
 
         def on_modes(x):
             return mode_derivatives(np.asarray(x), modes, masses,
@@ -442,7 +465,7 @@ def _pair_rate(at, de, average, model, omega_modes, modes, masses, rotation,
         de, v / np.sqrt(average), dv / np.sqrt(average), w, bath,
         bath.temperature)
     return k, k_c, k_h, {'v_condon_cm': v * HARTREE_TO_CM,
-                         'dv_dq_rms_cm': _rms_cm(dv) if dv.size else None,
+                         'dv_dq_rms_cm': rates.rms_cm(dv) if dv.size else None,
                          'path_gaps_meV': _path_gaps(at), **rec}, mixing
 
 
@@ -497,7 +520,7 @@ def _mixing(at, model, on_modes, omega, temperature):
                         * HARTREE_TO_EV * 1e3,
                         'ratio': r, 'sin2_second_order': r * r,
                         'sin2': mixed_weight(r),
-                        'dv_dq_rms_cm': _rms_cm(on_modes(part))}
+                        'dv_dq_rms_cm': rates.rms_cm(on_modes(part))}
     r_max = max((p['ratio'] for p in paths.values()), default=0.0)
     diabatic = (model.mixing == 'diabatic'
                 or (model.mixing == 'auto' and r_max > RATE_MIXING_RATIO_MAX))
@@ -520,11 +543,6 @@ def _mixing(at, model, on_modes, omega, temperature):
         condon *= 1.0 - s
     record['mixing']['condon_factor'] = condon
     return dv, condon, record, {p['state']: p['sin2'] for p in paths.values()}
-
-
-def _rms_cm(x):
-    """Root mean square over the modes, cm^-1."""
-    return float(np.sqrt((np.asarray(x) ** 2).mean()) * HARTREE_TO_CM)
 
 
 def _path_gaps(at):
@@ -568,11 +586,13 @@ def _rotations(sg, s1, t1):
     return {'S1': rot_s, 'T1': rot_t}
 
 
-def rate_chain(inputs, model, temperature, shared=None):
+def rate_chain(inputs, model, temperature, gaps, shared=None):
     """ISC and RISC of one method on the declared `RateModel`, s^-1.
 
-    inputs: the method's `RateInputs`. shared: the reference `RateInputs`
-    (GW-BSE's) whose coupling soc='shared' reads; None otherwise.
+    inputs: the method's `RateInputs`. gaps: the declared gap rule of the
+    state manifold (`rates.ManifoldGaps`, `rate_models.manifold_gaps`), no
+    default. shared: the reference `RateInputs` (GW-BSE's) whose coupling
+    soc='shared' reads; None otherwise.
 
     The S1 <-> T1 bath is one Duschinsky model, T1 the 'ground' state and
     S1 the 'excited' one: ISC is its emission direction, RISC its absorption.
@@ -665,12 +685,14 @@ def rate_chain(inputs, model, temperature, shared=None):
             at, de, average, model, modes.omega, modes.modes, modes.masses,
             rot[at.where], bath)
         levels = _manifold_minimum(initial, at, model, mixing)
+        levels, up = _up_derivative(levels, at, model, modes, rot[at.where],
+                                    e_s1, e_t1, gaps, name, bath)
         first, second, e_first, e_second = (
             (initial.emitter, initial.reservoir, e_s1, e_t1) if name == 'ISC'
             else (initial.reservoir, initial.emitter, e_t1, e_s1))
         man = rates.manifold_crossings(
             levels, first, second, e_first, e_second, bath, temperature,
-            average, k, rates.ManifoldGaps('stacked', None))
+            average, k, gaps)
         out[name] = {'dE_eV': de * HARTREE_TO_EV,
                      'lambda_solvent_eV': (None if lam_solv is None
                                            else lam_solv * HARTREE_TO_EV),
@@ -679,6 +701,7 @@ def rate_chain(inputs, model, temperature, shared=None):
                      'zero_point_used_eV': ((zpe_dir + zpe_block)
                                             * HARTREE_TO_EV),
                      'k_pair': k, 'k_condon': k_c, 'k_ht': k_h, **rec,
+                     'up_herzberg_teller': up,
                      'k_eff': man['k_eff'], 'manifold': man}
     out.update(_kinetics(inputs.s1, out['ISC']['k_eff'],
                          out['RISC']['k_eff']))
@@ -714,6 +737,40 @@ def _guard(inputs, dmodel, temperature, soft):
             raise RateRefused(f'the Duschinsky model does not describe '
                               f'{name}: {guard_message(rec)}')
     return out
+
+
+def _up_derivative(levels, at, model, modes, rotation, e_s1, e_t1, gaps,
+                   name, bath):
+    """(levels, record): the manifold's `rates.Minimum` with the derivative
+    of <emitter|H_SO|T(n+1)> at the coupling minimum `at`
+    (`StateMinimum.soc_dv_up_cart`) on the initial state's `modes`, so the
+    manifold's S1 <-> T2 pairs take their Herzberg-Teller term
+    (`rates.manifold_crossings`), as given (the diabatic mixing of the
+    reference pair does not touch it); the bath prefetched at that pair's
+    gap and its one-quantum neighbours. Unchanged under coupling='condon',
+    without that derivative, with it undefined (named in the record), or
+    where the manifold holds no such pair."""
+    if model.coupling != 'spin_vibronic' or at.soc_dv_up_cart is None:
+        return levels, None
+    why = undefined_derivative(at, up=True)
+    if why is not None:
+        return levels, {'withheld': why}
+    s_lab = at.emitter
+    t_up = f'T{key_of(at.reservoir)[1] + 2}'
+    lev_s, _ = rates.state_levels(levels, s_lab, e_s1, gaps)
+    lev_t, _ = rates.state_levels(levels, levels.reservoir, e_t1, gaps)
+    if s_lab not in lev_s or t_up not in lev_t:
+        return levels, None
+    dv = mode_derivatives(np.asarray(at.soc_dv_up_cart), modes.modes,
+                          modes.masses, modes.omega, rotation=rotation)[1]
+    w = np.asarray(modes.omega, float)
+    de = lev_t[t_up] - lev_s[s_lab]
+    de = de if name == 'ISC' else -de
+    bath.prefetch(np.concatenate([[de], de + w, de - w]))
+    return (replace(levels, up_dv_dq=dv, omega_promoting=w),
+            {'pair': (f'{s_lab}->{t_up}' if name == 'ISC'
+                      else f'{t_up}->{s_lab}'),
+             'dv_dq_rms_cm': rates.rms_cm(dv)})
 
 
 def _manifold_minimum(initial, at, model, mixing):
@@ -758,12 +815,13 @@ def _kinetics(s1, k_isc, k_risc):
     return {'k_r': k_r, 'pl': rates.photoluminescence(k_r, k_isc, k_risc)}
 
 
-def ablation_ladder(inputs, full, temperature, shared):
+def ablation_ladder(inputs, full, temperature, gaps, shared):
     """[{'step', 'model', 'table' or 'refused'}] down `ABLATION_LADDER`
     from the model `full`, each rung removing one more ingredient; the
     assumed-lambda rungs both stand on the 'mlj' one, and the quantum soft
     mode and rectilinear Duschinsky rungs on 't1_only' (the next rung keeps
-    the classical block and the curvilinear J). `shared` is the
+    the classical block and the curvilinear J), every rung on the gap rule
+    `gaps` (`rate_chain`). `shared` is the
     reference `RateInputs` of the shared-coupling rung (the method's own
     for the reference method itself). A rung the inputs cannot carry, or
     whose switches do not make a `RateModel` (the 'mlj' rung of a model with
@@ -782,13 +840,14 @@ def ablation_ladder(inputs, full, temperature, shared):
             continue
         try:
             out.append({'step': step, 'model': fields,
-                        'table': rate_chain(inputs, model, temperature,
+                        'table': rate_chain(inputs, model, temperature, gaps,
                                             shared=shared)})
         except RateRefused as why:
             out.append({'step': step, 'model': fields, 'refused': str(why)})
     return out
 
 
-__all__ = ['RateModel', 'RateInputs', 'ABLATION_LADDER', 'SIDE_STEPS',
+__all__ = ['RateModel', 'RateInputs', 'duschinsky_bath', 'ABLATION_LADDER',
+           'SIDE_STEPS',
            'FCDensityAtRoundoff', 'solvent_reorganization', 'rate_chain',
            'ablation_ladder']

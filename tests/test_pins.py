@@ -19,7 +19,9 @@ from tests.pins import (PIN_CROSS_BLAS_BARS, align_signs, assert_pin,
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 PIN_FILES = (REPO / 'tests' / 'one_fit_pins.json',
-             REPO / 'tests' / 'baseline_forward_routes.json')
+             REPO / 'tests' / 'baseline_forward_routes.json',
+             REPO / 'tests' / 'data' / 'ip_ucc_pins.json',
+             REPO / 'tests' / 'data' / 'dyson_ucc_pins.json')
 #: A total energy of the size the pins hold, Ha.
 E_PIN = -76.02784961778849
 
@@ -104,7 +106,6 @@ def test_a_pin_without_a_class_is_an_energy():
     other = another_blas()
     assert matches(E_PIN + 1.5e-12, E_PIN, other)
     assert not matches(E_PIN + 3e-12, E_PIN, other)
-    assert PIN_CROSS_BLAS_BAR == 2e-12
 
 
 def test_a_shape_mismatch_never_matches():

@@ -66,7 +66,7 @@ def walk():
     ee_ri_fold.RIFoldADC2.__init__ = recorded
     gc.disable()
     try:
-        surf = SolvatedSurface(MOL1, NoMedium, make_state, label='S1 gas')
+        surf = SolvatedSurface(MOL1, NoMedium, make_state, label='S1 gas', numerics=NUMERICS)
         surf.total_gradient(MOL1)
         start = surf.fold_start
         n_ops = len(ops)
@@ -114,7 +114,7 @@ def walk_noneq():
     gc.disable()
     try:
         surf = SolvatedSurface(molecule(ATOMS), toluene, make_state, label='T1 toluene neq',
-                               make_ground=make_ground, noneq=True)
+                               make_ground=make_ground, noneq=True, numerics=NUMERICS)
         surf.total_gradient(molecule(ATOMS))
         surf.total_gradient(molecule(ATOMS, shift=shift))
     finally:

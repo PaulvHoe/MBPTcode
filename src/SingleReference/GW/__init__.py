@@ -2,11 +2,8 @@
 
     qp_energy.py              calc_qp_energy: the front door
     self_energy.py            Lehmann self-energy from a Casida solution
-    transition_amplitudes.py  chi / vertex transition amplitudes (named apart
-                              from CC/amplitudes.py, the generated CCSDT
-                              equations)
     qp_solve.py               shared QP machinery for the imaginary-axis
-                              routes -- Pade continuation, Sigma_x - v_xc
+                              routes -- Pade continuation, the static term
     imaginary_axis.py         Sigma by quadrature on an imaginary frequency
                               grid, O(N^4)
     imaginary_time.py         Sigma = -G W as a pointwise product in
@@ -62,12 +59,12 @@ pyscf's own FCI solver:
                               davidson_nosym1)
   GW/fci_vertex_split.py      the active space's FCI ground state: pyscf's
                               direct_spin1 Davidson, the engine
-                              `Solvers.active_space_solver.PyscfFCISolver`
-                              wraps, called directly for its converged
-                              flag, max_cycle and max_memory, which the
-                              wrapper does not expose; and its Lanczos
-                              spectral measures, of the hole and of the
-                              density response, which are no eigenproblems:
-                              Gauss quadratures of a resolvent from one
-                              start vector, read off a tridiagonal matrix
+                              `EffectiveHamiltonian.solvers.backends.
+                              PyscfFCISolver` wraps, called directly for its
+                              converged flag, max_cycle and max_memory, which
+                              the wrapper does not expose; and its Lanczos
+                              spectral measures, of the hole and of the density
+                              response, which are no eigenproblems: Gauss
+                              quadratures of a resolvent from one start vector,
+                              read off a tridiagonal matrix
 """

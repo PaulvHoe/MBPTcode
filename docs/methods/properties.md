@@ -23,7 +23,10 @@ again at the minimum and the walk repeated until the energy stops moving
 (`refreeze=1`): passes continue until a rebuild moves the energy by less than 3
 meV (`REFREEZE_TOL_MEV`), at most four. A walk that still drifts, or does not
 converge, keeps its last geometry and is warned about and flagged
-(`refreeze_not_converged`; [Warnings, flags and refusals](../warnings.md)). A
+(`refreeze_not_converged`; [Warnings, flags and refusals](../warnings.md)); a
+pass whose rebuild fails keeps the minimum before it, flagged the same way.
+Each minimum is checkpointed before the next rebuild, so a relaunch goes on
+with the next pass. A
 property takes any surface that provides the ingredients it reads
 ([Gradients](gradients.md)). An excited-state walk starts from a tiny fixed
 random displacement of the input geometry, so a symmetric start can still reach
@@ -52,6 +55,31 @@ assumed) plus the Herzberg-Teller dV/dq scan over `vibronic`'s ground-state
 modes that `spin_vibronic_rate` needs for an El-Sayed-forbidden pair, where the
 Condon term alone is not the whole story.
 
+**The spin-orbit operator on large molecules** — the two-electron part of the
+spin-orbit mean-field operator costs a pass over all four-index integrals,
+which grows with the fourth power of the basis and dominates the properties of
+an emitter-size molecule. The default of a photophysics run,
+`soc_two_electron='ri-somf'`, builds the same operator with the density side
+fitted in an auxiliary basis: three-index integrals and matrix products in
+place of the four-index pass, divided over the ranks of a parallel run. The
+fitting basis is the JK-fitting set of the orbital basis (aug-cc-pvdz-jkfit
+for aug-cc-pVDZ) unless `soc_auxbasis` names another; an orbital basis without
+such a set is refused, and the run must name one or declare the exact pass,
+`soc_two_electron='somf'`. The largest change of any coupling against the
+exact pass, with the JK-fitting set of the orbital basis:
+
+| molecule, basis | largest coupling | largest change |
+|---|---|---|
+| formaldehyde, aug-cc-pVDZ | 57 cm^-1 | 0.0006 cm^-1 |
+| thiophene, aug-cc-pVDZ | 32 cm^-1 | 0.0011 cm^-1 |
+| 2CzPN, cc-pVDZ | 3.0 cm^-1 | 0.0006 cm^-1 |
+
+The change falls further with a larger fitting basis. On 2CzPN in cc-pVDZ
+(594 basis functions) the fitted term takes one twentieth of the exact one's
+time. A run that wants the exact pass declares it in its numerics,
+`Numerics(properties={'soc_two_electron': 'somf'})`. A stored run written
+before the setting existed holds exact-pass couplings and resumes as it is.
+
 **Spin-vibronic coupling** — intersystem crossing between a singlet and a
 triplet of the same orbital character (both n -> pi*, or both pi -> pi*) is
 nearly forbidden by El-Sayed's rule: their spin-orbit coupling is close to
@@ -65,7 +93,11 @@ crossing of El-Sayed-forbidden pairs, and reverse intersystem crossing in
 TADF emitters, where T2 a few k_B T above T1 often carries the process. The
 derivative, projected on normal modes, is the Herzberg-Teller input of
 `spin_vibronic_rate`, and `photoluminescence` takes the T2 rates
-and the T1-T2 gap to weight a thermally populated T2.
+and the T1-T2 gap to weight a thermally populated T2. The sum through a few
+higher states is the derivative only near a degeneracy; the complete
+derivative (`direct='complete'`, Tamm-Dancoff) is asked of the evaluation
+with `elements=element_requests(operator, pairs)` and read with
+`complete_derivatives`.
 
 ```python
 import numpy as np
@@ -74,7 +106,7 @@ from pyscf import gto, scf
 from src.Base.numerics.numerics import Numerics
 from src.gradients.gwbse.excited_state import ExcitedStateChain
 from src.gradients.gwbse.state_manifold import StateManifold
-from src.properties.spin_orbit import soc_operator_mo
+from src.properties.spin_orbit import declared_operator, soc_operator_mo
 from src.properties.spin_vibronic import spin_vibronic_coupling
 
 
@@ -94,7 +126,8 @@ chain = ExcitedStateChain(mol, rhf, mf=rhf(mol), numerics=numerics)
 S1, S2, T1, T2 = ('singlet', 0), ('singlet', 1), ('triplet', 0), ('triplet', 1)
 ev = StateManifold(chain, states=(S1, S2, T1, T2)).evaluate(
     couplings=((S2, S1), (T2, T1)))
-out = spin_vibronic_coupling(ev, soc_operator_mo(ev.mf, ev.mol), S1, T1,
+h_mo = soc_operator_mo(ev.mf, ev.mol, **declared_operator(numerics))
+out = spin_vibronic_coupling(ev, h_mo, S1, T1,
                              singlet_paths=(S2,), triplet_paths=(T2,))
 print('|<S1|H_SO|T1>| =', out['v0'], 'Hartree')
 print('|dV/dR| =', np.linalg.norm(out['dv_cart']), 'Hartree/Bohr')
@@ -103,6 +136,43 @@ print('|dV/dR| =', np.linalg.norm(out['dv_cart']), 'Hartree/Bohr')
 `out['dv_cart']` holds the derivative for every atom and direction; pass
 `modes`, `masses` and `omega` from `vibronic.normal_modes` at a minimum to get
 it per normal mode as well.
+
+The same derivative is available for ADC(2): `adc2_spin_vibronic` takes one
+ADC(2) spectrum, couples the states through analytic ADC(2) derivative
+couplings, and adds the rest of the derivative (the change of the element
+itself at fixed states: its amplitudes, the orbitals and the operator), so
+that the result is the element's derivative up to the paths left out. In a
+solvent the spectrum's reaction field is held fixed, as for GW-BSE.
+
+```python
+from pyscf import gto, scf
+
+from src.Base.numerics.numerics import Numerics
+from src.gradients.adc.ee_spectrum import adc2_spectrum
+from src.gradients.state_models import HFState, MP2State
+from src.properties.adc2_spin_vibronic import adc2_spin_vibronic
+
+
+def make_scf(mol):
+    mf = scf.RHF(mol).density_fit(auxbasis='cc-pvdz-jkfit')
+    mf.conv_tol, mf.conv_tol_grad = 1e-12, 1e-9
+    return mf
+
+
+mol = gto.M(atom='C 0 0 0; O 0.05 -0.03 1.40; H 0.12 0.943 -0.588; '
+                 'H -0.20 -0.943 -0.588', basis='cc-pvdz')
+numerics = Numerics(adc={'conv_tol': 1e-10})
+spec = adc2_spectrum(MP2State(HFState(mol, make_scf), frozen=2,
+                              auxbasis='cc-pvdz-ri', numerics=numerics), 3)
+S1, S2, T1, T2 = ('singlet', 0), ('singlet', 1), ('triplet', 0), ('triplet', 1)
+out = adc2_spin_vibronic(spec, S1, T1, (S2,), (T2,), numerics=numerics)
+print('|<S1|H_SO|T1>| =', out['v0'], 'Hartree')
+print('paths', {k: abs(v).max() for k, v in out['paths'].items()})
+```
+
+`photophysics.minimum.from_adc2_spectrum` puts this derivative into the
+ADC(2) minimum the rate chain reads, so its Herzberg-Teller and
+spin-vibronic rungs accept ADC(2) minima as they do GW-BSE ones.
 
 **Vibronic band shapes** — `band_shape(s_k, omega_k, e00, temperature,
 energies, *, gaussian_fwhm, lorentzian_fwhm)` gives the normalized absorption
@@ -124,24 +194,53 @@ for formaldehyde S1 end to end, both Huang-Rhys routes.
 lorentzian_fwhm)` is the same band for any model on the `VibronicModel`
 protocol (a density per direction and its first two cumulants);
 `band_shape` is it on `DisplacedOscillators`. `properties.duschinsky` gives
-each state its own modes and frequencies: `duschinsky_model(ground, excited)`
-takes two Hessians at their own minima (anything with `.mol` and `.hessian`;
+each state its own modes and frequencies: `duschinsky_model(ground, excited,
+coordinates)` takes two Hessians at their own minima (anything with `.mol` and `.hessian`;
 `read_orca_hessian` reads an ORCA `.hess` file as data) and returns J, K and
 both frequency sets, and `DuschinskyOscillators(model)` feeds
 `vibronic_band`. The density is the Fourier transform of the thermal
 correlation function of the two harmonic surfaces, with the zero-point shift
-of the 0-0 line included:
+of the 0-0 line included. Formaldehyde's S0 -> T1 band at HF/6-31G, from the
+repository root (about a minute on a single machine):
 
 ```python
-from src.properties.band_shape import vibronic_band, vibronic_band_grid
+import numpy as np
+from pyscf import gto, scf
+
+from src.Base.numerics.numerics import Numerics
+from src.gradients.mean_field_surface import MeanFieldSurface
+from src.properties.band_shape import vibronic_band
 from src.properties.duschinsky import (CartesianHessian, DuschinskyOscillators,
                                        duschinsky_model)
+from src.properties.vibronic import relax_state
 
-model = duschinsky_model(CartesianHessian(mol_s0, hess_s0, 'S0 analytic'),
-                         CartesianHessian(mol_s1, hess_s1, 'S1'))
+# formaldehyde S0 and T1, HF/STO-3G: each relaxed and its Hessian taken at its
+# own minimum (T1 as the high-spin UHF state, slightly pyramidal at the start)
+CH2O = 'C 0 0 -0.53; O 0 0 0.67; H 0 0.94 -1.12; H 0 -0.94 -1.12'
+CH2O_T1 = 'C 0 0.02 -0.53; O 0 0 0.67; H 0.25 0.94 -1.12; H 0.25 -0.94 -1.12'
+
+
+numerics = Numerics()
+
+
+def relaxed(atom, spin):
+    mol = gto.M(atom=atom, basis='6-31g', spin=spin, verbose=0)
+    factory = lambda m: (scf.RHF(m) if spin == 0 else scf.UHF(m)).run(conv_tol=1e-12)
+    rec = relax_state(MeanFieldSurface(mol, factory, numerics=numerics), mol,
+                      engine='cartesian', verbose=False)
+    return rec['mol'], rec['mf'], rec['e_total']
+
+
+mol_s0, mf_s0, e_s0 = relaxed(CH2O, 0)
+mol_t1, mf_t1, e_t1 = relaxed(CH2O_T1, 2)
+model = duschinsky_model(CartesianHessian(mol_s0, mf_s0.Hessian().kernel(), 'S0'),
+                         CartesianHessian(mol_t1, mf_t1.Hessian().kernel(), 'T1'),
+                         coordinates='curvilinear')
 fc = DuschinskyOscillators(model)
-e = vibronic_band_grid(fc, e_adiabatic, 300.0, gaussian_fwhm=0.002,
-                       lorentzian_fwhm=0.0)
+e_adiabatic = e_t1 - e_s0                                 # Hartree
+# HF puts this 0-0 line low enough that the default grid would reach below
+# zero photon energy, so the photon energies are given
+e = np.linspace(0.005, 0.2, 4000)
 band = vibronic_band(fc, e_adiabatic, 300.0, e, gaussian_fwhm=0.002,
                      lorentzian_fwhm=0.0)
 print(band['fwhm_emission'], band['peak_emission'])
@@ -223,22 +322,61 @@ factor 3. With no mode below the cutoff nothing changes, bit for bit; every
 mode quantum is a rung of its own (`quantum_soft_modes`). The Cartesian J is a rung of its own (`rectilinear_duschinsky`), and so is the
 displaced-oscillator model. `ablation_ladder` removes
 one ingredient at a time down to a single Marcus-Levich-Jortner mode with an
-assumed reorganization energy, and every rung records its model:
+assumed reorganization energy, and every rung records its model. DMABN's S1
+and T1 from the test data, from the repository root (a few minutes):
 
 ```python
+from dataclasses import replace
+
+import numpy as np
+from pyscf import gto
+
+from src.Base.geometry.geometry import molecule_at
+from src.Base.numerics.constants import HARTREE_TO_CM, HARTREE_TO_EV
+from src.photophysics.minimum import StateMinimum
 from src.photophysics.rate_chain import (RateInputs, RateModel,
                                          ablation_ladder, rate_chain)
-from src.properties.duschinsky import read_orca_hessian
+from src.photophysics.rates import ManifoldGaps
+from src.properties.duschinsky import (CartesianHessian, displacement_from_minima,
+                                       mode_sets)
 
-inputs = RateInputs(s1=s1_minimum, t1=t1_minimum,
-                    hessians={'S1': read_orca_hessian('s1.hess', mol),
-                              'T1': read_orca_hessian('t1.hess', mol)},
-                    gradients={}, solvent=solvent_energies)
-full = RateModel.full('curvilinear', 0.0)
-table = rate_chain(inputs, full, 300.0)
-print(table['ISC']['k_eff'], table['RISC']['k_eff'])
-for rung in ablation_ladder(inputs, full, 300.0, shared=inputs):
-    print(rung['step'], rung.get('refused') or rung['table']['RISC']['k_eff'])
+# DMABN S1 and T1 (TDA-wB97X-D3), each at its own minimum, from the test data
+d = np.load('tests/data/dmabn_s1_t1_hessians.npz')
+mol = gto.M(atom=[(str(e), tuple(r)) for e, r in zip(d['symbols'], d['coords_s1'])],
+            unit='Bohr', basis='sto-3g', verbose=0)
+hessians = {'S1': CartesianHessian(mol, d['hessian_s1'], 'S1'),
+            'T1': CartesianHessian(molecule_at(mol, d['coords_t1']),
+                                   d['hessian_t1'], 'T1')}
+e_s1, e_t1 = float(d['energy_s1']), float(d['energy_t1'])
+socme = np.array([[0.0], [1.0]]) / HARTREE_TO_CM          # <S0|, <S1| x |T1>, 1 cm^-1
+
+
+def minimum(state, coords, energy):
+    """A state's minimum with both states' energies there."""
+    return StateMinimum(
+        method='TDA-wB97X-D3', where=state, coords_bohr=coords, e0=e_t1 - 3.0 / HARTREE_TO_EV,
+        energy=energy, omega={k: v - e_t1 + 3.0 / HARTREE_TO_EV for k, v in energy.items()},
+        emitter='S1', reservoir='T1', socme=socme, soc_dv_cart=None, soc_dv_paths=None,
+        dipole=None, f_osc=None, d_ground=None, solvation='gas')
+
+
+# each state's energy at the other minimum: a real run computes it; here the
+# curvilinear harmonic estimate on that state's own modes stands in for it
+lam = {}
+for state, other in (('S1', 'T1'), ('T1', 'S1')):
+    sg, se, _, _ = mode_sets(hessians[other], hessians[state], 'rectilinear')
+    k = displacement_from_minima(sg, se, hessians[other].mol, hessians[state].mol,
+                                 'curvilinear')
+    lam[state] = 0.5 * float(np.sum((se.omega * k) ** 2))
+inputs = RateInputs(s1=minimum('S1', d['coords_s1'], {'S1': e_s1, 'T1': e_t1 + lam['T1']}),
+                    t1=minimum('T1', d['coords_t1'], {'S1': e_s1 + lam['S1'], 'T1': e_t1}),
+                    hessians=hessians, gradients={}, solvent={})
+full = replace(RateModel.full('curvilinear', 0.0), coupling='condon', triplets='T1')
+gaps = ManifoldGaps('stacked', None)     # the declared gap rule, no default
+table = rate_chain(inputs, full, 300.0, gaps)
+print(table['ISC']['k_eff'])
+for rung in ablation_ladder(inputs, full, 300.0, gaps, shared=inputs):
+    print(rung['step'], rung.get('refused') or rung['table']['ISC']['k_eff'])
 ```
 
 **Photophysics from the command line** — `src/photophysics` runs the TADF
@@ -258,9 +396,67 @@ python -m src.photophysics --system formaldehyde \
     --manifold-gaps stacked --out tadf
 ```
 
+The run uses the quasiparticle scheme A_sw unless told otherwise, in the gas
+phase and in every solvent alike (see [the quasiparticle
+scheme](gradients.md#the-quasiparticle-scheme)). Add `--no-qp-hamiltonian` to
+use the diagonal scheme D instead.
+
 The records land in `tadf/formaldehyde/gas/`. `--rate-model uisc` runs the
 UISC protocol of Samanta et al. instead, and `--distribute` under `srun`
 spreads the stages over MPI ranks.
+
+The rate table gives intersystem crossing S1 -> T1 and its reverse with a
+Condon and a Herzberg-Teller term, internal conversion S1 -> S0 from the
+derivative coupling, the radiative rate, the T1 -> S0 decay and the channel
+through T2. The S1-T1 and S1-T2 crossings carry a Herzberg-Teller term (the
+S1-T2 element's derivative through S2 and T1); T1 -> S0 and the other pairs
+of the thermal manifold are Condon only, and the table says so under
+`channel_models`. On the Tamm-Dancoff kernel a Herzberg-Teller term takes
+the spin-orbit element's complete nuclear derivative: how both states'
+amplitudes respond (the roots the solve holds exactly, the rest of the space
+by conjugate gradients), how the orbitals move, and how the operator itself
+moves at a fixed density. That last part is the one piece that is not
+analytic: a Richardson difference of the spin-orbit operator, whose steps the
+record names (the X2C one-electron operator carries a little noise from its
+decoupling, so it takes a longer step). On the full BSE the derivative is
+the sum through the next singlet and the next triplet only, which can be far
+from the derivative where neither lies close; such a run warns. Every table
+keeps the Condon rate beside the Herzberg-Teller one and says which
+derivative it took under `herzberg_teller_model`; each stage record holds the
+four parts of every complete derivative apart (`soc_dv_parts`). Every Franck-Condon sum is taken on the S0 modes, each state
+displaced along them, with no Duschinsky rotation and no excited-state
+frequencies (`bath`). Each vibronically promoted rate names the three modes
+that carry most of it. A crossing whose spin-orbit derivative is not defined
+(two roots closer than COUPLING_GAP_MIN at its minimum) keeps its Condon term
+and loses only its Herzberg-Teller term, which the table names.
+
+S1 and T1 can be walked at the same time, each from R0 in a store of its own,
+under one declaration. The rate command then takes the S1 store's command
+line and names the T1 store; it computes the S0 Hessian and the table there,
+and refuses a T1 store of another declaration, R0 or commit:
+
+```bash
+python -m src.photophysics rates --system formaldehyde \
+    --atom 'C 0 0 -0.5296; O 0 0 0.6742; H 0 0.9429 -1.1123; H 0 -0.9429 -1.1123' \
+    --basis cc-pvdz --environment gas --grid-accuracy G1 --scf-grid GH \
+    --temperature 300 --lambda-env 0.05 \
+    --nudge 0.02 --no-far-start --refreeze 1 --saddle-check 0 --df-check 0 \
+    --hessian analytic-df --relaxed-solvation equilibrium --span full \
+    --manifold-gaps stacked --out tadf_s1 --t1-out tadf_t1
+```
+
+With `--duschinsky-hessians s0.hess s1.hess t1.hess` (ORCA Hessians of S0, S1
+and T1, each at that program's own minimum, in the run's medium) and
+`--duschinsky-grids` (the integration grid of each, as labels) the table
+also carries, under `duschinsky` and labelled as such, intersystem crossing,
+its reverse and internal conversion on Duschinsky baths of those Hessians:
+their frequencies and mode mixing, with the run's own displacements,
+couplings and energies. The table's own rates stay the quoted ones. The
+record names every file with its sha256, and flags the T1 zero-point energy
+of a time-dependent DFT Hessian as an uncertainty of every crossing through
+T1. A deeply activated internal conversion can lie below what the real-time
+Duschinsky integral resolves; such a rate is flagged
+`fc_density_at_roundoff`.
 
 In a solvent the run names how its states are solvated, one way for every
 stage: `--solvent-scheme scheme-a` (the solvated BSE of Duchemin et al.),
@@ -283,7 +479,7 @@ python -m src.photophysics --system formaldehyde \
     --temperature 300 --lambda-env 0.05 --nudge 0.02 --no-far-start \
     --refreeze 1 --saddle-check 0 --df-check 0 --hessian analytic-df \
     --relaxed-solvation equilibrium --span full --manifold-gaps stacked \
-    --tda --qp-states frontier --scf df --grid-accuracy G1 --scf-grad-tol 1e-9 \
+    --tda --qp-states admitted --scf df --grid-accuracy G1 --scf-grad-tol 1e-9 \
     --out tadf
 ```
 
@@ -324,6 +520,6 @@ JSON record that a rerun continues:
 
 ```bash
 python -m src.photophysics solvated --xyz formaldehyde.xyz --basis cc-pvdz \
-    --auxbasis cc-pvdz-ri --jk-auxbasis cc-pvdz-jkfit --solvent toluene \
-    --out formaldehyde_solvated.json
+    --auxbasis cc-pvdz-ri --jk-auxbasis cc-pvdz-jkfit --environment toluene \
+    --saddle-check 1 --out formaldehyde_solvated.json
 ```

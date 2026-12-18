@@ -40,6 +40,23 @@ matrix, so ONE Z-vector replaces the 3 natm coupled-perturbed solves the
 nuclear perturbations would each need. `configuration_coupling` has the
 assembly.
 
+A DEGENERATE ORBITAL PAIR HAS NO CANONICAL ROTATION. Two orbitals within
+COUPLING_DEGENERACY_TOL (a symmetric molecule's degenerate pair, split by the
+XC grid alone) would put numerical noise over numerical noise into kappa and
+into the multiplier the amplitude term solves. Both terms hold such a pair's
+rotation at zero instead (`orbital_coupling.coupling_degenerate_pairs`): the
+interstate element's multiplier solve keeps its Lambda at zero and the
+configuration term moves it with A^sym. Its Fock element is then not held at
+zero, and the amplitude term takes the adjoint on it, a quasiparticle-
+Hamiltonian group's Lambda (`ReversePass._fock_partial`). The self-energy's
+and the screening's dependence on that element is not carried. It vanishes
+by symmetry between two non-degenerate states (s-triazine, PBE0, cc-pVDZ: the
+coupling within 2e-4 of a finite difference) and is not zero where one of
+the two states is a member of a degenerate pair of roots (there 0.3 to 1.2
+percent, tests/test_coupling_degenerate_pairs_fd.py): such a coupling is
+kept, warned about and flagged 'coupling_degenerate_state'
+(`flag_degenerate_state`).
+
 It cannot be routed through a moving-basis Fock-partial gradient, despite that
 routine taking a full MO Fock partial: it differentiates in the MOVING
 canonical basis, where the off-diagonal MO Fock is identically zero at every
@@ -52,13 +69,15 @@ excited-excited.
 """
 import numpy as np
 
-from src.Base.numerics.constants import COUPLING_GAP_MIN, NUCLEAR_FD_STEP
-from src.Base.numerics.numerics import numerics_identity, require_same_identity
-from src.Base.pyscf.pyscf_interface import occupied_count
-from src.Base.geometry.geometry import displaced
-from src.gradients.orbital_coupling import configuration_coupling, ov_coupling
-from src.gradients.state_identity import mo_overlap
-from src.Base.numerics.constants import GROUND_SPIN_FACTOR
+from src.gradients.coupling_gap import gap_rule
+from src.Base.numerics.numerics import (numerics_identity, require_same_identity,
+                                        surface_numerics)
+from src.Base.orbital_spaces import occupied_count
+from src.gradients.orbital_coupling import (configuration_coupling,
+                                            coupling_degenerate_pairs,
+                                            ov_coupling)
+from src.Base.numerical_flags import flag
+from src.Base.numerics.constants import COUPLING_GAP_MIN, GROUND_SPIN_FACTOR
 
 
 def state_to_state_density(nocc, xm, ym, xn, yn):
@@ -80,31 +99,7 @@ def state_to_state_density(nocc, xm, ym, xn, yn):
     return (x_m @ x_n.T - y_m @ y_n.T, x_m.T @ x_n - y_m.T @ y_n)
 
 
-def canonical_overlap_derivative(mol, mf, scf_factory, atom, axis,
-                                 step=NUCLEAR_FD_STEP):
-    """A_pq = <phi_p | d phi_q / dR> for the CANONICAL orbitals, by difference.
-
-    Mean fields only -- no GW and no BSE. A test gate, not on the production
-    path: this is the independent check that `configuration_coupling`'s
-    Z-vector reproduces,
-    and it is also the cheapest way to SEE the gauge.
-
-    Each displaced solve returns its orbitals up to a sign, which is fixed by
-    making the diagonal of the overlap positive; a within-block ROTATION needs
-    no fixing, because it is exactly the canonical gauge this term carries.
-    """
-    crd = np.asarray(mol.atom_coords())
-    out = []
-    for sign in (-1.0, 1.0):
-        delta = np.zeros_like(crd)
-        delta[atom, axis] = sign * step
-        md = displaced(mol, delta, crd)
-        t = mo_overlap(mol, mf.mo_coeff, md, scf_factory(md).mo_coeff)
-        out.append(t * np.sign(np.diag(t))[None, :])
-    return (out[1] - out[0]) / (2 * step)
-
-
-def ground_state_coupling(mol, mf, nocc, xn, yn):
+def ground_state_coupling(mol, mf, nocc, xn, yn, numerics):
     """(natm, 3) d_0n = <Psi_0 | d/dR Psi_n>, the S1 -> S0 coupling.
 
     ONE TERM, not two, and this is what makes it different from every
@@ -126,21 +121,35 @@ def ground_state_coupling(mol, mf, nocc, xn, yn):
     So this needs a response solve where the other did not -- but it is still
     ONE Z-vector, because (X - Y) is a fixed vector and the energy denominator
     is absorbed into its weight. eps_a - eps_i never vanishes on a closed shell.
+    numerics: the run's `Numerics` (that Z-vector's solve), required.
     """
     x = np.asarray(xn, float).reshape(nocc, -1)
     y = np.asarray(yn, float).reshape(nocc, -1)
-    return ov_coupling(mol, mf, nocc, GROUND_SPIN_FACTOR * (x - y))
+    return ov_coupling(mol, mf, nocc, GROUND_SPIN_FACTOR * (x - y), numerics)
 
 
-def require_coupling_gap(gap, m, n):
-    """Refuse a pair of roots closer than COUPLING_GAP_MIN: the amplitude
-    term divides by their gap, and two roots that close have no well-defined
-    pair of eigenvectors to differentiate."""
-    if not abs(gap) >= COUPLING_GAP_MIN:
-        raise RuntimeError(
-            f'roots {m!r} and {n!r} are {abs(gap):.2e} Ha apart, below '
-            f'COUPLING_GAP_MIN = {COUPLING_GAP_MIN:.0e}: their derivative '
-            f'coupling divides by that gap and is not defined there')
+def flag_degenerate_state(omega, roots, keys, held):
+    """Warn about and flag 'coupling_degenerate_state' where the coupling
+    holds a degenerate orbital pair (`held`) and one of its two roots
+    (positions `roots` into `omega`, state keys `keys`) has another root
+    within COUPLING_GAP_MIN: the amplitude term then misses the
+    self-energy's and the screening's dependence on the held pairs' Fock
+    elements (module docstring). True where it flagged."""
+    om = np.asarray(omega, float)
+    if not np.asarray(held, bool).any():
+        return False
+    for key, r in zip(keys, roots):
+        partner = np.abs(np.delete(om, r) - om[r])
+        if partner.size and partner.min() < COUPLING_GAP_MIN:
+            flag('coupling_degenerate_state',
+                 f'state {key!r} has another root {partner.min():.2e} Ha away '
+                 f'and the coupling {tuple(keys)!r} holds a degenerate '
+                 f'orbital pair: its amplitude term misses the self-energy\'s '
+                 f'and the screening\'s dependence on that pair\'s Fock '
+                 f'element, a percent-level error on s-triazine; the '
+                 f'coupling is kept', RuntimeWarning, stacklevel=3)
+            return True
+    return False
 
 
 def require_evaluation_of(chain, evaluation, where):
@@ -163,12 +172,17 @@ def evaluated_root(evaluation, key):
     return spin, evaluation.root[key], evaluation.spectrum[spin]
 
 
-def evaluated_coupling(evaluation, m, n):
+def evaluated_coupling(evaluation, m, n, below_gap='refuse'):
     """(d_mn, diagnostics) in 1/Bohr between two roots of one
     `StateEvaluation`, m and n its state keys: the interstate numerator it
     computed over Omega_n - Omega_m, plus the configuration term's one
-    Z-vector. The numerator is symmetric in the pair, so either ordering held
-    in `evaluation.interstate` serves, and d_nm = -d_mn.
+    Z-vector, solved on the evaluation's `Numerics` (`numerics`). The
+    numerator is symmetric in the pair, so either ordering held in
+    `evaluation.interstate` serves, and d_nm = -d_mn.
+
+    below_gap: a pair closer than COUPLING_GAP_MIN is refused ('refuse'), or
+    its coupling is NaN, warned about and flagged ('undefined',
+    `coupling_gap.undefined_coupling`), with diagnostics 'gap' and 'undefined'.
     """
     pair = (m, n) if (m, n) in evaluation.interstate else (n, m)
     if pair not in evaluation.interstate:
@@ -182,51 +196,71 @@ def evaluated_coupling(evaluation, m, n):
     if spin_m != spin_n:
         raise ValueError(f'{m!r} and {n!r} are of different spin')
     gap = float(om[rn] - om[rm])
-    require_coupling_gap(gap, m, n)
     mol, mf = evaluation.mol, evaluation.mf
+    nan = gap_rule(below_gap, gap, m, n, mol)
+    if nan is not None:
+        return nan, dict(diags, gap=gap, undefined=True, scf_flags=flags)
     nocc = occupied_count(mf)
     goo, gvv = state_to_state_density(nocc, xm[:, rm], ym[:, rm],
                                       xn[:, rn], yn[:, rn])
-    csf = configuration_coupling(mol, mf, nocc, goo, gvv)
+    held = coupling_degenerate_pairs(mf.mo_energy)
+    csf = configuration_coupling(mol, mf, nocc, goo, gvv,
+                                 getattr(evaluation, 'numerics', None),
+                                 held=held)
+    degenerate = flag_degenerate_state(om, (rm, rn), (m, n), held)
     amp = np.asarray(num) / gap
-    return amp + csf, dict(diags, gap=gap,
+    return amp + csf, dict(diags, gap=gap, degenerate_state=degenerate,
                            branch_amplitude=float(np.abs(amp).max()),
                            branch_configuration=float(np.abs(csf).max()),
                            scf_flags=flags)
 
 
-def analytic_coupling(chain, m, n, mol=None, mf=None, evaluation=None):
+def analytic_coupling(chain, m, n, mol=None, mf=None, evaluation=None,
+                      below_gap='refuse'):
     """(d_mn, diagnostics) in 1/Bohr between two BSE roots of `chain`.
 
     Antisymmetric in m <-> n: the interstate numerator is symmetric -- both
     orderings are averaged in the chain's interstate backward pass -- and the
     gap changes sign. One forward pass serves the numerator and the
-    state-to-state density.
+    state-to-state density; the configuration term's Z-vector is solved on
+    the chain's `Numerics`.
 
     evaluation: a `StateEvaluation` whose `interstate` holds the pair, m and n
     its state keys (`evaluated_coupling`); `chain` is not used except to
     refuse an evaluation of other numerics, and only the configuration term's
     Z-vector runs.
+
+    below_gap: 'refuse' (a pair closer than COUPLING_GAP_MIN) or 'undefined'
+    (its coupling NaN and flagged, `gap_rule`).
     """
     if m == n:
         raise ValueError('a derivative coupling needs two different roots')
     if evaluation is not None:
         require_evaluation_of(chain, evaluation, 'derivative coupling')
-        return evaluated_coupling(evaluation, m, n)
+        return evaluated_coupling(evaluation, m, n, below_gap)
     chain.require_differentiable_environment()
     mol, mf = chain.mean_field(mol, mf)
     flags = chain.require_scf_quality(mf, 'analytic_coupling')
-    shared, solution = chain.forward(mol, mf)
+    shared, solution = chain.follower.forward(mol, mf)
     xn, yn = solution.x, solution.y
-    num, diags = chain.reverse.interstate_gradient_of(shared, solution, m, n)
-    require_coupling_gap(diags['gap'], m, n)
+    # refused or undefined before the interstate pass is paid for
+    gap = float(solution.omega[n] - solution.omega[m])
+    nan = gap_rule(below_gap, gap, m, n, mol)
+    if nan is not None:
+        return nan, dict(gap=gap, undefined=True, scf_flags=flags)
+    held = coupling_degenerate_pairs(mf.mo_energy)
+    num, diags = chain.reverse.interstate_gradient_of(shared, solution, m, n,
+                                                      held=held)
     rm, rn = m, n
     nocc = occupied_count(mf)
     goo, gvv = state_to_state_density(nocc, xn[:, rm], yn[:, rm],
                                       xn[:, rn], yn[:, rn])
-    csf = configuration_coupling(mol, mf, nocc, goo, gvv)
+    csf = configuration_coupling(mol, mf, nocc, goo, gvv,
+                                 surface_numerics(chain), held=held)
+    degenerate = flag_degenerate_state(solution.omega, (rm, rn), (m, n), held)
     amp = num / diags['gap']
-    return amp + csf, dict(diags, branch_amplitude=float(np.abs(amp).max()),
+    return amp + csf, dict(diags, degenerate_state=degenerate,
+                           branch_amplitude=float(np.abs(amp).max()),
                            branch_configuration=float(np.abs(csf).max()),
                            scf_flags=flags)
 
@@ -248,6 +282,7 @@ def analytic_ground_coupling(chain, n, mol=None, mf=None, evaluation=None):
                              f'singlet; state {n!r} is a {spin}')
         flags = evaluation.require_scf_quality('analytic_ground_coupling')
         mol, mf = evaluation.mol, evaluation.mf
+        numerics = getattr(evaluation, 'numerics', None)
     else:
         if chain.spin != 'singlet':
             raise ValueError(f'd_0n couples the closed-shell ground state to a '
@@ -255,11 +290,12 @@ def analytic_ground_coupling(chain, n, mol=None, mf=None, evaluation=None):
         chain.require_differentiable_environment()
         mol, mf = chain.mean_field(mol, mf)
         flags = chain.require_scf_quality(mf, 'analytic_ground_coupling')
-        solution = chain.forward(mol, mf)[1]
+        solution = chain.follower.forward(mol, mf)[1]
         om, xn, yn = solution.omega, solution.x, solution.y
         root = n
+        numerics = surface_numerics(chain)
     d = ground_state_coupling(mol, mf, occupied_count(mf), xn[:, root],
-                              yn[:, root])
+                              yn[:, root], numerics)
     return d, {'omega_n': float(om[root]), 'gap': float(om[root]),
                'branch_configuration': float(np.abs(d).max()),
                'scf_flags': flags}

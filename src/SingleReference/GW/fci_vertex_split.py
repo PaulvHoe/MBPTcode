@@ -116,8 +116,8 @@ G0W_FCI root, 4e-8 in Z and the occupations. With 400 determinants or fewer and 
 lowest level it is exact to rounding.
 
 The engines. The FCI ground state is pyscf's direct_spin1 Davidson, the engine
-`Solvers.active_space_solver.PyscfFCISolver` wraps, called directly for its converged flag,
-max_cycle and max_memory, which the wrapper does not expose (it also takes direct_spin0 for a
+`EffectiveHamiltonian.solvers.backends.PyscfFCISolver` wraps, called directly for its converged
+flag, max_cycle and max_memory, which the wrapper does not expose (it also takes direct_spin0 for a
 singlet, whose contraction assumes an exactly symmetric CI vector that the Lanczos iterates are
 only to rounding). The Lanczos runs are the house's (`SingleReference.ADC.solve.lanczos_extend`),
 one step at a time where the FCI rung projects each new Lanczos vector off |Psi0>. The FCI
@@ -144,7 +144,7 @@ from src.Base.numerics.constants import (ACTIVE_SPACE_VERTEX_TOL, FCI_CONV_TOL,
                                          FCI_SPLIT_SPIN_SQUARE_BAR, FLOAT64_PER_GB,
                                          HARTREE_TO_EV, MB_PER_GB, QP_DEGENERACY_TOL,
                                          QP_WINDOW_Z_MIN)
-from src.Base.pyscf.pyscf_interface import occupied_count
+from src.Base.orbital_spaces import occupied_count
 from src.Base.utils.parallel.memory import allocation_max_memory_mb
 from src.SingleReference.ADC.solve import LanczosState, lanczos_extend
 from src.SingleReference.GW.qp_selection import degenerate_blocks

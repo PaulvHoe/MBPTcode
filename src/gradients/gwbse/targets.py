@@ -7,10 +7,11 @@ correctness). Index map for boson pairs: I = i * nvirt + (a - nocc).
 import numpy as np
 from scipy.sparse.linalg import LinearOperator, cg
 
+from src.Base.utils.parallel.mpi_grid import current_comm
 from src.Base.numerics.constants import (QB_Z_DEGENERATE_REL, QB_Z_MAX_ITER,
                                          QB_Z_PRECONDITIONER_FLOOR, QB_Z_RESIDUAL_REL,
                                          QB_Z_SOLVE_TOL)
-from src.Base.pyscf.cphf import not_converged
+from src.Base.numerical_flags import flag
 
 
 def _pair_views(mat, nocc, norb):
@@ -25,9 +26,14 @@ def rpa_partials(qb, nocc, norb):
     E_c = Tr[A G^A] + Tr[B G^B],  G^A = sinh^2 t, G^B = sinh t cosh t;
     A_IJ = d_ij F_ab - d_ab F_ij + 2(ia|jb),  B_IJ = 2(ia|jb).
     """
-    nvirt = norb - nocc
-    GA = _pair_views(qb.gamma_A(), nocc, norb)
-    GB = _pair_views(qb.gamma_B(), nocc, norb)
+    return rpa_partials_of(qb.gamma_A(), qb.gamma_B(), nocc, norb)
+
+
+def rpa_partials_of(gamma_a, gamma_b, nocc, norb):
+    """(gammaF, Gamma4) of the boson densities (gamma_A, gamma_B): linear in
+    them, so the same map carries their tangents (`rpa_partials_tangent`)."""
+    GA = _pair_views(gamma_a, nocc, norb)
+    GB = _pair_views(gamma_b, nocc, norb)
 
     gammaF = np.zeros((norb, norb))
     # dA/dF_ab = d_ij: sum over i of the (ia),(ib) diagonal-in-i block
@@ -38,6 +44,30 @@ def rpa_partials(qb, nocc, norb):
     Gamma4 = np.zeros((norb,) * 4)
     Gamma4[:nocc, nocc:, :nocc, nocc:] += 2.0 * (GA + GB)
     return gammaF, Gamma4
+
+
+def rpa_ab(F_mo, eri_mo, nocc):
+    """(A, B) of a general (not necessarily diagonal) MO Fock matrix:
+    A_IJ = d_ij F_ab - d_ab F_ij + 2(ia|jb), B_IJ = 2(ia|jb). Linear in
+    (F, eri), so (dF, deri) gives (dA, dB) -- the forward tangent `chain_AB`
+    is the adjoint of."""
+    norb = F_mo.shape[0]
+    nvirt = norb - nocc
+    n_ov = nocc * nvirt
+    o, v = slice(0, nocc), slice(nocc, norb)
+    V = eri_mo[o, v, o, v].reshape(n_ov, n_ov)
+    A = (np.einsum('ij,ab->iajb', np.eye(nocc), F_mo[v, v])
+         - np.einsum('ab,ij->iajb', np.eye(nvirt), F_mo[o, o])).reshape(n_ov,
+                                                                       n_ov)
+    return A + 2.0 * V, 2.0 * V
+
+
+def rpa_partials_tangent(qb, dA, dB, nocc, norb):
+    """(d gammaF, d Gamma4) of E_c^dRPA along (dA, dB): the boson densities'
+    tangent (`RPAAdjoint.boson_density_tangent`) through the same linear map
+    as `rpa_partials`."""
+    ta, tb = qb.boson_density_tangent(dA, dB)
+    return rpa_partials_of(ta, tb, nocc, norb)
 
 
 def chain_AB(XA, XB, nocc, norb, gammaF, Gamma4):
@@ -130,6 +160,11 @@ def qp_partials_with_shift(qp, p, w):
     return gammaF, Gamma4, t_grad, rp ** 2
 
 
+class QuasiBosonZNotConverged(RuntimeWarning):
+    """The quasi-boson Z solve (`solve_Z`) ended above its residual tolerance
+    (its last iterate returned)."""
+
+
 def solve_Z(qb, t_grad, tol=QB_Z_SOLVE_TOL, verbose=False, flags=None):
     """Solve t_grad + dJ/dt-adjoint(Z) = 0 for symmetric Z, in the t eigenbasis.
 
@@ -148,8 +183,8 @@ def solve_Z(qb, t_grad, tol=QB_Z_SOLVE_TOL, verbose=False, flags=None):
     rather than a restarted Krylov method carrying thirty of length (n_ov)^2.
 
     A solve left above its residual tolerance returns its last iterate and is
-    warned about and flagged (`cphf.not_converged`, the policy every
-    orbital-response solve follows).
+    warned about and flagged ('quasi_boson_z_not_converged'), the policy:
+    refuse inputs, warn numerics.
     """
     n = t_grad.shape[0]
     w, V = qb.wt, qb.Vt
@@ -188,11 +223,12 @@ def solve_Z(qb, t_grad, tol=QB_Z_SOLVE_TOL, verbose=False, flags=None):
                  atol=tol * max(1.0, np.linalg.norm(rhs)), maxiter=QB_Z_MAX_ITER)
     res = np.linalg.norm(mv(z) - rhs)
     if info != 0 or res > QB_Z_RESIDUAL_REL * max(1.0, np.linalg.norm(rhs)):
-        not_converged(f'quasi-boson Z solve not converged: info={info}, true '
-                      f'residual {res:.3e}; its last iterate is returned',
-                      flags)
+        flag('quasi_boson_z_not_converged',
+             f'quasi-boson Z solve not converged: info={info}, true residual '
+             f'{res:.3e}; its last iterate is returned',
+             QuasiBosonZNotConverged, into=flags)
     Z = V @ (0.5 * (z.reshape(n, n) + z.reshape(n, n).T)) @ V.T
-    if verbose:
+    if verbose and (current_comm() is None or current_comm().Get_rank() == 0):
         print(f"    [Z] res={res:.3e} |Z|={np.abs(Z).max():.3e}")
     return 0.5 * (Z + Z.T)
 
