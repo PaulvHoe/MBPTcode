@@ -1,6 +1,6 @@
 """Root following moves only on a geometry the walk accepted.
 
-WHAT BREAKS IF THIS FAILS. `ExcitedStateChain.tracked_root` replaced the
+WHAT BREAKS IF THIS FAILS. `StateFollower.tracked_root` replaced the
 followed eigenvector on EVERY forward pass: a trial step the walk then
 rejected, an energy read elsewhere, each of the 6N displacements of a
 Hessian. The next step was then matched against a geometry the walk never
@@ -31,6 +31,7 @@ from src.gradients.gwbse.excited_state import ExcitedStateChain
 from src.gradients.gwbse.state_following import CasidaSolution
 from src.properties.optimize import (HAVE_GEOMETRIC, optimize,
                                      optimize_geometric)
+from tests.molecules import WATER_AT_ORIGIN
 
 #: Roots planted per geometry.
 NROOTS = 3
@@ -43,7 +44,7 @@ TINY = 1e-5
 
 @pytest.fixture(scope='module')
 def mean_field():
-    mol = gto.M(atom='O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587',
+    mol = gto.M(atom=WATER_AT_ORIGIN,
                 basis='sto-3g', verbose=0)
     mf = scf.RHF(mol)
     mf.kernel()
@@ -80,7 +81,7 @@ def solution(x):
 
 def match(chain, mol, mf, x):
     """(root, weight) of the followed state among the planted roots `x`."""
-    root, _ = chain.tracked_root(mol, mf, None, solution(x))
+    root, _ = chain.follower.tracked_root(mol, mf, None, solution(x))
     return root, chain.follow_log[-1]['weight']
 
 

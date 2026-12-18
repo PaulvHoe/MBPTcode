@@ -70,6 +70,7 @@ from src.gradients.gwbse.qp_space_time import qp_gradient_space_time, qp_set_gra
 from src.gradients.rpa.space_time_adjoint import polarizability_tau
 from tests.isdf_test_grid import g1
 from tests.pins import RECORDING_BLAS, assert_same, matches
+from tests.molecules import WATER
 
 SIZES = [2, 3, 8]
 #: The artificial count limit: every test array is several windows of it, and
@@ -159,6 +160,8 @@ def collectives(comm):
     out['allgather_ranges'] = allgather_ranges(a, ranges, comm)
     out['broadcast_rows'] = broadcast_rows(rank_array(rank, (NROWS, ROW), 4),
                                            size - 1, comm)
+    out['broadcast_rows.reused'] = broadcast_rows(
+        rank_array(rank, (NROWS, ROW), 4), size - 1, comm, reused=True)
     locked = lockstep({'x': rank_array(rank, (NROWS, ROW), 5),
                        'y': rank_array(rank, (7,), 6)}, comm)
     out['lockstep.x'], out['lockstep.y'] = locked['x'], locked['y']
@@ -216,6 +219,8 @@ def test_the_one_call_results(size):
                     label='reduce_sum')
         assert np.array_equal(res['broadcast_rows'],
                               rank_array(size - 1, (NROWS, ROW), 4))
+        assert np.array_equal(res['broadcast_rows.reused'],
+                              res['broadcast_rows'])
         r0, r1 = blocks[rank]
         assert np.array_equal(res['exchange_rows'], np.concatenate(
             [tau_slice(k)[r0:r1] for k in range(5)]))
@@ -260,7 +265,7 @@ def one_call_per_block(c, rows):
 @pytest.fixture(scope='module')
 def water():
     warnings.simplefilter('ignore')
-    mol = gto.M(atom='O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692',
+    mol = gto.M(atom=WATER,
                 basis='cc-pvdz', verbose=0)
     mf = scf.RHF(mol).density_fit(auxbasis='cc-pvdz-ri')
     mf.kernel()

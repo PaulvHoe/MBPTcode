@@ -28,7 +28,7 @@ molecules of a thousand basis functions. adc1 and adc2, one spin channel.
 
 environment: a polarizable continuum (src.environments.solvent_screening), given here
 or attached to the mean field. The mean field must already be relaxed in its
-eps_static continuum (`env.mean_field(mol, factory)`); the excitation's fast
+eps_static continuum (`env.mean_field(mol, factory, numerics)`); the excitation's fast
 reaction field, at the optical constant, enters the singles block as the
 linear-response term 2 (ia|vtilde|jb) of singlets (nothing for triplets),
 and every second-order term keeps the bare interaction on the solvated
@@ -42,8 +42,9 @@ state's slow polarization frozen (vertical), or at eps_static (equilibrium);
 the LR term stays at eps_inf either way. Triplets, which have no LR term,
 take their whole response to the excitation from it.
 """
-from src.Base.numerics.constants import (EE_ADC_CONV_TOL, EE_ADC_DENSE_LIMIT,
-                                         EE_FOLD_DENSE_LIMIT, EE_RI_TILE_GB)
+from src.Base.numerics.constants import (EE_ADC_DENSE_LIMIT, EE_FOLD_DENSE_LIMIT,
+                                         EE_RI_TILE_GB)
+from src.Base.numerics.numerics import required_numerics
 from src.SingleReference.ADC.eeADC import ee_driver as _drv
 from src.environments.solvent_vocabulary import SS_DENSITIES, SS_DENSITY_DEFAULT
 from src.SingleReference.ADC.eeADC import ee_state_specific
@@ -53,14 +54,14 @@ from src.SingleReference.EpsteinNesbet import validate_en_dress
 
 
 def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
-                 df=False, spin=None, matrix_free=True, conv_tol=EE_ADC_CONV_TOL,
+                 df=False, spin=None, matrix_free=True,
                  en_dress=None, frozen=0, auxbasis=None,
                  ms_sector='auto', max_subspace=None, return_parity=False,
-                 dense_limit=None, threshold=5000, fold=False,
-                 environment=None, return_fold=False, tile_gb=EE_RI_TILE_GB,
+                 fold=False,
+                 environment=None, return_fold=False,
                  numerics=None, state_specific='off', ss_density=SS_DENSITY_DEFAULT,
                  spin_scaling=None, relaxed_density=False, start=None,
-                 residual_tol=None, full_check=False):
+                 full_check=False, exciton_descriptors=False):
     """(e, Z): the lowest `nroots` excitation energies and their vectors, as
     an EEResult (`ee_driver.EEResult`): the tuple, plus .converged, one flag
     per root (a Davidson or fold root that did not converge also warns).
@@ -77,28 +78,32 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
     (or the Ms = 0 part of a quintet, which only the doubles can form), -1 for
     an Ms = 0 triplet. It labels the roots of a spin=None solve.
 
-    dense_limit: configurations below which the supermatrix is built and
-    diagonalized instead of iterated on (default EE_ADC_DENSE_LIMIT; with
-    fold=True the singles channel's size, default EE_FOLD_DENSE_LIMIT, since a
-    dense A_eff costs one product per configuration at every Newton step).
-    Exposed so a test can force the iterative route onto a system small
-    enough to also solve densely -- which is the only way to compare the two.
+    numerics: the run's Numerics (required: None is refused), the one source of the
+    solve's settings. Its adc section: conv_tol, the eigenvalue tolerance
+    (Hartree; with fold=True the frequency tolerance); residual_tol (fold=True,
+    level 'adc2'), the roots' residual, None for
+    max(conv_tol, sqrt(conv_tol EE_FOLD_RESIDUAL_GAP)), the bar of the
+    energies alone (a density read off the roots needs it tighter,
+    `Numerics.solved_for_the_loop`); dense_limit, the configurations below
+    which the supermatrix is built and diagonalized instead of iterated on
+    (None: EE_ADC_DENSE_LIMIT; with fold=True the singles channel's size,
+    EE_FOLD_DENSE_LIMIT, since a dense A_eff costs one product per
+    configuration at every Newton step; a test sets it to force the
+    iterative route onto a system small enough to also solve densely). Its
+    layout section: tile_gb, the bound on a fold tile's working set (None:
+    EE_RI_TILE_GB), and device, 'gpu' running the folded route's doubles
+    kernel on each rank's GPU.
 
-    threshold: configurations above which a DENSE solve is distributed over
-    MPI ranks via ELPA, the same knob and the same backend the charged IP/EA
-    route uses (ADCSolver.solve). Below it the solve is local. Distributed,
-    the eigenvectors come back on rank 0 only and Z is None elsewhere.
+    A DENSE solve of numerics.layout.eigh_distribute_min configurations or more
+    is distributed over MPI ranks via ELPA, the backend the charged IP/EA route
+    uses (ADCSolver.solve). Below it the solve is local. Distributed, the
+    eigenvectors come back on rank 0 only and Z is None elsewhere.
 
     fold: True solves the folded problem on density-fitted tiles (module
     docstring): Z is then the singles part of each full eigenvector,
     sqrt(T1) y, on the flat spin-orbital singles layout (2 nocc nvir, frozen
-    orbitals dropped); conv_tol is its frequency tolerance (Hartree), and the
-    roots' residual residual_tol (None: sqrt(conv_tol EE_FOLD_RESIDUAL_GAP),
-    at least conv_tol, the bar of the energies alone; a density read off the
-    roots needs it tighter, `Numerics.solved_for_the_loop`); tile_gb bounds a tile's working set; numerics the
-    run's Numerics (None: the defaults), whose layout.device 'gpu' runs the
-    folded route's doubles kernel on each rank's GPU. return_fold
-    adds the ee_fold.FoldResult (singles weights T1, steps, converged).
+    orbitals dropped). return_fold adds the ee_fold.FoldResult (singles
+    weights T1, steps, converged).
 
     environment: a continuum, or None for the one attached to mf (if any);
     see the module docstring for the convention. Restricted closed-shell
@@ -139,6 +144,14 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
     with the mean field's own (gas-like) kernel. What a solvation loop
     (src.environments.solvation_loop) reads.
 
+    exciton_descriptors (fold=True, return_fold=True, level 'adc2'): the
+    FoldResult's .exciton_descriptors, the dict of
+    LinearResponse.exciton_descriptors.exciton_descriptors_tdm over the roots,
+    from each root's ISR-ADC(2) ground-to-state transition density
+    (ee_ri_transition) at sqrt(2) times its alpha block. Off, none is built.
+    With state_specific they belong to the roots as solved, at the
+    FoldResult's .omega, while e holds the shifted .omega_ss.
+
     start (fold=True, level 'adc2'): the singles vectors (no * nv, m) of a
     neighbouring problem's roots in this mean field's orbitals, the block
     solver's start in place of the seeds of M (ee_fold.solve_folded);
@@ -156,8 +169,14 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
         raise ValueError(f"spin={spin!r}; expected 'singlet', 'triplet' or None")
     if return_fold and not fold:
         raise ValueError('return_fold needs fold=True')
+    numerics = required_numerics(numerics, 'solve_ee_adc')
+    conv_tol, residual_tol = numerics.adc.conv_tol, numerics.adc.residual_tol
+    dense_limit = numerics.adc.dense_limit
     if dense_limit is None:
         dense_limit = EE_FOLD_DENSE_LIMIT if fold else EE_ADC_DENSE_LIMIT
+    tile_gb = numerics.layout.tile_gb
+    if tile_gb is None:
+        tile_gb = EE_RI_TILE_GB
     env = _drv.reaction_field_environment(mf, mol, environment, route)
     if ss_density not in SS_DENSITIES:
         raise ValueError(f'ss_density={ss_density!r}; expected one of '
@@ -172,6 +191,9 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
     if relaxed_density and not (fold and return_fold and level in ('adc1', 'adc2')):
         raise ValueError('relaxed_density needs fold=True, return_fold=True and '
                          "level 'adc1' or 'adc2'")
+    if exciton_descriptors and not (fold and return_fold and level == 'adc2'):
+        raise ValueError('exciton_descriptors needs fold=True, return_fold=True '
+                         "and level 'adc2'")
     if ee_state_specific.check_mode(state_specific) != 'off':
         if not fold:
             raise NotImplementedError('state_specific is wired on fold=True')
@@ -187,7 +209,7 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
                                     return_fold, env, tile_gb, route, numerics,
                                     state_specific, ss_density, scaling,
                                     relaxed_density, start, residual_tol,
-                                    full_check)
+                                    full_check, exciton_descriptors)
     if return_parity and route != 'spinfree':
         raise ValueError("return_parity is defined on route='spinfree' only, "
                          "where the alpha<->beta flip acts on the vector layout")
@@ -197,7 +219,7 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
     if route == 'unrestricted':
         return _drv.solve_unrestricted(mf, mol, level, nroots, matrix_free,
                                        conv_tol, en_dress, frozen, auxbasis, df,
-                                       dense_limit, threshold)
+                                       dense_limit, numerics)
     if route == 'spinorbital':
         if df:
             # The dense spin-orbital route is the ARBITER -- it forms the full
@@ -213,10 +235,10 @@ def solve_ee_adc(mf, mol=None, level='adc3', nroots=5, route='spinfree',
                 'frozen core is wired on the spin-free route only')
         return _drv.solve_spin_orbital(mf, mol, level, nroots, spin, matrix_free,
                                        conv_tol, en_dress, ms_sector, dense_limit,
-                                       threshold)
+                                       numerics)
     if route != 'spinfree':
         raise ValueError(f"route={route!r}; expected 'spinfree', "
                          "'unrestricted' or 'spinorbital'")
     return _drv.solve_spin_free(mf, mol, level, nroots, df, spin, matrix_free,
                                 conv_tol, en_dress, frozen, auxbasis, max_subspace,
-                                return_parity, dense_limit, threshold, env)
+                                return_parity, dense_limit, numerics, env)

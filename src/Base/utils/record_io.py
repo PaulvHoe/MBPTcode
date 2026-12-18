@@ -16,7 +16,8 @@ leaves a JSON whose arrays are on disk. Only classes of this package
 written.
 
 `git_commit` names the tree a record was produced on; `code_id` adds a digest
-of the edit on an edited tree, and `same_code` reads a record's stamp.
+of the edit on an edited tree (`record_compat.same_code` reads an older
+record's).
 """
 import dataclasses
 import hashlib
@@ -31,6 +32,7 @@ import warnings
 import numpy as np
 
 from src.Base.numerics.constants import GIT_PROVENANCE_TIMEOUT
+from src.Base.utils.record_compat import DATACLASS_ABSENT
 
 #: The package whose classes a record may hold.
 RECORD_PACKAGE = 'src.'
@@ -122,19 +124,6 @@ def code_id(root=None):
                           capture_output=True, timeout=GIT_PROVENANCE_TIMEOUT,
                           check=True).stdout
     return f'{code}:{hashlib.sha256(diff).hexdigest()[:12]}'
-
-
-def same_code(recorded, current):
-    """Whether a record's `code` names the code of this run: equal, or a full
-    40-digit commit (what `code_id` wrote before it stamped edited trees) that
-    a clean `current` short commit abbreviates. A record of the old form made
-    on an edited tree cannot be told from a clean one; it is accepted with its
-    commit, as it was before."""
-    if recorded == current:
-        return True
-    return (isinstance(recorded, str) and len(recorded) == 40
-            and '+' not in current and current != 'unknown'
-            and recorded.startswith(current))
 
 
 def encode(value):
@@ -251,6 +240,9 @@ def _decode(tree, arrays):
     if '__dataclass__' in tree:
         cls = record_class(tree['__dataclass__'])
         values = {k: _decode(v, arrays) for k, v in tree['fields'].items()}
+        # a field the record lacks reads what its absence meant
+        for k, v in DATACLASS_ABSENT.get(cls.__name__, {}).items():
+            values.setdefault(k, v)
         init = {f.name for f in dataclasses.fields(cls) if f.init}
         out = cls(**{k: v for k, v in values.items() if k in init})
         for k, v in values.items():

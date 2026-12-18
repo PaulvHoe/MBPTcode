@@ -3,7 +3,7 @@
 "A molecule at new coordinates" was written in seven places, the occupied
 count in seven, git provenance in four with `except Exception -> 'unknown'`,
 and `spin_vibronic.evaluated_coupling` repeated `analytic_coupling`'s
-evaluation branch. Now: `geometry.molecule_at`, `pyscf_interface.occupied_count`,
+evaluation branch. Now: `geometry.molecule_at`, `orbital_spaces.occupied_count`,
 `record_io.git_commit` (which warns when git cannot answer) and
 `derivative_coupling.evaluated_coupling`. The photophysics package (the
 stages, the chain, the rate models, the vertical arms, the acceptance check,
@@ -17,17 +17,21 @@ import pathlib
 import subprocess
 import types
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from pyscf import gto
 
 from src.Base.utils import record_io
-from src.Base.utils.record_io import code_id, git_commit, same_code
+from src.Base.utils.record_compat import same_code
+from src.Base.utils.record_io import code_id, git_commit
 from src.Base.geometry.geometry import displaced, molecule_at
-from src.Base.pyscf.pyscf_interface import occupied_count
+from src.Base.orbital_spaces import occupied_count
 from src.gradients.gwbse import derivative_coupling as dc
 from src.properties import hessian, spin_vibronic
 from tests.photophysics_cases import calls, occupied_counts_by_hand
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 #: The modules this cleanup owns; none may move a molecule or count the
@@ -40,7 +44,7 @@ OWNED = ('src/photophysics/rates.py', 'src/properties/hessian.py',
          'src/photophysics/rate_models.py', 'src/photophysics/minimum.py',
          'src/photophysics/vertical_arms.py', 'src/photophysics/df_check.py',
          'src/photophysics/uisc.py')
-WATER = 'O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59'
+WATER = WATER_AT_ORIGIN_COARSE
 
 
 @pytest.mark.parametrize('rel', OWNED)
@@ -95,7 +99,9 @@ class Evaluation:
         num = rng.standard_normal((3, 3))
         self.interstate = {(('singlet', 0), ('singlet', 1)):
                            (num, {'gap': float(0.27 - 0.20)})}
-        self.mol = self.mf = None
+        self.mol = None
+        # five orbitals (two occupied), no degenerate pair: nothing held
+        self.mf = SimpleNamespace(mo_energy=np.array([-1.0, -0.5, 0.3, 0.6, 0.9]))
 
     def require_scf_quality(self, where):
         return []
@@ -105,7 +111,8 @@ def test_one_evaluated_coupling(monkeypatch):
     """Both entry points read one function; either ordering of the stored pair
     serves, antisymmetric; the gap is the evaluation's own."""
     monkeypatch.setattr(dc, 'configuration_coupling',
-                        lambda mol, mf, nocc, goo, gvv: np.full((3, 3), 0.5))
+                        lambda mol, mf, nocc, goo, gvv, numerics, held=None:
+                        np.full((3, 3), 0.5))
     monkeypatch.setattr(dc, 'occupied_count', lambda mf: 2)
     ev = Evaluation()
     s0, s1 = ('singlet', 0), ('singlet', 1)

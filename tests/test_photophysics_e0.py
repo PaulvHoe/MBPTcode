@@ -17,7 +17,7 @@ import pytest
 from pyscf import gto
 
 from src.Base.declaration import Excitation, GroundState, QPStates
-from src.Base.numerics.numerics import numerics_of
+from src.Base.numerics.numerics import Numerics, numerics_of
 from src.gradients.gwbse.state_manifold import StateManifold
 from src.photophysics import stages
 from src.properties.excitations import SurfaceSpec, surface_of
@@ -34,7 +34,9 @@ def h2():
 def evaluation(h2, ground):
     spec = SurfaceSpec(GroundState(ground, 'hf'), chi0='space-time',
                        factorization='isdf', qp_states=QPStates('all'),
-                       numerics=numerics_of({'grid_accuracy': 'G1'}))
+                       residues='explicit',
+                       numerics=numerics_of({'grid_accuracy': 'G1',
+                                             'qp_hamiltonian': False, 'qp_switch': None}))
     excited = surface_of(spec, Excitation('singlet'), h2,
                          rhf_df_differentiable)
     return StateManifold(excited, states=(S0, T0)).evaluate(h2)
@@ -76,7 +78,7 @@ def test_the_record_stores_the_evaluation_s_e0(rpa, monkeypatch):
     monkeypatch.setattr(stages, 'spin_vibronic_coupling',
                         lambda *a, **k: {'v0': 0.0, 'v0_vector': None,
                                          'dv_cart': None, 'paths': {}})
-    props = stages.geometry_properties(rpa, S0, T0, n)
+    props = stages.geometry_properties(rpa, S0, T0, n, numerics=Numerics())
     assert props['e0'] == rpa.e0 != rpa.mf.e_tot
     for name in props['energy']:
         assert props['e0'] + props['omega'][name] == props['energy'][name]

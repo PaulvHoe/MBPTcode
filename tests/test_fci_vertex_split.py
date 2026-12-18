@@ -45,7 +45,7 @@ src/SingleReference/GW/fci_vertex_split.py): what is held.
    dHx_lin_scr and its IP, and the oracle density IPs IP[G0W0] - dH and IP[G0W0] - dHx, each to
    its class bar (PILOT_HF_BAR, PILOT_FCI_BAR, PILOT_ORACLE_BAR, PILOT_Z_BAR); the split adds up to
    minus the G0W0 error. The density side against independent code: dD_lin is the house's
-   unrelaxed GW density (`GWDensityMatrixSolver`, RPA) on H2O/6-31G to CROSS_PATH_RTOL, and T_c
+   unrelaxed GW density (`casida_unrelaxed_blocks`, RPA) on H2O/6-31G to CROSS_PATH_RTOL, and T_c
    is the pilot's screened_hartree_shift (re-typed below) to CROSS_PATH_RTOL, on HF/6-31G and LiH
    (ncore = 1).
 7. Refusals before any work (ValueError naming the argument): a UHF, ROHF, Kohn-Sham,
@@ -91,7 +91,8 @@ import src.SingleReference.GW.fci_vertex_split as FVS
 from src.SingleReference.GW.fci_vertex_split import FCISplitShort, fci_vertex_split
 from src.SingleReference.BSE.solve import solve_bse
 from src.SingleReference.common.eri_blocks import MOEriBlocks
-from src.SingleReference.DensityMatrix.density_matrix import GWDensityMatrixSolver
+from src.Base.pyscf.pyscf_interface import get_spin_factor
+from src.SingleReference.GW.density_matrix import casida_unrelaxed_blocks
 from src.SingleReference.GW.qp_energy import calc_qp_energy
 from src.SingleReference.GW.quasi_boson import QPqb
 from src.SingleReference.LinearResponse.casida import CasidaSolver
@@ -592,8 +593,8 @@ def test_the_linearized_density_is_the_house_gw_density():
     omega, xpy = rungs['rpa']
     w = FVS.casida_residues(eri, m, xpy, list(range(len(e))))
     dD = FVS.linearized_gw_density(e, m, omega, w)
-    oo, ov, vv = GWDensityMatrixSolver(e, eri_chemist=eri, eta=0.0).compute_unrelaxed_blocks(
-        m, mf, mf.mol, 'RPA')
+    oo, ov, vv = (get_spin_factor('restricted') * b
+                  for b in casida_unrelaxed_blocks(mf, mf.mol, e, m, 'RPA', df=False))
     for got, want in ((dD[:m, :m], oo), (dD[:m, m:], ov), (dD[m:, m:], vv)):
         assert relative(got, want) < CROSS_PATH_RTOL
 

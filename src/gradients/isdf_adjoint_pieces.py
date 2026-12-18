@@ -13,8 +13,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from src.Base.geometry.body_frame import BodyFrame
 from src.Base.geometry.geometry import grid_key
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import AUX_METRIC_ROOT_FLOOR
+from src.Base.factorization.shell_runs import functions_to_atoms
 from src.Base.factorization.separable_ri import (FRAME_DECAY, atomic_frames,
                                                  atomic_points,
                                                  metric_eigensystem)
@@ -201,23 +204,33 @@ def sqrtm_adjoint(V, Vh_bar, tol=AUX_METRIC_ROOT_FLOOR):
     return Uk @ (E / (sk[:, None] + sk[None, :])) @ Uk.T
 
 
-def two_centre_adjoint(auxmol, V_bar, omega=0.0):
-    """(natm, 3) gradient of sum_PQ V_bar[P,Q] (P|Q), V_bar symmetrized here.
-
-    omega != 0 takes the integrals with the erf-attenuated operator, the
-    long-range channel of a range-separated hybrid.
+def two_centre_rows(auxmol, V_rows, shells=None, omega=None):
+    """(3, rows) of -2 sum_Q (grad P|Q) V_rows[P, Q] for the auxiliary
+    functions P of the auxiliary shells shells = (k0, k1) (None: all), V_rows
+    their rows of a symmetric V_bar: the per-function gradient of
+    sum_PQ V_bar[P,Q] (P|Q), the one two-centre adjoint.
 
     pyscf's int2c2e_ip1 is +(grad P|Q), so the nuclear derivative is minus it,
     and both index positions contribute equally once V_bar is symmetric.
+    omega: the operator, set on auxmol while the integrals are made (nonzero:
+    the erf-attenuated long-range channel of a range-separated hybrid); None
+    takes the one auxmol carries.
     """
-    with auxmol.with_range_coulomb(omega):
-        v1 = auxmol.intor('int2c2e_ip1', comp=3)           # +(grad P|Q)
+    sl = None if shells is None else (shells[0], shells[1], 0, auxmol.nbas)
+    if omega is None:
+        v1 = auxmol.intor('int2c2e_ip1', comp=3, shls_slice=sl)
+    else:
+        with auxmol.with_range_coulomb(omega):
+            v1 = auxmol.intor('int2c2e_ip1', comp=3, shls_slice=sl)
+    return -2.0 * np.einsum('xPQ,PQ->xP', v1, V_rows, optimize=True)
+
+
+def two_centre_adjoint(auxmol, V_bar, omega=0.0):
+    """(natm, 3) gradient of sum_PQ V_bar[P,Q] (P|Q), V_bar symmetrized here
+    (`two_centre_rows` folded onto the atoms); omega != 0 the erf-attenuated
+    operator's."""
     Vb = 0.5 * (V_bar + V_bar.T)
-    t = -2.0 * np.einsum('xPQ,PQ->xP', v1, Vb, optimize=True)
-    grad = np.zeros((auxmol.natm, 3))
-    for ia, (_, _, q0, q1) in enumerate(auxmol.aoslice_by_atom()):
-        grad[ia] += t[:, q0:q1].sum(axis=1)
-    return grad
+    return functions_to_atoms(two_centre_rows(auxmol, Vb, omega=omega), auxmol)
 
 
 @dataclass(frozen=True)
@@ -267,9 +280,25 @@ def mean_field_point_chain(with_df, mol, pts_local, owner):
     """The `PointChain` of an ISDF-K mean field's points: the covariant
     frames of `mol`, turning with each atom's environment, or the frames its
     fit was placed on inside `isdf_jk.frozen_frames`, turned by their body
-    frame alone."""
+    frame alone.
+
+    Covariant frames with a degenerate atom (a linear molecule, a symmetric
+    top) have no derivative there: a distortion picks the undetermined axes
+    discontinuously. The chain is then the one of these same frames frozen at
+    this geometry, the convention every surface places its other geometries
+    on (`isdf_jk.FrozenFrames`): its energy here is this mean field's, and
+    the force is its derivative. Flagged 'isdf_frames_frozen_here'."""
     frozen = getattr(with_df, 'frozen_frames', None)
     if frozen is None:
-        return PointChain(pts_local, owner, atomic_frames(mol)[0], True)
+        frames, degenerate = atomic_frames(mol)
+        if not degenerate.any():
+            return PointChain(pts_local, owner, frames, True)
+        flag('isdf_frames_frozen_here',
+             f'atom(s) {np.flatnonzero(degenerate).tolist()} of this ISDF-K '
+             f'mean field have a degenerate covariant frame, which has no '
+             f'derivative; its force is taken on these frames frozen at this '
+             f'geometry, turned with the molecule', RuntimeWarning)
+        return PointChain(pts_local, owner, frames, False,
+                          body=BodyFrame(mol.atom_coords()))
     return PointChain(pts_local, owner, frozen.frames, False,
                       body=frozen.body)

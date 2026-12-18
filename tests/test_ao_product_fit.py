@@ -4,7 +4,7 @@
 Gates, on water (C1 geometry):
   * the fit's equations are those of the explicit test set: the balanced Gram
     matrix and the projection equal the products formed over all nao^2 AO
-    products, M is `fit_M_stable` on that test set, and D = M^T V^1/2 is the
+    products, M is `fit_M` on that test set, and D = M^T V^1/2 is the
     Coulomb-metric least-squares fit V^-1/2 (P|mn) ~ D^T (X_m X_n), to the
     rounding of the balanced Gram matrix (cc-pVDZ);
   * the selection, its Gram columns formed on demand, is the greedy pivoted
@@ -46,11 +46,12 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from src.Base.environment_seam import attach_environment
 from src.Base.factorization import ao_product_fit as apf
 from src.Base.factorization.separable_ri import (atomic_frames, aux_metric_sqrt,
-                                                 fit_M_stable, fit_settings,
+                                                 fit_M, fit_settings,
                                                  resolve_grid)
 from src.Base.numerical_flags import collecting
 from src.Base.numerics.constants import HARTREE_TO_EV
-from src.Base.numerics.numerics import IDENTITY_RETIRED, Numerics
+from src.Base.numerics.numerics import QP_SCHEME_D, Numerics
+from src.Base.utils.record_compat import NUMERICS_RETIRED
 from src.Base.utils.parallel.simulated_comm import run_simulated
 from src.Base.utils.record_io import record_hash
 from src.SingleReference.BSE.solve import solve_bse_df, solve_bse_isdf
@@ -58,8 +59,9 @@ from src.environments.solvent_screening import SolventScreening
 from src.SingleReference.GW.space_time import separable_factors
 from src.gradients.rpa.factor_chain import FrozenFactorization
 from tests.pins import RECORDING_BLAS, blas_identity
+from tests.molecules import WATER_C1
 
-H2O_C1 = 'O 0 0.05 0.117; H 0.1 0.757 -0.468; H 0 -0.757 -0.468'
+H2O_C1 = WATER_C1
 REG, = fit_settings(None, 'regularization')
 #: Rounding of the fit through its balanced Gram matrix, relative.
 FIT_ROUNDING = 1e-8
@@ -112,7 +114,7 @@ def test_the_equations_are_the_explicit_ao_products(water):
     ref = pq @ D.T
     assert np.abs(E - ref).max() < 1e-12 * np.abs(ref).max()
     _, M, V = apf.ao_product_fit(mol, auxmol, coords)
-    want = fit_M_stable(D, np.linalg.solve(V, pq))
+    want = fit_M(D, np.linalg.solve(V, pq))
     assert np.abs(M - want).max() < FIT_ROUNDING * np.abs(want).max()
 
 
@@ -290,15 +292,28 @@ def test_the_numerics_refuse_what_no_route_realizes():
     Numerics(isdf={'level': 'G3', 'pivot_points': 100})   # the AO-product fit
 
 
+#: The identity of the Duchemin-Blase fit of G3 on quasiparticle scheme D, as
+#: records written before the fit's fields existed hold it. A field added to
+#: Numerics since, left out of the identity at its default, leaves it here;
+#: `old_identity` drops every such field by name.
+DUCHEMIN_BLASE_G3_IDENTITY = ('2e21e170ecbf1fc5962f080d6eb3c804'
+                              '7d9d093f17c61f4b0958a02a0f9c1c0d')
+
+
 def old_identity(numerics):
     """The identity written before test_set and pivot_points existed."""
     values = numerics.values()
-    for name in ('test_set', 'pivot_points', 'runtime_radii'):
+    for name in ('test_set', 'pivot_points', 'runtime_radii', 'subspace'):
         values['isdf'].pop(name)
-    values['solvent'].pop('loop_force_fraction')   # left out at its default
+    for name in ('loop_force_fraction', 'loop_multi_start', 'loop_start_spread'):
+        values['solvent'].pop(name)                # left out at their default
     for name in ('test_set', 'pivot_points'):      # left out at their default
         values['scf'].pop(name)
-    for section, name, held in IDENTITY_RETIRED:   # written then, at the value held
+    for name in ('offdiagonal', 'offdiagonal_eta', 'switch', 'beyond_reach',
+                 'curve_core', 'sop_refit_z_min', 'f_ov', 'static_update',
+                 'matrix_levels', 'matrix_valence'):
+        values['qp'].pop(name)                     # left out at their default
+    for section, name, held in NUMERICS_RETIRED:   # written then, at the value held
         values[section][name] = held
     return record_hash({k: values[k] for k in ('isdf', 'scf', 'span', 'qp',
                                                'quadrature', 'bse', 'solvent',
@@ -308,18 +323,22 @@ def old_identity(numerics):
 def test_a_named_grid_is_the_ao_product_fit_in_the_identity():
     """The Duchemin-Blase fit named keeps the identity it had before the
     fields existed (it was what a named level meant); a level named alone is
-    the AO-product fit and says so; nothing named keeps its identity."""
-    duchemin_blase = Numerics(isdf={'level': 'G3', 'test_set': 'duchemin_blase'})
+    the AO-product fit and says so; nothing named keeps its identity. On the
+    diagonal quasiparticle scheme D, the scheme every run had then: the
+    switched pairs of today's default are named in the identity."""
+    duchemin_blase = Numerics(isdf={'level': 'G3', 'test_set': 'duchemin_blase'},
+                              qp=QP_SCHEME_D)
     assert duchemin_blase.identity() == old_identity(duchemin_blase)
-    plain = Numerics(isdf={'level': 'G3'})
+    assert duchemin_blase.identity() == DUCHEMIN_BLASE_G3_IDENTITY
+    plain = Numerics(isdf={'level': 'G3'}, qp=QP_SCHEME_D)
     assert plain.isdf.test_set_named() == 'ao_products'
     assert plain.identity() != old_identity(plain)
     assert plain.identity() == Numerics(
-        isdf={'level': 'G3', 'test_set': 'ao_products'}).identity()
-    assert Numerics().identity() == old_identity(Numerics())
+        isdf={'level': 'G3', 'test_set': 'ao_products'}, qp=QP_SCHEME_D).identity()
+    assert Numerics(qp=QP_SCHEME_D).identity() == old_identity(Numerics(qp=QP_SCHEME_D))
     assert Numerics().isdf.test_set_named() is None
     # the ISDF-K mean field's grid alone keeps its fit and its identity
-    isdf_k = Numerics(scf={'grid_level': 'G1'})
+    isdf_k = Numerics(scf={'grid_level': 'G1'}, qp=QP_SCHEME_D)
     assert isdf_k.identity() == old_identity(isdf_k)
 
 
@@ -434,7 +453,7 @@ def test_augmented_bse_in_a_continuum_against_df():
         mf.kernel()
         return mf
     env = SolventScreening(mol, solvent='toluene')
-    mf = env.mean_field(mol, factory)
+    mf = env.mean_field(mol, factory, Numerics())
     attach_environment(mf, env)
     nocc = mol.nelectron // 2
     factors = separable_factors(mf, mol, numerics=Numerics(

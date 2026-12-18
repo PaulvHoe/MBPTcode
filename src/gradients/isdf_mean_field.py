@@ -74,7 +74,8 @@ from src.Base.pyscf.dispersion import dispersion_gradient
 from src.Base.pyscf.pyscf_interface import auxmol_of, exchange_channels
 from src.Base.utils.parallel.mpi_grid import current_comm
 from src.environments.pcm_derivatives import solvation_gradient
-from src.Base.factorization.isdf_jk import ISDFJK, isdf_jk
+from src.Base.factorization.isdf_jk import (exchange_realization, interpolated_exchange,
+                                            isdf_jk)
 from src.gradients.skeleton_tiles import (fitted_energy_skeleton,
                                           one_electron_energy_skeleton,
                                           xc_energy_grid_skeleton)
@@ -87,7 +88,7 @@ from src.gradients.one_electron import one_electron_gradient
 def require_isdf_gradient_support(mf, what):
     """Raise unless this ISDF mean field is one whose force is built here."""
     with_df = getattr(mf, 'with_df', None)
-    if not isinstance(with_df, ISDFJK):
+    if not interpolated_exchange(mf):
         raise TypeError(
             f'{what} needs a mean field whose exchange comes from ISDF factors '
             f'(with_df an ISDFJK, got {type(with_df).__name__}); pyscf\'s own '
@@ -161,7 +162,7 @@ def isdf_jk_with_force(mf, **kwargs):
     return attach_isdf_gradient(isdf_jk(mf, **kwargs))
 
 
-def mean_field_skeleton_force(mf):
+def mean_field_skeleton_force(mf, numerics=None):
     """dE/dR of the energy this mean field reported, whatever built its exchange.
 
     One call site for every correlated chain that adds a Lagrangian on top of
@@ -174,12 +175,13 @@ def mean_field_skeleton_force(mf):
     rank. The one-electron term is the vacuum core Hamiltonian's derivative
     (pyscf's `hcore_generator`), so an external operator added to the SCF's
     core Hamiltonian enters through the orbitals alone and its own derivative
-    is the caller's.
+    is the caller's. numerics: the run's, which the fitted metrics' factors
+    are solved on (None: their defaults, for a caller with no run).
     """
-    if isinstance(getattr(mf, 'with_df', None), ISDFJK):
+    if interpolated_exchange(mf):
         return np.asarray(isdf_mean_field_gradient(mf))
     if fitted_force_supported(mf):
-        return np.asarray(fitted_mean_field_gradient(mf))
+        return np.asarray(fitted_mean_field_gradient(mf, numerics))
     g0 = mf.Gradients()
     if hasattr(mf, 'xc'):
         g0.grid_response = True
@@ -192,7 +194,7 @@ def fitted_force_supported(mf):
     bare operator, in no continuum or a pyscf PCM, and on Kohn-Sham the
     original Becke partition `xc_energy_grid_skeleton` differentiates."""
     with_df = getattr(mf, 'with_df', None)
-    if (not isinstance(with_df, pyscf_df.DF) or isinstance(with_df, ISDFJK)
+    if (exchange_realization(mf) != 'df' or not isinstance(with_df, pyscf_df.DF)
             or not isinstance(mf, pyscf_scf.hf.RHF)
             or isinstance(mf, pyscf_scf.rohf.ROHF) or mf.mol.omega):
         return False
@@ -203,7 +205,7 @@ def fitted_force_supported(mf):
             or mf.grids.becke_scheme is gen_grid.original_becke)
 
 
-def fitted_mean_field_gradient(mf):
+def fitted_mean_field_gradient(mf, numerics=None):
     """(natm, 3) force of a converged density-fitted restricted SCF: pyscf's
     `mf.Gradients()` with the grid response, term for term, each term at
     fixed density in fixed tiles over the ranks of the current region (every
@@ -217,12 +219,13 @@ def fitted_mean_field_gradient(mf):
     differentiates the SCF's own grid (pruned by density) where pyscf's grid
     response regenerates the unpruned atomic grids, so this one is the
     derivative of the reported energy; and the sums run in another order.
+    numerics: the run's, which each metric's factor is solved on.
     """
     channels = exchange_channels(mf) if hasattr(mf, 'xc') else [(0.0, 1.0)]
-    return fixed_density_force(mf, auxmol_of(mf), channels)
+    return fixed_density_force(mf, auxmol_of(mf), channels, numerics)
 
 
-def fixed_density_force(mf, auxmol, channels):
+def fixed_density_force(mf, auxmol, channels, numerics=None):
     """(natm, 3) of every term of a restricted mean field's force at fixed
     density but the interpolated exchange, each in fixed tiles over the
     ranks of the current region: the nuclei, Tr[D dh] - Tr[W dS] by atoms,
@@ -244,7 +247,7 @@ def fixed_density_force(mf, auxmol, channels):
         occ = (np.asarray(mf.mo_coeff)[:, mo_occ > 0]
                * np.sqrt(mo_occ[mo_occ > 0]))
     grad = grad + fitted_energy_skeleton(mol, auxmol, dm, occ=occ,
-                                         channels=channels)
+                                         channels=channels, numerics=numerics)
     if hasattr(mf, 'xc'):
         grad = grad + xc_energy_grid_skeleton(
             mol, mf.grids, mf._numint, base_functional(mf.xc), dm)
@@ -422,8 +425,7 @@ def refuse_isdf_jk_gradient(mf, what):
     half is built from the auxiliary basis, and `exx_double_counting_skeleton`
     differences two fitted pyscf gradients. Energies are unaffected.
     """
-    with_df = getattr(mf, 'with_df', None)
-    if not isinstance(with_df, ISDFJK):
+    if not interpolated_exchange(mf):
         return
     raise NotImplementedError(
         f'{what} takes a nuclear force from a mean field whose exchange comes '

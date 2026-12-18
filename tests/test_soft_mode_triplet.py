@@ -176,7 +176,7 @@ from src.SingleReference.GW.soft_mode_qp import soft_mode_qp
 from src.SingleReference.LinearResponse import soft_mode as SM
 from src.SingleReference.LinearResponse.casida import CasidaInstability, CasidaSolver
 from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
-from src.Solvers.active_space_solver import PyscfFCISolver
+from src.EffectiveHamiltonian.solvers.backends import PyscfFCISolver
 from tests.pins import CROSS_PATH_RTOL, assert_same_tree
 from tests.soft_mode_references import EOM_CCSD, GEOMETRIES, SPIN_FLIP_EV, geometry, rhf
 

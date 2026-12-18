@@ -56,8 +56,9 @@ from tests.test_body_fixed_frames import (ENERGY_TOL, RIGID_TOL, five_point,
                                           moved, rhf, rigid_part, rotation,
                                           water)
 from tests.pins import isdf_gradient_bar
+from tests.molecules import WATER_C1
 
-H2O_C1 = 'O 0 0.05 0.117; H 0.1 0.757 -0.468; H 0 -0.757 -0.468'
+H2O_C1 = WATER_C1
 #: Force bar of the fit adjoint against the five-point difference, Ha/Bohr.
 FIT_FD_TOL = 1e-8
 FD_STEP = 1e-3
@@ -194,7 +195,11 @@ def test_the_production_force_on_an_augmented_basis(residues):
         residues=residues, solver='davidson', factorization='isdf',
         qp_states=QPStates('admitted'),
         numerics=numerics_of({'grid_accuracy': 'G1', 'nroots': 4,
-                              'test_set': 'ao_products', 'pivot_points': 400}))
+                              'test_set': 'ao_products', 'pivot_points': 400,
+                              # the explicit residues carry no switched pairs:
+                              # the diagonal scheme D there
+                              **({} if residues == 'sop' else
+                                 {'qp_hamiltonian': False, 'qp_switch': None})}))
     surface = surface_of(spec, Excitation('singlet'), mol, augmented_rhf)
     key = (('singlet', 0),)
     g = StateManifold(surface, states=key).evaluate(mol, gradients=key).gradient[key[0]]

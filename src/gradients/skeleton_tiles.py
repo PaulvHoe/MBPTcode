@@ -34,10 +34,9 @@ exchange from the auxiliary tiles to fixed blocks of whole occupied orbitals
 (`SKELETON_EXCHANGE_OCC_BLOCK`, a rank's blocks one contiguous run), where
 Kt = V^-1 L is solved on the metric's Cholesky factor V = Lc Lc^T, At = Kt g
 is formed and each block's (naux, naux) term of Vinv T Vinv =
-<g Kt^P, Kt^Q> is taken; the terms add in block order (`ordered_chain_sum`)
-and At moves back to the tiles in a second exchange. Neither V^-1 nor the
-product Vinv T Vinv is
-formed: on a near-singular metric (DMABN/aug-cc-pVDZ-JKFIT, smallest
+<g Kt^P, Kt^Q> is taken; each term's rows go to their tile's owner in one
+exchange and add there in block order, and At moves back to the tiles in a
+second exchange. Neither V^-1 nor the product Vinv T Vinv is formed: on a near-singular metric (DMABN/aug-cc-pVDZ-JKFIT, smallest
 eigenvalue 7e-8) they lose digits that the solves keep, about 1e-6 Ha/Bohr
 of a force. Pass 2 is each tile's (natm, 3) addend: its AO-slab
 contractions, its auxiliary centres and its rows of the two-centre
@@ -106,8 +105,6 @@ import ctypes
 import numpy as np
 import scipy.linalg
 from pyscf import gto, lib
-from pyscf.df import incore
-from pyscf.df.incore import LINEAR_DEP_THR
 from pyscf.dft import gen_grid, numint, radi
 from pyscf.scf import _vhf
 
@@ -118,14 +115,18 @@ from src.Base.numerics.constants import (ISDF_DUCHEMIN_BLASE, SKELETON_AUX_TILE,
                                          THREE_CENTER_BLOCK_BYTES, XC_SKELETON_TILE)
 from src.Base.factorization.separable_ri import (Held, row_layout, tile_collocation,
                                                  tile_edge)
-from src.Base.factorization.shell_runs import shell_runs
+from src.Base.factorization.distributed_df import rank0_metric_factor
+from src.Base.factorization.ao_product_fit import three_centre_block
+from src.Base.factorization.shell_runs import function_atoms, functions_to_atoms, shell_runs
+from src.gradients.isdf_adjoint_pieces import two_centre_rows
+from src.gradients.one_electron import one_electron_skeleton
 from src.gradients.ao_product_fit_adjoint import row_fit_adjoints
 from src.gradients.isdf_fit_adjoint import (AdjointSeeds, tiles_at_root,
                                             two_centre_rows_adjoint)
-from src.Base.utils.parallel.mpi_grid import (allgather_ranges, broadcast_rows,
+from src.Base.utils.parallel.mpi_grid import (allgather_ranges, broadcast_rows, claimed,
                                               contiguous_block, current_comm,
                                               exchange_blocks, lockstep,
-                                              ordered_chain_sum, ordered_sum,
+                                              exchange_rows, ordered_sum,
                                               partition)
 
 
@@ -149,8 +150,8 @@ class FittedFockSkeleton:
     factor, and where that factorization fails -- an attenuated metric is
     singular -- through the pseudo-inverse of its eigenvalues above
     LINEAR_DEP_THR (`metric` says which, rank 0's choice on every rank).
-    The pseudo-inverse is applied as its eigenvector and eigenvalue factors
-    and never formed: its entries reach 1/LINEAR_DEP_THR, and a product
+    The pseudo-inverse is applied as its two factors
+    (`distributed_df.metric_factor`'s eigen-replacement) and never formed: its entries reach 1/LINEAR_DEP_THR, and a product
     with it turns a last-bit change of the density into ~1e-8 Ha/Bohr of
     the force.
     """
@@ -178,11 +179,7 @@ class FittedFockSkeleton:
                                 SKELETON_AUX_TILE if tile is None else tile)
         self.aux_loc = auxmol.ao_loc_nr()
         self.ao_loc = mol.ao_loc_nr()
-        self.ao_slices = [(int(p0), int(p1))
-                          for _, _, p0, p1 in mol.aoslice_by_atom()]
-        self.aux_atom = np.empty(auxmol.nao_nr(), dtype=int)
-        for ia, (_, _, q0, q1) in enumerate(auxmol.aoslice_by_atom()):
-            self.aux_atom[q0:q1] = ia
+        self.aux_atom = function_atoms(auxmol)
         self.Va = self.Vb = None
         self.At, self.VTV = {}, {}
         #: {array: most bytes of it this rank held at once}
@@ -204,18 +201,18 @@ class FittedFockSkeleton:
 
     def _block(self, intor, comp, s0, s1, t):
         """(comp, a, nao, n_t) of `intor` on AO shells [s0, s1) and tile t."""
-        k0, k1 = self.tiles[t]
-        nb = self.mol.nbas
-        out = incore.aux_e2(self.mol, self.auxmol, intor=intor, aosym='s1',
-                            comp=comp, shls_slice=(s0, s1, 0, nb, k0, k1))
+        run = (s0, s1, int(self.ao_loc[s0]), int(self.ao_loc[s1]))
+        out = three_centre_block(self.mol, self.auxmol, run, intor, comp,
+                                 aux_shells=self.tiles[t])
         self._hold('integral_block', out.nbytes)
-        return out.reshape(comp, int(self.ao_loc[s1] - self.ao_loc[s0]),
-                           self.mol.nao_nr(), -1)
+        return out.reshape(comp, run[3] - run[2], self.mol.nao_nr(), -1)
 
-    def prepare(self, owned, comm=None):
+    def prepare(self, owned, comm=None, numerics=None):
         """Pass 1 on the `owned` tiles, then the gathers, the metric solves
         and the exchange's column blocks: every rank calls it,
-        collectively."""
+        collectively. numerics: the run's Numerics, whose layout decides how
+        the ranks solve the metric's factor (`rank0_metric_factor`; None: its
+        defaults)."""
         rank, size = ((0, 1) if comm is None
                       else (comm.Get_rank(), comm.Get_size()))
         owners = [[int(t) for t in partition(len(self.tiles), r, size)]
@@ -244,28 +241,25 @@ class FittedFockSkeleton:
         self._hold('L_tiles', sum(x.nbytes for x in L.values()))
         ranges = [[self.functions(t) for t in own] for own in owners]
         V = self.auxmol.intor('int2c2e', aosym='s1')
-        # pyscf's rule: the Cholesky factor where it exists, else the
-        # eigenvectors U and eigenvalues e above LINEAR_DEP_THR, the
-        # pseudo-inverse U e^-1 U^T applied as three factors and never
-        # formed; rank 0's on every rank. The bare Coulomb half alone solves
-        # V directly and needs neither.
-        Lc = U = e = None
+        # the metric factor rule (`rank0_metric_factor`, rank 0's choice
+        # on every rank): the Cholesky factor Lc where it exists, else the
+        # eigen-replacement Xe, whose rows are the eigenvectors above
+        # LINEAR_DEP_THR over the square roots of their eigenvalues, the
+        # pseudo-inverse Xe^T Xe applied as its two factors and never formed.
+        # The bare Coulomb half alone solves V directly and needs neither.
+        Lc = Xe = None
         if self.w or self.omega:
-            try:
-                Lc = scipy.linalg.cholesky(V, lower=True)
-            except np.linalg.LinAlgError:
-                w, v = scipy.linalg.eigh(V)
-                keep = w > LINEAR_DEP_THR
-                U, e = np.ascontiguousarray(v[:, keep]), w[keep]
-            Lc, U, e = lockstep((Lc, U, e), comm, check=True)
-        self.metric = 'eigen' if U is not None else 'cholesky'
+            low, mode = rank0_metric_factor(self.mol, self.auxmol, comm, V,
+                                            numerics=numerics)
+            Lc, Xe = (low, None) if mode == 'cd' else (None, low)
+        self.metric = 'eigen' if Xe is not None else 'cholesky'
         if self.coulomb:
             allgather_ranges(a, ranges, comm)
             allgather_ranges(b, ranges, comm)
             # each rank's own solve, rank 0's the one every addend reads
             self.Va, self.Vb = lockstep(
-                (np.linalg.solve(V, a), np.linalg.solve(V, b)) if U is None
-                else (U @ ((U.T @ a) / e), U @ ((U.T @ b) / e)), comm,
+                (np.linalg.solve(V, a), np.linalg.solve(V, b)) if Xe is None
+                else (Xe.T @ (Xe @ a), Xe.T @ (Xe @ b)), comm,
                 check=True)
         if not self.w:
             return self
@@ -276,15 +270,13 @@ class FittedFockSkeleton:
         # a rank's blocks one contiguous run: one exchange moves L from the
         # auxiliary tiles to the blocks, each block is solved, multiplied by
         # g and contracted into its (naux, naux) term of <g Kt^P, Kt^Q> on
-        # its own, the terms add in block order (`ordered_chain_sum`), and
-        # one exchange moves At back to the tiles. Each byte of L and At
-        # crosses once, where a stream of every tile to every rank moved the
-        # whole tensor to each rank three times. Every block is the same
-        # arithmetic on whichever rank holds it, so the skeleton is the same
-        # bits at every rank count.
+        # its own, each term's rows add in block order on their tile's owner
+        # (`_tile_rows_sum`), and one exchange moves At back to the tiles.
+        # Each byte of L and At crosses once, where a stream of every tile to
+        # every rank moved the whole tensor to each rank three times. Every
+        # block is the same arithmetic on whichever rank holds it, so the
+        # skeleton is the same bits at every rank count.
         blocks = occupied_column_blocks(nocc)
-        block_owner = [r for r in range(size)
-                       for _ in range(*contiguous_block(len(blocks), r, size))]
         runs = [contiguous_block(len(blocks), r, size) for r in range(size)]
         cols = [(blocks[b0][0], blocks[b1 - 1][1]) if b1 > b0 else (0, 0)
                 for b0, b1 in runs]
@@ -313,17 +305,17 @@ class FittedFockSkeleton:
         for b in range(*runs[rank]):
             b0, b1 = blocks[b][0] - i0, blocks[b][1] - i0
             X = Lb[:, b0:b1, :].reshape(naux, -1)
-            if U is None:
+            if Xe is None:
                 # V = Lc Lc^T, by substitution, never by an explicit inverse:
                 # on a near-singular metric the inverse's product loses
                 # digits that the solves keep
                 Kb = scipy.linalg.solve_triangular(Lc, X, lower=True)
                 Kb = scipy.linalg.solve_triangular(Lc, Kb, lower=True, trans='T')
             else:
-                # the pseudo-inverse as its factors, U (e^-1 (U^T L)): the
+                # the pseudo-inverse as its factors, Xe^T (Xe L): the
                 # explicit one carries round-off of 1/LINEAR_DEP_THR into
                 # every direction of Kt
-                Kb = U @ ((U.T @ X) / e[:, None])
+                Kb = Xe.T @ (Xe @ X)
             Kb = Kb.reshape(naux, b1 - b0, nao)
             # (g Kt^P), the only form of Kt pass 2 reads
             At[:, b0:b1, :] = np.matmul(Kb, self.g)
@@ -333,12 +325,18 @@ class FittedFockSkeleton:
         Lb = None
         self._hold('VTV_terms', sum(x.nbytes for x in terms.values()))
         # Vinv T Vinv = <g Kt^P, Kt^Q>: the product of the inverses would lose
-        # digits as the square of the metric's condition number
-        VTV = ordered_chain_sum(terms, block_owner, comm, np.zeros((naux, naux)))
+        # digits as the square of the metric's condition number. A tile reads
+        # only its own rows of it, so each block's term sends every rank its
+        # tiles' rows in one exchange, and each rank adds the blocks' rows in
+        # block order onto zeros: the same additions, element by element, as
+        # the whole sum, without a chain through every rank or a broadcast.
+        VTV = self._tile_rows_sum(terms, runs, rows, nrows, comm)
         terms = None
+        at = 0
         for t in owned:
             p0, p1 = self.functions(t)
-            self.VTV[t] = np.ascontiguousarray(VTV[p0:p1])
+            self.VTV[t] = np.ascontiguousarray(VTV[at:at + p1 - p0])
+            at += p1 - p0
         VTV = None
         # blocks back to tiles: each rank's tiles' rows of every rank's columns
         back = exchange_blocks(
@@ -361,6 +359,40 @@ class FittedFockSkeleton:
         back = None
         self._hold('At_tiles', sum(x.nbytes for x in self.At.values()))
         return self
+
+    def _tile_rows_sum(self, terms, runs, rows, nrows, comm):
+        """This rank's tiles' rows of the sum of the (naux, naux) block terms
+        in block order: {b: term} of this rank's blocks (`runs[r]` rank r's
+        consecutive blocks), `rows[r]` the row ranges of rank r's tiles and
+        nrows[r] their count. Every term's rows go verbatim to their tile's
+        owner in one `exchange_rows`, which adds them onto zeros in block
+        order, so each element is the one-rank sum's."""
+        size = 1 if comm is None else comm.Get_size()
+        rank = 0 if comm is None else comm.Get_rank()
+        naux = self.auxmol.nao_nr()
+        mine = range(*runs[rank])
+        send = np.empty((len(mine) * sum(nrows), naux))
+        send_ranges, at = [], 0
+        for r in range(size):
+            start = at
+            for b in mine:
+                for p0, p1 in rows[r]:
+                    send[at:at + p1 - p0] = terms[b][p0:p1]
+                    at += p1 - p0
+            send_ranges.append((start, at))
+        nb = [b1 - b0 for b0, b1 in runs]
+        recv = np.empty((sum(nb) * nrows[rank], naux))
+        bounds = np.concatenate([[0], np.cumsum(nb)]) * nrows[rank]
+        recv_ranges = [(int(bounds[r]), int(bounds[r + 1]))
+                       for r in range(size)]
+        self._hold('VTV_rows_moved', send.nbytes + recv.nbytes)
+        exchange_rows(send, send_ranges, recv, recv_ranges, comm)
+        send = None
+        total = np.zeros((nrows[rank], naux))
+        # the blocks of rank r follow those of rank r - 1: block order
+        for k in range(sum(nb)):
+            total += recv[k * nrows[rank]:(k + 1) * nrows[rank]]
+        return total
 
     def _pair_adjoint(self, t, a0, a1):
         """S[m, n, P] of tile t for m in [a0, a1), laid out [P, n, m]."""
@@ -412,14 +444,8 @@ class FittedFockSkeleton:
                 t_aux[x] -= 0.5 * np.einsum('Pnm,Pnm->P',
                                             d[x].transpose(2, 1, 0), ST)
             del d, ST
-        k0, k1 = self.tiles[t]
-        v1 = auxmol.intor('int2c2e_ip1', comp=3,
-                          shls_slice=(k0, k1, 0, auxmol.nbas))
-        t_aux -= 2.0 * np.einsum('xPQ,PQ->xP', v1, self._metric_rows(t))
-        del v1
-        out = np.zeros((mol.natm, 3))
-        for ia, (q0, q1) in enumerate(self.ao_slices):
-            out[ia] += t_ao[:, q0:q1].sum(axis=1)
+        t_aux += two_centre_rows(auxmol, self._metric_rows(t), self.tiles[t])
+        out = functions_to_atoms(t_ao, mol)
         np.add.at(out, self.aux_atom[p0:p1], t_aux.T)
         return out
 
@@ -433,11 +459,12 @@ def occupied_column_blocks(nocc):
 
 
 def fitted_fock_skeleton(mol, auxmol, g_ao, dm, occ=None, coulomb=True,
-                         exchange=0.0, comm=None, tile=None):
+                         exchange=0.0, comm=None, tile=None, numerics=None):
     """(natm, 3) fitted skeleton of Tr[g F] (Coulomb half, full-range exchange
     at weight `exchange`), the same bits on every rank and at every rank
     count: a `FittedFockSkeleton` over this rank's tiles, its addends added
-    in tile order (`ordered_sum`)."""
+    in tile order (`ordered_sum`). numerics: the run's, which the metric's
+    factor is solved on (`FittedFockSkeleton.prepare`)."""
     comm = current_comm() if comm is None else comm
     rank, size = ((0, 1) if comm is None
                   else (comm.Get_rank(), comm.Get_size()))
@@ -449,7 +476,7 @@ def fitted_fock_skeleton(mol, auxmol, g_ao, dm, occ=None, coulomb=True,
                                   coulomb=coulomb, exchange=exchange,
                                   tile=tile)
     mine = [int(t) for t in partition(len(skeleton.tiles), rank, size)]
-    skeleton.prepare(mine, comm)
+    skeleton.prepare(mine, comm, numerics)
     # every tile's (natm, 3) addend, added in tile order: the one-rank bits
     return ordered_sum([(t, skeleton.addend(t)) for t in mine], comm,
                        onto=np.zeros((mol.natm, 3)))
@@ -498,7 +525,7 @@ def exchange_skeleton_tiles(mol):
     return shell_runs(mol.ao_loc_nr(), SKELETON_EXCHANGE_TILE)
 
 
-def exchange_skeleton_by_atoms(mol, g_ao, D, omega, weight, comm=None):
+def exchange_skeleton_tiled(mol, g_ao, D, omega, weight, comm=None):
     """(natm, 3) of weight * d/dR of one four-centre exchange channel
     (`mean_field_response.exchange_channel_skeleton`): both densities through
     one direct pass (`derivative_exchange_rows`) under the attenuation
@@ -508,15 +535,36 @@ def exchange_skeleton_by_atoms(mol, g_ao, D, omega, weight, comm=None):
     interleave the whole molecule and the ranks finish together (a screened
     row's cost differs between atoms far more than its AO count says); each
     tile gives a (natm, 3) addend, added in tile order (`tile_sum`): the same
-    bits at every rank count.
+    bits at every rank count. A tile's cost depends on the densities'
+    screening as well as on its quartets, so the ranks claim the tiles as
+    they finish (`mpi_grid.claimed`), the costliest by the Schwarz estimate
+    first (`exchange_tile_costs`); which rank holds a tile does not touch the
+    bits.
     """
     comm = current_comm() if comm is None else comm
+    addend, ntiles, order = exchange_skeleton_pass(mol, g_ao, D, omega,
+                                                   weight, comm)
+    return tile_sum(addend, ntiles, mol.natm, comm, claims=order)
+
+
+def exchange_skeleton_pass(mol, g_ao, D, omega, weight, comm=None):
+    """(addend, ntiles, claims) of `exchange_skeleton_tiled`'s pass, for
+    `tile_sum` or one pool of several passes (`tile_sums`): addend(t) the
+    (natm, 3) of tile t, and the order its tiles are claimed in over more
+    than one rank of `comm`, the costliest by the Schwarz estimate first
+    (None on one rank)."""
+    comm = current_comm() if comm is None else comm
     tiles = exchange_skeleton_tiles(mol)
+    size = 1 if comm is None else comm.Get_size()
+    screen = order = None
+    if size > 1:
+        with mol.with_range_coulomb(omega):
+            screen = _derivative_exchange_screen(mol)
+        costs = exchange_tile_costs(mol, tiles, screen)
+        order = sorted(range(len(tiles)), key=lambda t: (-costs[t], t))
     ao_loc = mol.ao_loc_nr()
-    ao_atom = np.empty(mol.nao_nr(), dtype=int)
-    for ia, (_, _, p0, p1) in enumerate(mol.aoslice_by_atom()):
-        ao_atom[p0:p1] = ia
-    held = {}
+    ao_atom = function_atoms(mol)
+    held = {} if screen is None else {'screen': screen}
 
     def addend(t):
         sh0, sh1 = tiles[t]
@@ -532,7 +580,31 @@ def exchange_skeleton_by_atoms(mol, g_ao, D, omega, weight, comm=None):
         np.add.at(out, ao_atom[p0:p1], rows.T)
         return out
 
-    return tile_sum(addend, len(tiles), mol.natm, comm)
+    return addend, len(tiles), order
+
+
+def exchange_tile_costs(mol, tiles, screen):
+    """The estimated cost of each tile (s0, s1) of the derivative exchange
+    pass: the AO-weighted count of the shell quartets (ij|kl), i in the
+    tile, whose Schwarz bound q_ij q_kl (`screen.q_cond`, pyscf's) passes
+    its `direct_scf_tol`. A function of the molecule and basis alone, the
+    same on every rank."""
+    q = np.asarray(screen.q_cond[1])
+    nao_sh = np.diff(mol.ao_loc_nr()).astype(float)
+    # the bounds of every pair, ascending, with the AO weight of all pairs
+    # at or above each
+    order = np.argsort(q, axis=None)
+    bound = q.ravel()[order]
+    weight = np.outer(nao_sh, nao_sh).ravel()[order]
+    above = np.cumsum(weight[::-1])[::-1]
+    tol = float(screen.direct_scf_tol)
+    out = []
+    for s0, s1 in tiles:
+        qij = q[s0:s1]
+        cut = np.searchsorted(bound, tol / np.maximum(qij, np.finfo(float).tiny).ravel())
+        tail = np.where(cut < bound.size, above[np.minimum(cut, bound.size - 1)], 0.0)
+        out.append(float((np.outer(nao_sh[s0:s1], nao_sh).ravel() * tail).sum()))
+    return out
 
 
 def isdf_exchange_rows(mol, auxmol, coords, layout, dm, dm_other=None,
@@ -855,8 +927,7 @@ def _xc_tile_addend(mol, ni, xc_code, xctype, coords, weight, owner, g_ao,
             q += ao[hessian_rows[x][i]] * e_i
         by_ao[x] = q.sum(axis=0)
         by_point[x] = q.sum(axis=1)
-    for ia, (_, _, p0, p1) in enumerate(mol.aoslice_by_atom()):
-        out[ia] -= 2.0 * by_ao[:, p0:p1].sum(axis=1)
+    out -= 2.0 * functions_to_atoms(by_ao, mol)
     # grad_r f = -sum_B d_B f at a point: the point term is +2 sum_m q_x
     np.add.at(out, owner, 2.0 * by_point.T)
     return out + becke_weight_response(mol, coords, owner, weight * f, adjust)
@@ -883,12 +954,25 @@ def _xc_moving_grid(mol, grids, ni, xc_code, g_ao, dm, comm, tile):
     """The grid tiles, their addends and the verbatim gather of both xc
     skeletons; g_ao None is the energy's."""
     comm = current_comm() if comm is None else comm
-    rank, size = ((0, 1) if comm is None
-                  else (comm.Get_rank(), comm.Get_size()))
+    passed = xc_grid_pass(mol, grids, ni, xc_code, g_ao, dm, comm, tile)
+    if passed is None:
+        return np.zeros((mol.natm, 3))
+    addend, ntiles, _ = passed
+    return tile_sum(addend, ntiles, mol.natm, comm)
+
+
+def xc_grid_pass(mol, grids, ni, xc_code, g_ao, dm, comm=None, tile=None):
+    """(addend, ntiles, None) of the xc grid skeleton's pass (g_ao None:
+    the energy's), for `tile_sum` or one pool of several passes
+    (`tile_sums`), its tiles in tile order; None for a functional without
+    a grid part. Collective over `comm` (the densities and grid locksteped
+    to rank 0's), so every rank's addend of a tile is the same bits."""
+    comm = current_comm() if comm is None else comm
+    size = 1 if comm is None else comm.Get_size()
     natm = mol.natm
     xctype = ni._xc_type(xc_code)
     if xctype == 'HF':
-        return np.zeros((natm, 3))
+        return None
     if xctype not in ('LDA', 'GGA', 'MGGA'):
         raise NotImplementedError(f'the xc skeleton of a {xctype} functional')
     if grids.coords is None:
@@ -911,30 +995,73 @@ def _xc_moving_grid(mol, grids, ni, xc_code, g_ao, dm, comm, tile):
             mol, ni, xc_code, xctype, coords[p0:p1], weights[p0:p1],
             owner[p0:p1], g_ao, dm, adjust, grids.cutoff)
 
-    return tile_sum(addend, len(tiles), natm, comm)
+    return addend, len(tiles), None
 
 
-def tile_sum(addend, ntiles, natm, comm=None):
-    """(natm, 3) sum over tiles t of `addend(t)`, tile t rank t % size's:
-    the addends are gathered verbatim and summed in tile order on every rank,
-    so the same bits at every rank count, ranks owning no tile included."""
+def tile_sum(addend, ntiles, natm, comm=None, claims=None):
+    """(natm, 3) sum over tiles t of `addend(t)`, tile t rank t % size's,
+    or with `claims` (an order of the tiles) whichever rank claims it first
+    (`mpi_grid.claimed`): the addends are gathered verbatim and summed in
+    tile order on every rank, so the same bits at every rank count and for
+    any owners, ranks owning no tile included."""
     comm = current_comm() if comm is None else comm
     rank, size = ((0, 1) if comm is None
                   else (comm.Get_rank(), comm.Get_size()))
     addends = np.zeros((ntiles, natm * 3))
-    for t in partition(ntiles, rank, size):
-        addends[t] = addend(int(t)).ravel()
-    allgather_ranges(addends, [[(int(t), int(t) + 1)
-                                for t in partition(ntiles, r, size)]
-                               for r in range(size)], comm)
+    if claims is None or size == 1:
+        mine = [t for t in range(ntiles) if t % size == rank]
+        held = [[t for t in range(ntiles) if t % size == r] for r in range(size)]
+        for t in mine:
+            addends[t] = addend(int(t)).ravel()
+    else:
+        mine = []
+        for t in claimed(claims, comm):
+            addends[t] = addend(int(t)).ravel()
+            mine.append(int(t))
+        held = [sorted(own) for own in comm.allgather(mine)]
+    allgather_ranges(addends, [[(t, t + 1) for t in own] for own in held], comm)
     out = np.zeros(natm * 3)
     for row in addends:
         out += row
     return out.reshape(natm, 3)
 
 
+def tile_sums(passes, natm, comm=None):
+    """[(natm, 3)] of every pass of `passes`, [(addend, ntiles, claims)]
+    as `tile_sum` takes them, its sum over its tiles, from ONE pool: over
+    more than one rank every tile of every pass is claimed as ranks finish
+    (`mpi_grid.claimed`), the passes in order, each pass's tiles in its
+    `claims` order (tile order where None), so a rank done with the costly
+    tiles of one pass goes on with the next pass's instead of waiting for
+    the others. Each pass's addends are gathered verbatim and summed in its
+    tile order on every rank: every sum is `tile_sum`'s bits (an addend's
+    bits do not depend on the rank that runs it)."""
+    comm = current_comm() if comm is None else comm
+    size = 1 if comm is None else comm.Get_size()
+    passes = list(passes)
+    addends = [np.zeros((ntiles, natm * 3)) for _, ntiles, _ in passes]
+    order = [(p, int(t)) for p, (_, ntiles, claims) in enumerate(passes)
+             for t in (range(ntiles) if claims is None else claims)]
+    mine = []
+    for p, t in (order if size == 1 else claimed(order, comm)):
+        addends[p][t] = passes[p][0](t).ravel()
+        mine.append((p, t))
+    owned = [mine] if size == 1 else comm.allgather(mine)
+    out = []
+    for p, rows in enumerate(addends):
+        held = [sorted(t for q, t in own if q == p) for own in owned]
+        if size > 1:
+            allgather_ranges(rows, [[(t, t + 1) for t in own] for own in held],
+                             comm)
+        total = np.zeros(natm * 3)
+        for row in rows:
+            total += row
+        out.append(total.reshape(natm, 3))
+    return out
+
+
 def fitted_energy_skeleton(mol, auxmol, dm, occ=None, channels=(), comm=None,
-                           tile=None):
+                           tile=None, numerics=None):
     """(natm, 3) of d/dR (1/2) Tr[dm (J - (1/2) sum_w w K_omega)[dm]], the
     density-fitted Coulomb and exchange energy of a restricted SCF with dm
     held, rank 0's on every rank.
@@ -944,6 +1071,7 @@ def fitted_energy_skeleton(mol, auxmol, dm, occ=None, channels=(), comm=None,
     any exchange. One `FittedFockSkeleton` at g = dm takes the Coulomb half
     and the bare channels' summed weight, one more each attenuated channel;
     their addends are summed over the auxiliary tiles by `tile_sum`.
+    numerics: the run's, which each metric's factor is solved on.
     """
     comm = current_comm() if comm is None else comm
     rank, size = ((0, 1) if comm is None
@@ -960,7 +1088,7 @@ def fitted_energy_skeleton(mol, auxmol, dm, occ=None, channels=(), comm=None,
                                       coulomb=coulomb, exchange=w, tile=tile,
                                       omega=omega)
         skeleton.prepare([int(t) for t in partition(len(skeleton.tiles), rank,
-                                                    size)], comm)
+                                                    size)], comm, numerics)
         # Tr[g F[dm]] at g = dm is twice the energy
         out += 0.5 * tile_sum(skeleton.addend, len(skeleton.tiles), mol.natm,
                               comm)
@@ -988,3 +1116,24 @@ def one_electron_energy_skeleton(mol, hcore_deriv, dm, dme, comm=None):
         return out
 
     return tile_sum(addend, mol.natm, mol.natm, comm)
+
+
+def one_electron_skeleton_split(mol, mf, gamma_ao_list, M_ao_list, comm=None):
+    """`one_electron.one_electron_skeleton` with its atoms over the ranks of
+    `comm` (default `current_comm()`, every rank calling): the densities are
+    rank 0's (`lockstep`), rank r evaluates atoms r, r + size, ... and the
+    atoms' rows are gathered verbatim, so every rank holds the one-rank
+    skeleton of rank 0's densities, (len(targets), natm, 3)."""
+    comm = current_comm() if comm is None else comm
+    size = 1 if comm is None else comm.Get_size()
+    if size == 1:
+        return one_electron_skeleton(mol, mf, gamma_ao_list, M_ao_list)
+    rank, natm, nk = comm.Get_rank(), mol.natm, len(gamma_ao_list)
+    gamma_ao_list, M_ao_list = lockstep((list(gamma_ao_list), list(M_ao_list)),
+                                        comm)
+    out = one_electron_skeleton(mol, mf, gamma_ao_list, M_ao_list,
+                                atoms=range(rank, natm, size))
+    rows = np.ascontiguousarray(out.transpose(1, 0, 2).reshape(natm, nk * 3))
+    allgather_ranges(rows, [[(a, a + 1) for a in range(r, natm, size)]
+                            for r in range(size)], comm)
+    return np.ascontiguousarray(rows.reshape(natm, nk, 3).transpose(1, 0, 2))

@@ -26,8 +26,9 @@ from pyscf import gto, scf
 from src.Base.utils.parallel import memory
 from src.SingleReference.ADC.eeADC.solve import solve_ee_adc
 from src.Solvers import davidson as dav
+from tests.molecules import WATER
+from src.Base.numerics.numerics import Numerics
 
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 LARGE_MB = 10**6
 HELD_MB = 200       # the process's use, as memory.current_memory_mb reports it
 TOL_EH = 1e-10      # the two solves differ only in where the subspace is stored
@@ -65,7 +66,7 @@ def solve(mf, budget_mb, ncore):
     memory.current_memory_mb = lambda: HELD_MB
     try:
         e, _ = solve_ee_adc(mf, level='adc2', nroots=3, spin='singlet',
-                            frozen=ncore, df=True)
+                            frozen=ncore, df=True, numerics=Numerics())
     finally:
         memory.current_memory_mb = current_memory_mb
         undo()

@@ -24,7 +24,8 @@ simulated ranks, where every rank also holds rank 0's bits.
 
 The quasiparticle tape is held from the forward to the last reverse pass:
 proj(tau) is swept ONCE per evaluation, counted at
-`qp_space_time.polarizability_projected_rows`. A pinned forward that
+`qp_factors.polarizability_projected_rows`, the separable factors'
+sweep the quasiparticle pass runs through its factor interface. A pinned forward that
 released the tape in the first reverse pass would sweep it again for every
 further root, and the root-only check fails on it.
 
@@ -54,7 +55,7 @@ from src.Base.factorization.separable_ri import resolve_isdf_grid  # noqa: E402
 from src.environments.solvent_screening import SolventScreening  # noqa: E402
 from src.Base.utils.parallel.mpi_grid import current_comm, distributed
 from src.Base.utils.parallel.simulated_comm import run_simulated
-from src.gradients.gwbse import qp_space_time  # noqa: E402
+from src.gradients.gwbse import qp_factors  # noqa: E402
 from src.gradients.gwbse.excited_state import ExcitedStateChain  # noqa: E402
 from src.gradients.reference_mean_field import converged_factory
 from src.gradients.gwbse.rpa_bse_surface import RPABSESurface  # noqa: E402
@@ -65,9 +66,11 @@ from tests.blas_bar import same, same_solution  # noqa: E402
 from tests.pins import assert_same_tree  # noqa: E402
 from tests.isdf_test_grid import g1, g1_numerics  # noqa: E402
 from tests.threads_helper import pyscf_one_thread  # noqa: F401  (fixture)
+from tests.molecules import WATER_ROUNDED
+from src.Base.numerics.numerics import Numerics
 
 BASIS, AUX = 'cc-pvdz', 'cc-pvdz-ri'
-H2O = 'O 0 0 0.117; H 0 0.757 -0.468; H 0 -0.757 -0.468'
+H2O = WATER_ROUNDED
 #: One hydrogen 0.03 A along y: the second geometry of the dense cases.
 H2O_DISPLACED = 'O 0 0 0.117; H 0 0.787 -0.468; H 0 -0.757 -0.468'
 #: The ISDF-K mean field's grid level and memory (tests/test_one_fit_adjoint.py's).
@@ -108,7 +111,7 @@ def pbe0(mol):
 def in_water(mol):
     """The Hartree-Fock ground state relaxed in the continuum at eps_static,
     which the chain's environment then takes as it is."""
-    return SolventScreening(mol, solvent='water').mean_field(mol, rhf)
+    return SolventScreening(mol, solvent='water').mean_field(mol, rhf, Numerics())
 
 
 def isdf_lrc(mol):
@@ -145,7 +148,7 @@ def one_mean_field_per_geometry(factory):
 PRODUCTION = SurfaceSpec(GroundState('dft', 'lrc-wpbeh'), environment=None,
                          chi0='space-time', residues='sop', solver='davidson',
                          factorization='isdf',
-                         qp_states=QPStates(kind='frontier'),
+                         qp_states=QPStates(),
                          numerics=numerics_of({'grid_accuracy': GRID_ACCURACY,
                                    'sliced': True, 'fit': 'rows',
                                    'bse_adjoint': 'grid'}))
@@ -157,7 +160,7 @@ def prototype(case, mol):
     if case == 'production':
         factory = one_mean_field_per_geometry(isdf_lrc)
         return surface_of(PRODUCTION, Excitation('singlet', root=1), mol,
-                          factory, mf=converged_factory(factory)(mol))
+                          factory, mf=converged_factory(factory, Numerics())(mol))
     factory = one_mean_field_per_geometry(
         {'hf-dense': rhf, 'pbe0-dense': pbe0, 'hf-davidson-grid': rhf,
          'pcm': in_water}[case])
@@ -181,7 +184,7 @@ def watched(chain):
     """`chain` keeping every spectrum its Casida step returns and every
     mean-field force it computes, in the order made."""
     seen = {'spectra': [], 'g0': []}
-    casida, g0 = chain.solve_casida, chain.mean_field_gradient
+    casida, g0 = chain.follower.solve_casida, chain.mean_field_gradient
 
     def kept_casida(shared, warm=True):
         solution = casida(shared, warm=warm)
@@ -193,7 +196,7 @@ def watched(chain):
         seen['g0'].append(out)
         return out
 
-    chain.solve_casida, chain.mean_field_gradient = kept_casida, kept_g0
+    chain.follower.solve_casida, chain.mean_field_gradient = kept_casida, kept_g0
     return seen
 
 
@@ -336,10 +339,10 @@ def test_the_composed_surface_takes_its_ground_state_once():
         alone = {}
         for spin in ('singlet', 'triplet'):
             surface = RPABSESurface(mol, factory, spin=spin, mf=mf,
-                                    factorization=first.ground.factorization)
+                                    factorization=first.ground.factorization, numerics=Numerics())
             alone[spin] = surface.total_gradient()
         man = StateManifold(RPABSESurface(
-            mol, factory, mf=mf, factorization=first.ground.factorization),
+            mol, factory, mf=mf, factorization=first.ground.factorization, numerics=Numerics()),
             states=(S0, T0))
         calls, ground = [], man.chain.ground.total_gradient
 
@@ -362,13 +365,13 @@ def test_the_composed_surface_takes_its_ground_state_once():
 @pytest.fixture
 def sweeps(monkeypatch):
     """The proj(tau) sweeps of the quasiparticle set solve, counted."""
-    calls, sweep = [], qp_space_time.polarizability_projected_rows
+    calls, sweep = [], qp_factors.polarizability_projected_rows
 
     def counted(*args, **kwargs):
         calls.append(1)
         return sweep(*args, **kwargs)
 
-    monkeypatch.setattr(qp_space_time, 'polarizability_projected_rows',
+    monkeypatch.setattr(qp_factors, 'polarizability_projected_rows',
                         counted)
     return calls
 

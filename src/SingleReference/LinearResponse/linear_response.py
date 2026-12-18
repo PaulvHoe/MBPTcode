@@ -1,12 +1,13 @@
-import warnings
 
 import numpy as np
+from src.Base.numerical_flags import flag
 from src.Base.orbital_spaces import ov_energies, ov_factor
 from src.Base.orbital_spaces import get_occ_virt_indices
 from src.Base.numerics.constants import (BSE2_GPU_BLOCK_GB, CASIDA_NORM_TOL,
                                          DEFAULT_BROADENING_ETA)
-from src.Base.numerics.numerics import numerics_or_default
-from src.Base.pyscf.pyscf_interface import occupied_count, spin_index
+from src.Base.numerics.numerics import required_numerics
+from src.Base.pyscf.pyscf_interface import spin_index
+from src.Base.orbital_spaces import occupied_count
 from src.SingleReference.LinearResponse import imaginary_frequency
 
 try:
@@ -660,7 +661,7 @@ def static_second_order_kernel_df(eps, coeff_df, W_aux, nocc, eta=0.0, blksize=8
         the reference's eq 72 as printed, 'eq71' the crossed class its eq 71
         holds (the Notes).
     numerics : Numerics or None
-        The run's settings (None: the defaults); its layout.device 'gpu' forms
+        The run's settings (required); its layout.device 'gpu' forms
         the blocks on this process's GPU (CuPy, FP64) from the host's Cholesky
         factor of W_aux, `_second_order_kernel_gpu`, and returns them as host
         arrays, equal to the CPU path's to rounding. A device whose free memory
@@ -725,7 +726,7 @@ def static_second_order_kernel_df(eps, coeff_df, W_aux, nocc, eta=0.0, blksize=8
         raise ValueError(f"channel must be 'singlet' or 'triplet', got {channel!r}")
     if kernel not in ('printed', 'eq71'):
         raise ValueError(f"kernel must be 'printed' or 'eq71', got {kernel!r}")
-    device = numerics_or_default(numerics).layout.device
+    device = required_numerics(numerics, 'static_second_order_kernel_df').layout.device
     if device not in DEVICES:
         raise ValueError(f'numerics.layout.device={device!r}; expected one of '
                          f'{DEVICES}')
@@ -738,10 +739,11 @@ def static_second_order_kernel_df(eps, coeff_df, W_aux, nocc, eta=0.0, blksize=8
         return x / (x * x + eta * eta)
 
     if eps[virt].min() <= 0.0 or eps[occ].max() >= 0.0:
-        warnings.warn('a ladder denominator of the second-order kernel changes sign '
+        flag('ladder_denominator_sign_change',
+             'a ladder denominator of the second-order kernel changes sign '
                       f'(lowest virtual {eps[virt].min():.4f} Ha, highest occupied '
                       f'{eps[occ].max():.4f} Ha): eq 72 measures energies from the '
-                      'chemical potential, so shift eps or set eta', stacklevel=2)
+             'chemical potential, so shift eps or set eta', RuntimeWarning)
     try:
         L = np.linalg.cholesky(0.5 * (W_aux + W_aux.T))
     except np.linalg.LinAlgError:

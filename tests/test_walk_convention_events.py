@@ -15,13 +15,17 @@ the group) and 7 (outside it), at every step length, as at a sharp crossing:
     with orbital 7 named as the partner; the walk refreezes the conventions
     at the last accepted geometry with 7 absorbed into the group, once,
     keeps its trust radius (Cartesian walker and geomeTRIC alike), and
-    converges with no rejected step;
+    converges with no rejected step; a mix at the walk's start, before
+    anything is accepted (a start nudged off the keys' geometry), is
+    refrozen at the keys' geometry the same way;
   - on a GW-BSE chain (formaldehyde/cc-pVDZ, Hartree-Fock, the quasiparticle
     Hamiltonian on: group 12-13) absorbed orbitals join the explicit set on
-    the refrozen chain, and its group where the pole model admits them (11);
-    one it does not (18, solved by explicit residues) is dropped from the
-    group and recorded; every later refreeze carries what was absorbed; a
-    scheme-B state model built afresh takes it in.
+    the refrozen chain with every orbital between them (11 and 18 bring
+    14-17: a group is a contiguous window), and its group where the pole
+    model admits them (11); those it does not (14-18, solved by explicit
+    residues) are dropped from the group and recorded; every later refreeze
+    carries what was absorbed; a scheme-B state model built afresh takes it
+    in.
 """
 import types
 import warnings
@@ -221,6 +225,37 @@ def test_a_mix_refreezes_once_and_keeps_the_trust_radius(water, walker,
     at_minimum(mol, info, water[1])
 
 
+@pytest.mark.parametrize('walker', ['cartesian', 'geometric'])
+def test_a_mix_at_the_start_refreezes_where_the_keys_are(water, walker,
+                                                         tmp_path):
+    """Keys frozen at the minimum, the walk started away from it (a nudged
+    start): its first evaluation is refused with orbital 7 named, the
+    conventions are refrozen at the keys' geometry with 7 absorbed, and the
+    start is evaluated again on the group that holds it."""
+    if walker == 'geometric':
+        pytest.importorskip('geometric')
+    start, minimum, holder = water
+    keys = start.copy()
+    keys.set_geom_(minimum, unit='Bohr')
+    keys.build(False, False)
+    _, free = run(walker, CrossingSpring(start, distances(minimum), 0.0,
+                                         holder), start, tmp_path / 'free')
+    s = CrossingSpring(keys, distances(minimum), MIX, holder)
+    mol, info = run(walker, s, start, tmp_path)
+    assert info['converged'], info['status']
+    assert s.refused == 1
+    events = info['convention_refreezes']
+    assert len(events) == 1
+    assert events[0]['cycle'] == 0 and events[0]['e_before'] is None
+    assert events[0]['absorbed'] == [[5, 6, 7]]
+    assert events[0]['status'].startswith('ConventionsLost: ')
+    final = info['final_surface']
+    assert final.refrozen == 1 and final.mol0 is keys
+    assert set(int(p) for p in final.conv.qp_set) >= {5, 6, 7}
+    assert info['rejected'] == free['rejected']
+    at_minimum(mol, info, minimum)
+
+
 def run(walker, surface, start, tmp_path):
     warnings.simplefilter('ignore')
     if walker == 'cartesian':
@@ -243,15 +278,18 @@ def test_absorbed_orbitals_join_the_set_and_the_group():
     assert outside not in set(int(p) for p in ch.conventions.qp_set)
     assert ch.conventions.absorb((((12, 13), (inside, outside)),))
     rebuilt = ch.refreeze(ch.mol0)
-    assert rebuilt.conventions.absorbed == ((11, 12, 13, 18),)
+    # the window from 11 to 18, every orbital between them
+    window = tuple(range(inside, outside + 1))
+    assert rebuilt.conventions.absorbed == (window,)
     rebuilt.excitation()
-    assert outside in set(int(p) for p in rebuilt.conventions.qp_set)
+    assert set(window) <= set(int(p) for p in rebuilt.conventions.qp_set)
     assert rebuilt.conventions.group_slots() == ((11, 12, 13),)
     record = rebuilt.conventions.qp_subspace_record
     assert [(d['orbital'], d['reason']) for d in record['dropped']] == [
-        (outside, 'off the pole model')]
+        (p, 'off the pole model') for p in range(14, outside + 1)]
+    assert record['cut'] == []
     again = rebuilt.refreeze(ch.mol0)
-    assert again.conventions.absorbed == ((11, 12, 13, 18),)
+    assert again.conventions.absorbed == (window,)
 
 
 def test_a_scheme_b_state_built_afresh_takes_the_absorbed_orbitals():
@@ -262,7 +300,8 @@ def test_a_scheme_b_state_built_afresh_takes_the_absorbed_orbitals():
             took.append(groups)
 
     conv = types.SimpleNamespace(absorbed_at_keys=lambda: ((5, 6, 7),))
-    old = types.SimpleNamespace(conventions=conv, following=lambda: None)
+    old = types.SimpleNamespace(conventions=conv,
+                                follower=types.SimpleNamespace(following=lambda: None))
     mol = gto.M(atom='H 0 0 0; H 0 0 1.4', unit='Bohr', basis='sto-3g',
                 verbose=0)
     def make_scf(m):

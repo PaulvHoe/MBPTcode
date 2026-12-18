@@ -18,9 +18,9 @@ from src.Base.declaration import GroundState, QPStates
 from src.Base.numerics.numerics import numerics_of
 from src.Base.factorization.separable_ri import grid_identity, refuse_other_grid
 from src.properties.excitations import SurfaceSpec, grid_record
+from tests.molecules import WATER
 
 BASIS = 'cc-pvdz'
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 
 
 def old_g3():
@@ -58,7 +58,7 @@ def test_a_stored_identity_other_than_the_runs_is_refused_naming_both():
 def spec(level):
     return SurfaceSpec(GroundState('rpa', 'hf'), chi0='space-time',
                        residues='sop', factorization='isdf',
-                       qp_states=QPStates('frontier'),
+                       qp_states=QPStates(),
                        numerics=numerics_of({'grid_accuracy': level}))
 
 

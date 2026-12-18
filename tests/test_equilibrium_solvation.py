@@ -31,6 +31,11 @@ E_ss is the outer-sphere reorganization energy.
      relaxation -- of both charged surfaces match a finite difference of their
      own energies.
 
+Every check runs with the BLAS and OpenMP pools at one thread (`one_thread`):
+OpenBLAS at two threads is not run-to-run deterministic (numpy 2.4's, on the
+nightly CI), and the forces of 6 against their finite differences then land
+1.0e-8..1.3e-8 Ha/Bohr apart on one run and within the bar on the next.
+
 Run as a script (`python tests/test_equilibrium_solvation.py`) or under pytest.
 """
 import os
@@ -64,8 +69,10 @@ from src.properties.vibronic import reorganization_four_point
 from tests.blas_bar import assert_same
 from tests.isdf_test_grid import g1, g1_numerics
 from tests.reference_scf import rhf_df_ri_1e12, rhf_tight
+from tests.molecules import WATER_CS, WATER_ROUNDED_LOW
+from src.Base.utils.parallel import threads
 
-WATER = 'O 0 0 0.117; H 0 0.757 -0.469; H 0 -0.757 -0.469'
+WATER = WATER_ROUNDED_LOW
 AUX = 'cc-pvdz-ri'
 EPS_INF, EPS_S = 1.776, 78.355
 #: the Born ratio of the equilibrium extra to the optical shift
@@ -131,6 +138,18 @@ def test_unrestricted_reference_per_spin():
     assert level.shape == (2, mol.nao)
     for spin, n in enumerate(uhf.nelec):
         assert level[spin, n - 1] > 0 and level[spin, n] < 0
+
+
+@pytest.fixture(scope='module', autouse=True)
+def one_thread():
+    """The BLAS and OpenMP pools at one thread for the module, its module
+    fixtures included, so its forces repeat their bits run to run on any
+    BLAS."""
+    if threads.threadpool_limits is None:
+        yield
+        return
+    with threads.threadpool_limits(limits=1):
+        yield
 
 
 @pytest.fixture(scope='module')
@@ -208,7 +227,7 @@ def test_surfaces_and_the_four_point_driver(solvated_chain):
         potential_energy_surface(mol, _factory, ground_state=GroundState('rpa', 'hf'),
                                  excitation=ChargedExcitation(4, -1,
                                                               equilibrium=True),
-                                 chi0='dense-qb', factorization='four-index')
+                                 chi0='dense-qb', factorization='four-index', numerics=Numerics())
     assert env is chain.environment
 
 
@@ -219,11 +238,11 @@ def test_mean_field_surface_in_its_continuum():
     env = SolventScreening(mol, solvent='water')
     surface = potential_energy_surface(mol, _factory,
                                        ground_state=GroundState('dft', 'hf'),
-                                       environment=env)
+                                       environment=env, numerics=Numerics())
     assert isinstance(surface, MeanFieldSurface)
     assert surface.physics.environment == repr(env)
     e0 = surface.total_energy(mol)
-    assert abs(e0 - env.mean_field(mol, _factory).e_tot) < 1e-9
+    assert abs(e0 - env.mean_field(mol, _factory, Numerics()).e_tot) < 1e-9
     g, _, _ = surface.total_gradient(mol)
     h = 1e-4
     for ia, x in ((0, 2), (1, 1)):
@@ -272,8 +291,15 @@ def _central_gradient(energy, mol, h=1e-4):
 @pytest.mark.parametrize('kind', ['mean-field gas', 'mean-field water',
                                   'rpa water'])
 def test_whole_surface_gradients(kind):
-    """Each whole force against its own energy; measured below 2e-9 Ha/Bohr on
-    the O z-component with a 2-point stencil, gated at the ISDF floor."""
+    """Each whole force against its own energy, gated at the ISDF floor, and
+    free of a net force.
+
+    The energies carry ~5e-13 Ha of noise (the quasiparticle level, and in the
+    continuum its equilibrium shift as much again), which the 4-point stencil
+    at h = 1e-4 Bohr would turn into ~5e-9 Ha/Bohr per component. At h = 1e-3
+    the worst component is 1.3e-9 (mean-field water) and 1.6e-9 (rpa water),
+    and the stencil's truncation is below that; the analytic force sums over
+    the atoms to ~3e-14."""
     mol = gto.M(atom=WATER, basis='cc-pvdz', verbose=0)
     env = SolventScreening(mol, solvent='water')
     if kind == 'mean-field gas':
@@ -289,13 +315,15 @@ def test_whole_surface_gradients(kind):
             mol, _factory, state=0, environment=env, equilibrium=True,
             numerics=g1_numerics(mol, Numerics(bse={'solver': 'dense'})))
     analytic, _, _ = surface.total_gradient(mol)
-    fd = _central_gradient(surface.total_energy, mol)
-    assert np.abs(np.asarray(analytic) - fd).max() < 1e-8, (analytic, fd)
+    analytic = np.asarray(analytic)
+    assert np.abs(analytic.sum(axis=0)).max() < 1e-10, analytic.sum(axis=0)
+    fd = _central_gradient(surface.total_energy, mol, h=1e-3)
+    assert np.abs(analytic - fd).max() < 1e-8, (analytic, fd)
 
 
 # Equilibrium solvation of a relaxed neutral excited state (the response at
 # eps_static, `SolventScreening(equilibrium=True)`, `equilibrium_partner`).
-WATER_EQ = 'O 0 0 0; H 0 0 0.96; H 0.93 0 -0.24'
+WATER_EQ = WATER_CS
 #: ethylene stacked over F2 at 3.5 A; ethylene pi -> F2 sigma* is the CT root
 C2H4_F2 = ('C 0.0000 0.6695 0.0000; C 0.0000 -0.6695 0.0000; '
            'H 0.9289 1.2321 0.0000; H -0.9289 1.2321 0.0000; '

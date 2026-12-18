@@ -85,14 +85,13 @@ from src.Base.factorization.test_sets import is_ao_products, row_fit
 from src.Base.numerics.constants import (FIT_CHOLESKY_BLOCK,
                                          ISDF_SCF_KERNEL_MEMORY_FRACTION,
                                          ISDF_SCF_METRIC_SLAB)
-from src.Base.factorization.distributed_df import (InstalledWithDF, add_count,
-                                                   lockstep_density,
-                                                   reduce_parts, add_seconds,
-                                                   distributed_handles)
+from src.Base.factorization.df_distribution import (InstalledWithDF, add_count,
+                                                    lockstep_density,
+                                                    reduce_parts, add_seconds,
+                                                    distributed_handles)
 from src.Base.factorization.isdf_jk import ISDFJK, omega_key
 from src.Base.factorization.separable_ri import (FitTiles, ao_values, fit_settings,
                                                  screened_layout)
-from src.Base.utils.parallel import memory
 from src.Base.utils.parallel.mpi_grid import (allgather_ranges, broadcast,
                                               broadcast_rows, contiguous_block,
                                               current_comm, lockstep, partition)
@@ -209,6 +208,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
     """
 
     _keys = {'comm', 'timings', 'source', 'tile', 'tiles', 'mine', 'coords',
+             'grid_auxbasis', 'fit_auxbasis', 'fit_auxmol',
              'X', 'MT', 'held', 'fit_held', 'fit_kept', 'z_mode',
              'omega_kernels'}
 
@@ -217,6 +217,11 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
             raise TypeError(f'DistributedISDFJK divides an ISDFJK, not a '
                             f'{type(source).__name__}')
         super().__init__(source.mol, auxbasis=source.auxbasis)
+        self.grid_auxbasis = source.grid_auxbasis
+        # J on `auxbasis` (the integral-direct DF-J), the exchange fitted on
+        # `fit_auxbasis`, as the source's
+        self.fit_auxbasis = source.fit_auxbasis
+        self.fit_auxmol = None
         comm = current_comm() if comm is None else comm
         self.comm, self.timings, self.source = comm, timings, source
         source.mark_distributed()
@@ -273,6 +278,8 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
         rank, size = ((0, 1) if comm is None
                       else (comm.Get_rank(), comm.Get_size()))
         self.auxmol = addons.make_auxmol(mol, self.auxbasis)
+        self.fit_auxmol = (self.auxmol if self.fit_auxbasis == self.auxbasis
+                           else addons.make_auxmol(mol, self.fit_auxbasis))
         # the grid's frames and the fit are BLAS: the pool a wrap took
         with blas_full_pool() as pool:
             coords = source.coords
@@ -287,7 +294,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
             self.mine = [int(t) for t in partition(len(self.tiles), rank,
                                                    size)]
             t_fit = time.time()
-            fit = row_fit(source.test_set, mol, self.auxmol, coords,
+            fit = row_fit(source.test_set, mol, self.fit_auxmol, coords,
                           numerics=source.numerics, comm=comm,
                           block=self.tile, progress=source.progress,
                           layout=source.fit_layout)
@@ -304,7 +311,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
         add_seconds(self.timings, 'scf_build_slices', t_build)
         log.timer('ISDF tiles %d of %d (M = %d, nao = %d, naux = %d)'
                   % (len(self.mine), len(self.tiles), nk, mol.nao_nr(),
-                     self.auxmol.nao_nr()), *t0)
+                     self.fit_auxmol.nao_nr()), *t0)
         return self
 
     def _collocation(self, t):
@@ -320,7 +327,8 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
     def _resolve_z_mode(self):
         """Rank 0's choice, the same on every rank: Z's rows held where the
         two operators a range-separated SCF asks for fit in
-        `ISDF_SCF_KERNEL_MEMORY_FRACTION` of what max_memory leaves."""
+        `ISDF_SCF_KERNEL_MEMORY_FRACTION` of max_memory (the budget, not the
+        memory free at this moment, so one input takes one mode)."""
         if self.z_mode is not None:
             return self.z_mode
         mode = self.source.z_mode
@@ -328,8 +336,8 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
             rows = sum(t1 - t0 for t0, t1 in (self.tiles[t]
                                               for t in self.mine))
             mine = 2 * rows * len(self.coords) * 8
-            free = memory.left_mb(self.max_memory) * 1e6
-            mode = ('dense' if mine < ISDF_SCF_KERNEL_MEMORY_FRACTION * free
+            budget = self.max_memory * 1e6
+            mode = ('dense' if mine < ISDF_SCF_KERNEL_MEMORY_FRACTION * budget
                     else 'factored')
         self.z_mode = broadcast(mode, self.comm)
         return self.z_mode
@@ -358,7 +366,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
     def _interaction_rows(self, omega):
         """G's rows for `omega`, or Z's where they are held: the metric slabs
         libcint's (BLAS at one thread), the GEMMs on the caller's pool."""
-        auxmol = self.auxmol
+        auxmol = self.fit_auxmol
         naux = auxmol.nao_nr()
         aux_loc = auxmol.ao_loc
         G = {t: np.empty((len(mt), naux)) for t, mt in self.MT.items()}
@@ -521,7 +529,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
         kernels = [self.interaction(omega) for omega in omegas]
         dense = self.z_mode == 'dense'
         nset, nao = len(dms), dms.shape[-1]
-        naux = self.auxmol.nao_nr()
+        naux = self.fit_auxmol.nao_nr()
         if factors is None:
             Y = {t: [np.dot(x, dm) for dm in dms] for t, x in self.X.items()}
         else:
@@ -588,7 +596,7 @@ class DistributedISDFJK(InstalledWithDF, df.df.DF):
         if self.MT is None:
             return None
         source = self.source
-        return FitTiles(self.mol, self.auxmol, self.coords, self.tile,
+        return FitTiles(self.mol, self.fit_auxmol, self.coords, self.tile,
                         self.MT, self.comm, self.fit_held,
                         fit_settings(source.numerics, 'l_max_second',
                                      'pair_tol', 'regularization',
@@ -720,7 +728,7 @@ def distributed_isdf_storage(mf, comm=None):
         return None
     dist = handles[0]
     nk, nao = len(dist.coords), dist.mol.nao_nr()
-    naux = dist.auxmol.nao_nr()
+    naux = dist.fit_auxmol.nao_nr()
     return dict(ranks=1 if comm is None else comm.Get_size(), M=nk, nao=nao,
                 naux=naux, tile=dist.tile, tiles=len(dist.tiles),
                 tiles_here=len(dist.mine),

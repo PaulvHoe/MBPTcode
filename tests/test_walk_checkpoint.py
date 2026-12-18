@@ -23,6 +23,12 @@ The same on a mean-field surface (water/STO-3G Hartree-Fock, which writes
 no record: the walk goes on on the surface it is handed), and through
 geomeTRIC, which restarts from the last accepted geometry and reaches the
 same minimum to its convergence criteria.
+
+Every walk here runs with the BLAS and OpenMP pools at one thread
+(`one_thread`): OpenBLAS at two threads is not run-to-run deterministic
+(numpy 2.4's, on the nightly CI), two uninterrupted walks then already end
+~5e-9 Bohr apart, and the bitwise resume claim is about the checkpoint, not
+the library.
 """
 
 import numpy as np
@@ -38,6 +44,8 @@ from src.properties.optimize import relax
 from src.gradients.mean_field_surface import MeanFieldSurface
 from src.gradients.gwbse.surface_factory import reference_mean_field
 from tests.photophysics_cases import run_of
+from src.Base.utils.parallel import threads
+from src.Base.numerics.numerics import Numerics
 
 #: The walk's thresholds: GEOM_OPT_CONV ten times looser.
 LOOSE = {k: 10.0 * v for k, v in GEOM_OPT_CONV.items()}
@@ -50,6 +58,17 @@ SAME = 1e-10
 GEOMETRIC_SAME = (1e-2, 1e-6)
 
 
+@pytest.fixture(autouse=True)
+def one_thread():
+    """The BLAS and OpenMP pools at one thread for every walk of this module,
+    so a walk repeats its bits run to run on any BLAS."""
+    if threads.threadpool_limits is None:
+        yield
+        return
+    with threads.threadpool_limits(limits=1):
+        yield
+
+
 class Killed(Exception):
     """The checkpoint callable's stand-in for a job killed by the queue."""
 
@@ -59,7 +78,8 @@ def production(tmp_path):
     walk) in the gas phase, the walk gate's configuration."""
     run = run_of(tmp_path / 'store', qp_states='admitted')
     mf0 = reference_mean_field(run.mol_in, run.factory,
-                               run.relaxed_spec.environment)
+                               run.relaxed_spec.environment,
+                               run.declaration.numerics)
     return run, lambda: run.excited_at(run.relaxed_spec, run.mol_in, mf0)
 
 
@@ -136,7 +156,8 @@ def test_a_killed_walk_resumes_where_it_stopped(tmp_path):
     same_walk(mol, info, mol_ref, info_ref)
 
     # resumed in the walk on the refrozen surface
-    state = read_record(next(p for p in states if read_record(p)['pass'] == 1))
+    state = read_record(next(p for p in states if read_record(p)['pass'] == 1
+                              and not read_record(p).get('rebuild')))
     mol, info = walk(fresh(), mol0, resume=state)
     assert info['resume']['pass'] == 1
     same_walk(mol, info, mol_ref, info_ref)
@@ -157,13 +178,13 @@ def bent_water():
 def test_a_mean_field_walk_resumes_bitwise_in_either_pass(tmp_path):
     mol, factory = bent_water()
     every, states = kept(tmp_path / 'whole')
-    mol_ref, info_ref = walk(MeanFieldSurface(mol, factory), mol,
+    mol_ref, info_ref = walk(MeanFieldSurface(mol, factory, numerics=Numerics()), mol,
                              checkpoint=every)
     passes = [read_record(p)['pass'] for p in states]
     assert info_ref['converged'] and passes.count(0) > KILLED_AFTER
     for k in (KILLED_AFTER, passes.index(1)):
         state = read_record(states[k])
-        mol_again, info = walk(MeanFieldSurface(mol, factory), mol,
+        mol_again, info = walk(MeanFieldSurface(mol, factory, numerics=Numerics()), mol,
                                resume=state)
         same_walk(mol_again, info, mol_ref, info_ref)
 
@@ -173,16 +194,16 @@ def test_a_killed_geometric_walk_reaches_the_same_minimum(tmp_path):
     mol, factory = bent_water()
     whole = tmp_path / 'whole'
     whole.mkdir()
-    mol_ref, info_ref = relax(MeanFieldSurface(mol, factory), mol,
+    mol_ref, info_ref = relax(MeanFieldSurface(mol, factory, numerics=Numerics()), mol,
                               engine='geometric', verbose=False,
                               workdir=str(whole))
     killed, written = kept(tmp_path / 'killed', KILLED_AFTER + 1)
     with pytest.raises(Killed):
-        relax(MeanFieldSurface(mol, factory), mol, engine='geometric',
+        relax(MeanFieldSurface(mol, factory, numerics=Numerics()), mol, engine='geometric',
               verbose=False, checkpoint=killed, workdir=str(tmp_path))
     state = read_record(written[-1])
     assert state['engine'] == 'geometric'
-    mol_again, info = relax(MeanFieldSurface(mol, factory), mol,
+    mol_again, info = relax(MeanFieldSurface(mol, factory, numerics=Numerics()), mol,
                             engine='geometric', verbose=False, resume=state,
                             workdir=str(tmp_path))
     assert info['converged']

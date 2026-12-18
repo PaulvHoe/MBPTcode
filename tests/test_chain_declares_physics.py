@@ -69,11 +69,12 @@ from src.properties.excitations import SurfaceSpec, surface_of
 from src.gradients.gwbse.surface_factory import declare_physics, potential_energy_surface
 from tests.isdf_test_grid import g1, g1_numerics
 from tests.reference_scf import rhf_tight
+from tests.molecules import WATER_ROUNDED_LOW
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 BASIS = 'cc-pvdz'
-H2O = 'O 0 0 0.117; H 0 0.757 -0.469; H 0 -0.757 -0.469'
+H2O = WATER_ROUNDED_LOW
 
 #: Pair counts either side of the memory rule's boundary, which
 #: BSE_DENSE_MAX_NOV writes as a pair count.
@@ -168,7 +169,7 @@ def test_the_dispatcher_checks_what_the_class_declares(mol, ks):
     """
     surface = potential_energy_surface(
         mol, pbe0, ground_state=GroundState('dft', 'pbe0'),
-        excitation=Excitation('triplet', root=2, kernel='bse-tda'))
+        excitation=Excitation('triplet', root=2, kernel='bse-tda'), numerics=Numerics())
     assert isinstance(type(surface).physics, property)
     assert surface.physics == SurfacePhysics(
         GroundState('dft', 'pbe0'),
@@ -300,7 +301,7 @@ def test_a_charged_state_declares_the_orbital_it_removes(mol, hf):
     homo = mol.nelectron // 2 - 1
     surface = potential_energy_surface(
         mol, rhf_tight, ground_state=GroundState('rpa', 'hf'),
-        excitation=ChargedExcitation(homo, -1))
+        excitation=ChargedExcitation(homo, -1), numerics=Numerics())
     assert surface.physics.excitation == ChargedExcitation(homo, -1)
     assert np.sign(surface.sign) == -1
 

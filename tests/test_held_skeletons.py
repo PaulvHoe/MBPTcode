@@ -31,8 +31,8 @@ from src.gradients.gwbse.static_correction import qp_xc_correction_skeleton
 from src.gradients.isdf_derivatives import one_fit_adjoint
 from src.gradients.mean_field_response import (fock_partial_skeleton,
                                                held_skeletons)
+from tests.molecules import WATER
 
-WATER = 'O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692'
 
 
 @pytest.fixture(scope='module')
@@ -53,22 +53,22 @@ def partials(mf, seed=5):
 
 
 def counted(monkeypatch):
-    """Count the four-centre and grid passes the module makes."""
+    """Count the four-centre and grid passes the module makes, evaluated
+    alone or as passes of one pool (`held_skeletons`)."""
     calls = {'exchange': 0, 'xc': 0}
-    by_atoms = mean_field_response.exchange_skeleton_by_atoms
-    grid = mean_field_response.xc_grid_skeleton
 
-    def exchange(*args, **kwargs):
-        calls['exchange'] += 1
-        return by_atoms(*args, **kwargs)
+    def counting(name, kind):
+        own = getattr(mean_field_response, name)
 
-    def xc(*args, **kwargs):
-        calls['xc'] += 1
-        return grid(*args, **kwargs)
+        def call(*args, **kwargs):
+            calls[kind] += 1
+            return own(*args, **kwargs)
+        monkeypatch.setattr(mean_field_response, name, call)
 
-    monkeypatch.setattr(mean_field_response, 'exchange_skeleton_by_atoms',
-                        exchange)
-    monkeypatch.setattr(mean_field_response, 'xc_grid_skeleton', xc)
+    counting('exchange_skeleton_tiled', 'exchange')
+    counting('exchange_skeleton_pass', 'exchange')
+    counting('xc_grid_skeleton', 'xc')
+    counting('xc_grid_pass', 'xc')
     return calls
 
 

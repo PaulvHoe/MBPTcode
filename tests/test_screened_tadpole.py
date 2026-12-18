@@ -11,7 +11,7 @@ src/SingleReference/GW/screened_tadpole.py): what is held.
    (its linearized_gw_density on its Casida residues; W_RPA(0) from
    static_screened_coulomb_chemist; J and K of dD_lin) to CROSS_PATH_RTOL: 2.2e-14 relative
    measured, the exact factor against the four-index integrals.
-3. The density: dD_lin is the house's unrelaxed GW density (GWDensityMatrixSolver, RPA, dense
+3. The density: dD_lin is the house's unrelaxed GW density (casida_unrelaxed_blocks, RPA, dense
    integrals) on H2O/6-31G to CROSS_PATH_RTOL (7.1e-14 relative, the ov block, whose house form
    adds <i|Sigma_x - v_x|a>, zero on HF to rounding), its trace 0 to WEIGHT_SUM_BAR, and the same
    for blocks of 1, 7 and every state (6.1e-16 relative). It is symmetric as two computations of
@@ -50,7 +50,8 @@ from src.Base.numerics.constants import HARTREE_TO_EV
 from src.Base.pyscf.pyscf_interface import get_density_fitting_coefficients
 import src.SingleReference.GW.fci_vertex_split as FVS
 import src.SingleReference.GW.screened_tadpole as ST
-from src.SingleReference.DensityMatrix.density_matrix import GWDensityMatrixSolver
+from src.Base.pyscf.pyscf_interface import get_spin_factor
+from src.SingleReference.GW.density_matrix import casida_screening, casida_unrelaxed_blocks
 from src.SingleReference.GW.qp_energy import calc_qp_energy
 from src.SingleReference.GW.screened_tadpole import screened_tadpole
 from src.SingleReference.LinearResponse.linear_response import static_screened_coulomb_chemist
@@ -162,12 +163,11 @@ def test_the_density_is_the_house_gw_density_in_any_blocks():
     e, m = np.asarray(mf.mo_energy), 5
     B, source = ST.three_index_factor(mf, None)
     assert source == 'exact'
-    omega, X, Y = GWDensityMatrixSolver(e, df_coeff=B, eta=0.0).build_screening(m, 'RPA')
+    omega, X, Y = casida_screening(e, m, df_coeff=B, polarizability='RPA')
     rho = ST.transition_densities(B, m, X + Y)
     dD = ST.linearized_gw_density(e, B, m, omega, rho)
-    eri = FVS.active_hamiltonian(mf, 0)[1]
-    oo, ov, vv = GWDensityMatrixSolver(e, eri_chemist=eri, eta=0.0).compute_unrelaxed_blocks(
-        m, mf, mf.mol, 'RPA')
+    oo, ov, vv = (get_spin_factor('restricted') * b
+                  for b in casida_unrelaxed_blocks(mf, mf.mol, e, m, 'RPA', df=False))
     for got, want in ((dD[:m, :m], oo), (dD[:m, m:], ov), (dD[m:, m:], vv)):
         assert relative(got, want) < CROSS_PATH_RTOL
     assert_same(dD, dD.T, unit='1', quantity='vector', label='dD_lin against its transpose')
@@ -269,7 +269,7 @@ def no_work(*args, **kwargs):
 def test_every_wrong_input_is_refused_before_any_work(monkeypatch):
     cases = refusal_cases()
     gas = attach_environment(copied(rhf('HF', '6-31g')), NoEnvironment())
-    monkeypatch.setattr(ST, 'GWDensityMatrixSolver', no_work)
+    monkeypatch.setattr(ST, 'casida_screening', no_work)
     for label, mf, kw, start in cases:
         with pytest.raises(ValueError, match=start):
             screened_tadpole(mf, **kw)

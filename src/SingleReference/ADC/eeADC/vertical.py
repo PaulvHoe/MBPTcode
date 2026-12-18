@@ -39,8 +39,10 @@ the relaxed densities only).
 
 Frozen core by default: the 1s shell of every atom past He (and the 2s2p shell
 past Ne). Restartable: the SCF density is kept in scf.npz and each finished
-spin channel in channel_<spin>.json; a rerun reuses both (a channel of another
-medium is solved again). --estimate-only
+spin channel in channel_<spin>.json; a rerun reuses both. A channel is reused
+only when every setting it is a function of (`channel_key`: geometry, charge,
+bases, frozen core, roots, tolerances, medium, state-specific mode and
+density, spin scaling) is the run's; any other channel is solved again. --estimate-only
 prints the problem's size, the memory the operator holds and the floating
 point work of one product, and exits.
 
@@ -56,22 +58,28 @@ import os
 import platform
 import resource
 import time
-import warnings
 
 import numpy as np
 from pyscf import df, gto, scf
 
-from src.SingleReference.common.active_space import frozen_core
+from src.Base.orbital_spaces import frozen_core
 from src.Base.numerics.constants import (ADC2_SPIN_SCALING, BYTES_PER_GB,
+                                         EE_ADC_VERTICAL_CONV_TOL,
+                                         EE_ADC_VERTICAL_MAX_MEMORY_MB,
+                                         EE_ADC_VERTICAL_SCF_CONV_TOL,
+                                         EE_ADC_VERTICAL_SCF_CONV_TOL_GRAD,
                                          EE_RI_AMPLITUDE_CACHE_GB, EE_RI_FOLD_TILE_ARRAYS,
-                                         EE_RI_TILE_GB, HARTREE_TO_EV, MB_PER_GB)
+                                         EE_RI_TILE_GB, HARTREE_TO_EV, MB_PER_GB,
+                                         SCF_MAX_CYCLE)
+from src.Base.numerical_flags import flag
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.record_io import code_id
 from src.environments.solvent_vocabulary import SS_DENSITIES, SS_DENSITY_DEFAULT
 from src.environments.medium import CAVITY_CONVENTIONS, describe, parse as parse_medium
-from src.Base.utils.parallel.mpi_grid import (distributed, grid_comm,
+from src.Base.utils.parallel.mpi_grid import (broadcast, distributed, grid_comm,
                                               lockstep_mean_field)
-from src.Base.utils.parallel.threads import blas_threads, openmp_threads
+from src.Base.utils.parallel.threads import (blas_single_threaded, blas_threads,
+                                             openmp_threads)
 from src.SingleReference.ADC.eeADC.solve import solve_ee_adc
 
 # the record's words for the state-specific term's density and its mode
@@ -128,9 +136,10 @@ def estimate(mol, nfrozen, auxbasis, jk_auxbasis, tile_gb, ranks=1):
                 flop_singles_product=flop_m, flop_folded_product=4 * flop_m)
 
 
-def build_reference(mol, args, env, out_dir, root):
-    """DF-RHF on the JK fit, relaxed in the continuum's eps_static if any;
-    over ranks every rank converges it and takes rank 0's orbitals."""
+def build_reference(mol, args, env, out_dir, root, numerics):
+    """DF-RHF on the JK fit, relaxed in the continuum's eps_static if any,
+    on the run's `numerics`; over ranks every rank converges it and takes
+    rank 0's orbitals."""
     path = os.path.join(out_dir, 'scf.npz')
     dm0 = np.load(path)['dm'] if os.path.isfile(path) else None
 
@@ -138,18 +147,22 @@ def build_reference(mol, args, env, out_dir, root):
         mf = scf.RHF(m).density_fit(auxbasis=args.jk_auxbasis)
         mf.conv_tol = args.scf_conv_tol
         mf.conv_tol_grad = args.scf_conv_tol_grad
-        mf.max_cycle = 200
+        mf.max_cycle = SCF_MAX_CYCLE
         mf.max_memory = args.max_memory
-        mf.kernel(dm0=dm0)
+        # BLAS at one thread under pyscf's OpenMP Fock build
+        with blas_single_threaded():
+            mf.kernel(dm0=dm0)
         return mf
 
-    mf = factory(mol) if env is None else env.mean_field(mol, factory)
+    mf = (factory(mol) if env is None
+          else env.mean_field(mol, factory, numerics))
     if not mf.converged:
         # a numerical event: warned about, flagged in the record's 'scf'
         # (converged false) and the run carries on (inputs are refused,
         # numerical events are warned about)
-        warnings.warn('the SCF did not converge; every number of this run is '
-                      'flagged (record scf.converged)', RuntimeWarning)
+        flag('scf_not_converged',
+             'the SCF did not converge; every number of this run is '
+             'flagged (record scf.converged)', RuntimeWarning, stacklevel=1)
     lockstep_mean_field(mf)
     if root:
         np.savez(path, dm=mf.make_rdm1(), mo_energy=mf.mo_energy, e_tot=mf.e_tot)
@@ -195,11 +208,12 @@ def main(argv=None):
                         'ADC2_SPIN_SCALING')
     p.add_argument('--frozen', default='auto',
                    help="'auto' (core shells), or a number of orbitals")
-    p.add_argument('--conv-tol', type=float, default=1e-6,
+    p.add_argument('--conv-tol', type=float, default=EE_ADC_VERTICAL_CONV_TOL,
                    help='residual and frequency tolerance of the fold (Hartree)')
-    p.add_argument('--scf-conv-tol', type=float, default=1e-10)
-    p.add_argument('--scf-conv-tol-grad', type=float, default=1e-6)
-    p.add_argument('--max-memory', type=int, default=4000, help='MB')
+    p.add_argument('--scf-conv-tol', type=float, default=EE_ADC_VERTICAL_SCF_CONV_TOL)
+    p.add_argument('--scf-conv-tol-grad', type=float,
+                   default=EE_ADC_VERTICAL_SCF_CONV_TOL_GRAD)
+    p.add_argument('--max-memory', type=int, default=EE_ADC_VERTICAL_MAX_MEMORY_MB, help='MB')
     p.add_argument('--tile-gb', type=float, default=EE_RI_TILE_GB)
     p.add_argument('--device', default='cpu', choices=('cpu', 'gpu'),
                    help='gpu: the doubles kernel on each rank\'s GPU (CuPy)')
@@ -215,6 +229,28 @@ def main(argv=None):
     comm = grid_comm()[0] if args.distribute else None
     with distributed(comm):
         return run(args, comm)
+
+
+def channel_key(args, nfrozen, env):
+    """Every setting a spin channel's roots are a function of, as the
+    channel file holds it (JSON): a stored channel is reused only when its
+    key is this one, compared whole."""
+    return json.loads(json.dumps(dict(
+        level='adc2', xyz_sha256=sha256(args.xyz), charge=args.charge,
+        basis=args.basis, auxbasis=args.auxbasis,
+        jk_auxbasis=args.jk_auxbasis, frozen=nfrozen, nroots=args.nroots,
+        conv_tol=args.conv_tol, scf_conv_tol=args.scf_conv_tol,
+        scf_conv_tol_grad=args.scf_conv_tol_grad,
+        state_specific=args.state_specific, ss_density=args.ss_density,
+        spin_scaling=args.spin_scaling, medium=describe(env))))
+
+
+def _stored_channel(path):
+    """The channel file at path, or None where there is none."""
+    if not os.path.isfile(path):
+        return None
+    with open(path) as fh:
+        return json.load(fh)
 
 
 def run(args, comm):
@@ -284,8 +320,12 @@ def run(args, comm):
                   host=platform.node(), threads=dict(blas=blas_threads(),
                                                      omp=openmp_threads()),
                   ranks=1 if comm is None else comm.Get_size())
+    # the run's one Numerics, which the reference and every channel read
+    numerics = Numerics(adc={'conv_tol': args.conv_tol},
+                        layout={'device': args.device,
+                                'tile_gb': args.tile_gb})
     t0 = time.time()
-    mf = build_reference(mol, args, env, args.out_dir, root)
+    mf = build_reference(mol, args, env, args.out_dir, root, numerics)
     record['scf'] = dict(e_tot=float(mf.e_tot), converged=bool(mf.converged),
                          wall_s=time.time() - t0,
                          homo_eV=float(mf.mo_energy[mol.nelectron // 2 - 1]
@@ -295,26 +335,23 @@ def run(args, comm):
     say(json.dumps({'scf': record['scf']}), flush=True)
 
     channels = {}
+    settings = channel_key(args, nfrozen, env)
     for spin in args.spins:
         path = os.path.join(args.out_dir, f'channel_{spin}.json')
-        if os.path.isfile(path):
-            with open(path) as fh:
-                stored = json.load(fh)
-            if (stored.get('state_specific', 'off') == args.state_specific
-                    and stored.get('ss_density', 'unrelaxed') == args.ss_density
-                    and stored.get('spin_scaling', 'none') == args.spin_scaling
-                    # a channel that records no medium is reused
-                    and stored.get('medium', describe(env)) == describe(env)):
+        # rank 0 reads it: every rank reuses the channel or none does
+        stored = broadcast(_stored_channel(path) if root else None, comm)
+        if stored is not None:
+            if stored.get('key') == settings:
                 channels[spin] = stored
                 say(f'{spin}: reused {path}', flush=True)
                 continue
+            say(f'{spin}: {path} was solved with other settings; solving '
+                'again', flush=True)
         t = time.time()
         e, _, res = solve_ee_adc(mf, mol, level='adc2', spin=spin,
                                  nroots=args.nroots, fold=True, frozen=nfrozen,
                                  auxbasis=args.auxbasis, environment=env,
-                                 conv_tol=args.conv_tol, return_fold=True,
-                                 tile_gb=args.tile_gb,
-                                 numerics=Numerics(layout={'device': args.device}),
+                                 return_fold=True, numerics=numerics,
                                  state_specific=args.state_specific,
                                  ss_density=args.ss_density,
                                  spin_scaling=(None if args.spin_scaling == 'none'
@@ -337,7 +374,7 @@ def run(args, comm):
                   wall_s=time.time() - t, peak_rss_gb=peak_rss_gb(),
                   state_specific=args.state_specific,
                   ss_density=args.ss_density,
-                  spin_scaling=args.spin_scaling, medium=describe(env))
+                  spin_scaling=args.spin_scaling, medium=describe(env), key=settings)
         if args.state_specific != 'off':
             ch['ss_shifts_eV'] = {m: (np.asarray(v) * HARTREE_TO_EV).tolist()
                                   for m, v in res.ss_shifts.items()}

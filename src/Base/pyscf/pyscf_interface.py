@@ -1,7 +1,6 @@
 """pyscf adapters: MO-basis integrals (four-index and density-fitted, with an
 attached environment's dressing), spin-orbital embeddings, the orbital
 response kernel and checks on the reference."""
-import warnings
 import weakref
 
 import numpy as np
@@ -9,19 +8,28 @@ from pyscf import scf, ao2mo, lib
 from pyscf import df as pyscf_df
 from pyscf.scf import stability as scf_stability
 
+from src.Base.numerical_flags import collecting, flag
 from src.Base.numerics.constants import DF_MO_BLOCK, UHF_SPIN_CONTAMINATION_WARN
 from src.Base.factorization.distributed_df import distributed_fock
-from src.Base.environment_seam import environment_of
+from src.Base.environment_seam import NoEnvironment, environment_of
+from src.Base.utils.grids.matsubara import beta_from_mf
+from src.Base.pyscf.cphf import ResponseKernel
 
 #: C^T F C per mean field, keyed weakly so an entry dies with its mean field.
 _FOCK_MO_CACHE = weakref.WeakKeyDictionary()
 
 
-def response_kernel(mf, environment=True):
+def response_kernel(mf, environment=True, comm=None):
     """G(x) = dV_eff/dD . x for this mean field, cached on it.
 
     pyscf's `gen_response` is this operator: `vj - 0.5 vk` on Hartree-Fock,
-    with f_xc and the hybrid scaling on a Kohn-Sham reference.
+    with f_xc and the hybrid scaling on a Kohn-Sham reference. On a
+    density-fitted Hartree-Fock reference with no continuum that responds,
+    it is `cphf.ResponseKernel`, the fit's J - K/2 in fixed auxiliary blocks
+    over comm's ranks (default none: serial), which also builds the
+    exchange of an occupied-virtual density from its occupied
+    half-transforms (`factored`): the one kernel of every orbital response
+    on such a reference, a correlation force's Z-vector included.
 
     A continuum must respond here, and pyscf gates that on
     `equilibrium_solvation`, default False: right for a vertical excitation,
@@ -38,7 +46,8 @@ def response_kernel(mf, environment=True):
 
     Cached because a Z-vector solve calls this inside its matvec; a mean field
     is immutable for one gradient and a displaced geometry gets a new object,
-    so the cache cannot go stale. pyscf's closure holds the mean field, so the
+    so the cache cannot go stale (the fitted kernel, which holds the occupied
+    orbitals, is kept only while the mean field holds the same orbital array). pyscf's closure holds the mean field, so the
     cache is a reference cycle: an abandoned mean field (its integrals, grids,
     xc kernel and the fit cached weakly on its Mole) is freed only by the
     cyclic collector, which `FactorChain.mean_field` runs before each new
@@ -49,6 +58,14 @@ def response_kernel(mf, environment=True):
     the SCF's tiles, f_xc on each rank's block of the grid, one reduction.
     """
     key = '_cached_response_kernel' + ('' if environment else '_gas')
+    if _fitted_hartree_fock(mf, environment, comm):
+        # it holds the occupied orbitals: kept while the mean field holds the
+        # same orbital array and the ranks are the same
+        held = getattr(mf, key + '_fit', None)
+        if held is None or held[0] is not comm or held[1] is not mf.mo_coeff:
+            held = (comm, mf.mo_coeff, ResponseKernel(mf, comm))
+            setattr(mf, key + '_fit', held)
+        return held[2]
     with distributed_fock(mf, build=False) as handles:
         # pyscf's closure holds the numint it was made with and that
         # numint's f_xc on its grid: one made serially is not the ranks' own
@@ -70,6 +87,18 @@ def response_kernel(mf, environment=True):
         with distributed_fock(mf, build=False):
             return fn(x)
     return distributed_response
+
+
+def _fitted_hartree_fock(mf, environment, comm):
+    """Whether `response_kernel` takes `cphf.ResponseKernel` for mf: a
+    Hartree-Fock reference whose J and K are pyscf's density fit, with no
+    continuum responding in this kernel; serially (comm None) only where no
+    distributed SCF left its handles, whose slices then build G instead."""
+    if hasattr(mf, 'xc') or type(getattr(mf, 'with_df', None)) is not pyscf_df.DF:
+        return False
+    if environment and hasattr(mf, 'with_solvent'):
+        return False
+    return comm is not None or getattr(mf, '_distributed', None) is None
 
 
 def fock_mo(mf):
@@ -149,46 +178,71 @@ def get_dipole_integrals(mol, mf, representation='spatial'):
         else:
             return dip_mo
 
-def unrestricted_reference_diagnostics(mf, who):
+def unrestricted_reference_diagnostics(mf, who,
+                                       what='quasiparticle energies'):
     """{'s2', 's2_exact', 'stable', 'spin_contaminated'} of an unrestricted
     reference, warned, cached on the mean field as `reference_diagnostics`.
 
-    A quasiparticle calculation on a UHF/UKS determinant is only as meaningful
-    as the determinant: spin contamination mixes spin states into every
-    orbital energy, and an internally unstable solution is not the ground state
-    the calculation claims to start from. Both are reported rather than
-    silently carried, and computed once per converged mean field (a
-    self-consistent GW loop calls back in every cycle). None for a restricted
-    reference.
+    A calculation on a UHF/UKS determinant is only as meaningful as the
+    determinant: spin contamination mixes spin states into every orbital
+    energy, and an internally unstable solution is not the ground state the
+    calculation claims to start from. Both are reported rather than silently
+    carried, as the named flags 'uhf_spin_contaminated' and
+    'uhf_reference_unstable'. `what` names, in the plural, what `who` builds
+    on the reference, for the two messages. None for a restricted reference.
+
+    Computed once per converged mean field, and warned then (a
+    self-consistent GW loop calls back in every cycle). A later call on the
+    same mean field does not warn again but hands the flags, in its own
+    words, to the `collecting` block it runs in, so every record built on
+    the reference carries them. A reference without any occupied-virtual
+    pair has no orbital rotation and is stable; pyscf's analysis is not
+    asked there (it divides by zero).
     """
     if not isinstance(mf, scf.uhf.UHF):
         return None
     key = np.asarray(mf.mo_energy, float).tobytes()
     cached = getattr(mf, '_reference_diagnostics', None)
-    if cached is not None and cached[0] == key:
-        return cached[1]
-    s2, _ = mf.spin_square()
-    s = 0.5 * mf.mol.spin
-    exact = s * (s + 1.0)
-    _, stable = scf_stability.uhf_internal(mf, return_status=True, verbose=0)
-    # the named flags a record copies (refuse inputs, warn numerics): 'stable'
-    # False, 'spin_contaminated' True
-    out = {'s2': float(s2), 's2_exact': float(exact), 'stable': bool(stable),
-           'spin_contaminated': bool(s2 - exact
-                                     > UHF_SPIN_CONTAMINATION_WARN)}
+    known = cached is not None and cached[0] == key
+    if known:
+        out = cached[1]
+    else:
+        s2, _ = mf.spin_square()
+        s = 0.5 * mf.mol.spin
+        exact = s * (s + 1.0)
+        occupied = [np.asarray(occ) > 0 for occ in mf.mo_occ]
+        stable = True
+        if any(occ.any() and not occ.all() for occ in occupied):
+            _, stable = scf_stability.uhf_internal(mf, return_status=True,
+                                                   verbose=0)
+        # the named flags a record copies (refuse inputs, warn numerics):
+        # 'stable' False, 'spin_contaminated' True
+        out = {'s2': float(s2), 's2_exact': float(exact),
+               'stable': bool(stable),
+               'spin_contaminated': bool(s2 - exact
+                                         > UHF_SPIN_CONTAMINATION_WARN)}
+        mf._reference_diagnostics = (key, out)
+        mf.reference_diagnostics = out
+    raised = []
     if out['spin_contaminated']:
-        warnings.warn(
+        raised.append((
+            'uhf_spin_contaminated',
             f'{who}: the unrestricted reference is spin-contaminated, <S^2> = '
-            f'{s2:.4f} against S(S+1) = {exact:.4f}; its quasiparticle energies '
-            f'describe a mixture of spin states.', RuntimeWarning, stacklevel=3)
-    if not stable:
-        warnings.warn(
+            f'{out["s2"]:.4f} against S(S+1) = {out["s2_exact"]:.4f}; its '
+            f'{what} describe a mixture of spin states.'))
+    if not out['stable']:
+        raised.append((
+            'uhf_reference_unstable',
             f'{who}: the unrestricted reference is internally UNSTABLE -- a '
             f'lower UHF solution exists (pyscf.scf.stability.uhf_internal); '
-            f'the quasiparticle energies start from a saddle point.',
-            RuntimeWarning, stacklevel=3)
-    mf._reference_diagnostics = (key, out)
-    mf.reference_diagnostics = out
+            f'the {what} start from a saddle point.'))
+    for name, text in raised:
+        if known:
+            # warned when it was computed: only the record of this caller
+            with collecting([]) as again:
+                again.append({'flag': name, 'message': text})
+        else:
+            flag(name, text, RuntimeWarning, stacklevel=3)
     return out
 
 
@@ -198,6 +252,38 @@ def spin_index(spin_channel):
         raise ValueError(f"spin_channel must be 'alpha' or 'beta', got "
                          f"{spin_channel!r}")
     return 0 if spin_channel == 'alpha' else 1
+
+
+def get_spin_factor(spin_mode):
+    """The number of spin channels one computed channel stands for: 2 for
+    'restricted' (one spatial channel carries both spins: the spatial density
+    sums two identical channels, and the restricted screening amplitudes
+    restore their sqrt(2) in every term quadratic in them), 1 for
+    'unrestricted' (each channel is its own)."""
+    if spin_mode not in ('restricted', 'unrestricted'):
+        raise ValueError(f"spin_mode must be 'restricted' or 'unrestricted', "
+                         f"got {spin_mode!r}")
+    return 2.0 if spin_mode == 'restricted' else 1.0
+
+
+def require_restricted(mf, who):
+    """Refuse an unrestricted (UHF/UKS) reference on a restricted-only route."""
+    if isinstance(mf, scf.uhf.UHF):
+        raise NotImplementedError(f'{who} is restricted-spin only.')
+
+
+def require_gas_phase(mf, who):
+    """Refuse a mean field that carries an environment."""
+    environment = environment_of(mf)
+    if not isinstance(environment, NoEnvironment):
+        raise NotImplementedError(f'{who} is gas phase only; mf carries an '
+                                  f'environment ({type(environment).__name__}).')
+
+
+def require_zero_temperature(mf, who):
+    """Refuse a thermally smeared mean field."""
+    if beta_from_mf(mf) is not None:
+        raise NotImplementedError(f'{who} is T = 0 only; mf is thermally smeared.')
 
 
 def require_closed_shell_or_unrestricted(mf, who, mol=None):
@@ -229,10 +315,19 @@ def require_closed_shell_or_unrestricted(mf, who, mol=None):
             f'pattern. Run an open shell as UHF/UKS.')
 
 
-def occupied_count(mf):
-    """The closed-shell occupied count of the mean field `mf`."""
-    return int(np.count_nonzero(np.asarray(mf.mo_occ) > 0))
 
+def require_gas_phase_ground_state(mf, who, mol=None, unrestricted=False):
+    """Refuse every reference a gas-phase, T = 0 ground-state route would
+    misread: an open shell run restricted or non-aufbau occupations
+    (`require_closed_shell_or_unrestricted`), an unrestricted one unless the
+    route takes it (`unrestricted`), an attached environment
+    (`require_gas_phase`) and a thermal smearing (`require_zero_temperature`).
+    A route that gains unrestricted spin passes unrestricted=True."""
+    require_closed_shell_or_unrestricted(mf, who, mol=mol)
+    if not unrestricted:
+        require_restricted(mf, who)
+    require_gas_phase(mf, who)
+    require_zero_temperature(mf, who)
 
 def get_orbital_energies(mf, representation='spatial'):
     mo_energy = mf.mo_energy
@@ -815,7 +910,7 @@ def get_system_data(mol=None, mf=None, n_occ_spatial=0, n_act_spatial=2,
 
     The window is the contiguous one [0, n_occ_spatial) | next n_act_spatial |
     rest. An ActiveSpace supplies it instead when given: its MOs are permuted so
-    a character-selected window is contiguous again (src/SingleReference/common/active_space.py).
+    a character-selected window is contiguous again (src/EffectiveHamiltonian/active_space.py).
     """
     mf, h1_mo, eri_chemist, n_occ_spatial, n_act_spatial = _active_window_mean_field(
         mol, mf, n_occ_spatial, n_act_spatial, active_space, 'get_system_data')
@@ -889,3 +984,65 @@ def exchange_channels(mf):
     if omega == 0.0 or beta == 0.0:
         return [(0.0, alpha)]
     return [(0.0, alpha + beta), (float(omega), -beta)]
+
+
+def freeze_core(mf, ncore=None):
+    """Frozen-core view of a converged closed-shell mean field.
+
+    The lowest `ncore` orbitals (default pyscf's `chemcore`) are frozen with
+    occupation 2 and removed from the orbital space. The core is kept in a
+    fixed one-body term and a constant energy:
+
+        h_eff  = h + 2J[core] - K[core]                (AO basis)
+        E_core = Tr[D_core (h + (1/2)(2J - K)[core])]
+
+    so that, over the active orbitals, h_eff + 2J[gamma] - K[gamma] is the
+    full Fock matrix whenever gamma is the active density. As the core is
+    frozen at the full-HF core orbitals, the full-HF active orbitals are the
+    frozen-core HF solution; no new SCF is needed.
+
+    Returns (mf_fc, mol_fc). mf_fc is a shallow copy of mf with mo_coeff,
+    mo_energy and mo_occ cut to the active orbitals, get_hcore returning
+    h_eff and `frozen_core = ncore`. mol_fc is a copy of mf.mol whose
+    energy_nuc() returns E_nuc + E_core, so a total energy built from
+    (mf_fc, mol_fc) is the all-electron one. mf_fc.e_tot is the full HF
+    energy. The number of active doubly occupied orbitals is
+    mf.mol.nelectron // 2 - ncore.
+    """
+    import copy
+    from pyscf.data.elements import chemcore
+
+    if isinstance(mf, scf.uhf.UHF):
+        raise NotImplementedError('freeze_core is closed-shell only')
+    mol = mf.mol
+    if ncore is None:
+        ncore = chemcore(mol)
+    if not 0 <= ncore <= mol.nelectron // 2:
+        raise ValueError(f'ncore={ncore} outside [0, nocc={mol.nelectron // 2}]')
+
+    C_core = mf.mo_coeff[:, :ncore]
+    dm_core = 2.0 * C_core @ C_core.T
+    hcore = mf.get_hcore(mol)
+    vj, vk = mf.get_jk(mol, dm_core)
+    v_core = vj - 0.5 * vk
+    h_eff = hcore + v_core
+    e_core = float(np.einsum('ij,ji->', dm_core, hcore + 0.5 * v_core).real)
+    e_nuc_fc = mol.energy_nuc() + e_core
+
+    mol_fc = mol.copy()
+    mol_fc.energy_nuc = lambda *args, **kwargs: e_nuc_fc
+
+    # copy.copy goes through pyscf's __getstate__/__setstate__, which set
+    # _opt and _eri to None; reset() restores _opt for the direct-SCF get_jk
+    # (taken once nao**4 integrals exceed max_memory), and the in-core _eri,
+    # if any, is the same AO tensor and is shared.
+    mf_fc = copy.copy(mf)
+    mf_fc.reset(mol_fc)
+    mf_fc._eri = getattr(mf, '_eri', None)
+    mf_fc.mo_coeff = mf.mo_coeff[:, ncore:]
+    mf_fc.mo_energy = mf.mo_energy[ncore:]
+    mf_fc.mo_occ = mf.mo_occ[ncore:]
+    mf_fc.get_hcore = lambda *args, **kwargs: h_eff
+    mf_fc.frozen_core = ncore
+    mf_fc.e_core = e_core
+    return mf_fc, mol_fc

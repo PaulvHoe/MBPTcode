@@ -41,10 +41,10 @@ int3c2e_ip1 and int3c2e_ip2 are all +(grad .), so every nuclear derivative
 built from them carries a minus.
 """
 import threading
-import warnings
 from contextlib import contextmanager
 
 import numpy as np
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import (ISDF_DUCHEMIN_BLASE, FIT_CHOLESKY_BLOCK,
                                          FIT_REALIZATIONS, ISDF_TEST_SETS,
                                          THREE_CENTER_BLOCK_BYTES,
@@ -52,13 +52,13 @@ from src.Base.numerics.constants import (ISDF_DUCHEMIN_BLASE, FIT_CHOLESKY_BLOCK
 import scipy.linalg
 from pyscf import df as pyscf_df
 
-from src.Base.factorization.distributed_df import distributed_handles
+from src.Base.factorization.df_distribution import distributed_handles
 from src.Base.factorization.distributed_isdf_jk import DistributedISDFJK
 from src.environments.environment import dresses_interaction
-from src.Base.factorization.isdf_jk import ISDFJK, isdf_grid
+from src.Base.factorization.isdf_jk import interpolated_exchange, isdf_grid
 from src.Base.factorization.separable_ri import (ANGULAR_WEIGHTS, FRAME_DECAY, ao_l_labels,
                                                  content_key, atomic_frames,
-                                                 fit_settings, aux_metric_sqrt, fit_M_stable,
+                                                 fit_settings, aux_metric_sqrt, fit_M,
                                                  rows_transpose_product,
                                                  screened_layout, fit_test_set_D,
                                                  fit_test_set_layout)
@@ -73,10 +73,11 @@ from src.gradients.isdf_adjoint_pieces import (GaugeAdjoint, PointChain,
                                                sqrtm_adjoint,
                                                two_centre_adjoint)
 from src.gradients.skeleton_tiles import isdf_exchange_seeds
-from src.Base.factorization.shell_runs import shell_runs
-from src.Base.factorization.sliced_factors import GridTileRows, SlicedFactors
+from src.Base.factorization.ao_product_fit import three_centre_block
+from src.Base.factorization.shell_runs import functions_to_atoms, shell_runs
 from src.Base.utils.parallel.mpi_grid import current_comm, lockstep
-from src.Base.pyscf.pyscf_interface import auxmol_of, exchange_channels
+from src.Base.pyscf.pyscf_interface import exchange_channels
+from src.Base.factorization.factor_storage import is_sliced, is_tiled, copied
 
 #: The row-fit adjoint pending on this thread (`one_fit_adjoint`): each
 #: simulated rank is a thread assembling its own force.
@@ -89,10 +90,14 @@ class FitKey:
     the AO-product test set, which screens nothing), the tile edge and the
     estimator's settings. Seeds of one key share one call (`contract`):
     `isdf_fit_adjoint.fit_rows_adjoints`, or on the AO-product test set
-    `ao_product_fit_adjoint.ao_product_fit_rows_adjoints`."""
+    `ao_product_fit_adjoint.ao_product_fit_rows_adjoints`.
+
+    eigensystems: the forward fit's `separable_ri.MetricEigensystems`, which
+    the call reads instead of decomposing the fit's metrics again; not part
+    of the key (what it holds is a function of the key's content)."""
 
     def __init__(self, mol, auxmol, coords, layout, block, numerics=None,
-                 test_set=ISDF_DUCHEMIN_BLASE):
+                 test_set=ISDF_DUCHEMIN_BLASE, eigensystems=None):
         l_max_second, regularization, block_memory_gb = fit_settings(
             numerics, 'l_max_second', 'regularization', 'block_memory_gb')
         if test_set not in ISDF_TEST_SETS:
@@ -103,6 +108,7 @@ class FitKey:
                 + ('no pair layout' if test_set == 'ao_products'
                    else 'the pair layout its fit kept'))
         self.test_set = test_set
+        self.eigensystems = eigensystems
         self.mol, self.auxmol = mol, auxmol
         self.coords, self.layout = np.asarray(coords), layout
         self.block = int(block)
@@ -127,7 +133,8 @@ class FitKey:
         """[RowFitAdjoint] of `targets` (`AdjointSeeds`) on this fit."""
         return row_fit_adjoints(self.test_set, self.mol, self.auxmol,
                                 self.coords, self.layout, targets,
-                                numerics=self.numerics, block=self.block)
+                                numerics=self.numerics, block=self.block,
+                                eigensystems=self.eigensystems)
 
 
 class PendingFitAdjoint:
@@ -414,41 +421,19 @@ def three_centre_adjoint(mol, auxmol, G3, omega=0.0, max_bytes=THREE_CENTER_BLOC
     with mol.with_range_coulomb(omega), auxmol.with_range_coulomb(omega):
         for sh0, sh1 in shell_runs(mol.ao_loc_nr(), max_bytes // int(per_ao)):
             a0, a1 = ao_loc[sh0], ao_loc[sh1]
-            sl = (sh0, sh1, 0, mol.nbas, 0, auxmol.nbas)
-            d1 = pyscf_df.incore.aux_e2(
-                mol, auxmol, intor='int3c2e_ip1', aosym='s1', comp=3,
-                shls_slice=sl).reshape(3, a1 - a0, nao, naux)
+            run = (sh0, sh1, a0, a1)
+            d1 = three_centre_block(mol, auxmol, run, 'int3c2e_ip1', 3)
             # minus, for the same reason as the two-centre case
             t_first[:, a0:a1] = -np.einsum('xmnP,mnP->xm', d1, G3[a0:a1],
                                            optimize=True)
             t_second[:, a0:a1] = -np.einsum('xnmP,mnP->xn', d1, G3[:, a0:a1],
                                             optimize=True)
             del d1
-            d2 = pyscf_df.incore.aux_e2(
-                mol, auxmol, intor='int3c2e_ip2', aosym='s1', comp=3,
-                shls_slice=sl).reshape(3, a1 - a0, nao, naux)
+            d2 = three_centre_block(mol, auxmol, run, 'int3c2e_ip2', 3)
             t_aux -= np.einsum('xmnP,mnP->xP', d2, G3[a0:a1], optimize=True)
             del d2
-    grad = np.zeros((mol.natm, 3))
-    for ia, (_, _, p0, p1) in enumerate(mol.aoslice_by_atom()):
-        grad[ia] += t_first[:, p0:p1].sum(axis=1) + t_second[:, p0:p1].sum(axis=1)
-    for ia, (_, _, q0, q1) in enumerate(auxmol.aoslice_by_atom()):
-        grad[ia] += t_aux[:, q0:q1].sum(axis=1)
-    return grad
-
-
-def dfactor_adjoint(mol, auxmol, coords, D_bar, layout, pts_local,
-                    atom_of_point, frames=None, decay=FRAME_DECAY,
-                    numerics=None, with_frames=True,
-                    environment=None, body=None):
-    """(natm, 3) gradient of sum_{gP} D_bar[g,P] D[g,P], D = M^T V_env^(1/2):
-    one gauge of `dfactor_adjoint_gauges`. A test gate, read by no
-    production route."""
-    return dfactor_adjoint_gauges(mol, auxmol, coords,
-                                  [(D_bar, environment)], layout, pts_local,
-                                  atom_of_point, frames=frames, decay=decay,
-                                  numerics=numerics,
-                                  with_frames=with_frames, body=body)
+    grad = functions_to_atoms(t_first, mol) + functions_to_atoms(t_second, mol)
+    return grad + functions_to_atoms(t_aux, auxmol)
 
 
 def product_pairs(mol, numerics=None):
@@ -555,7 +540,7 @@ def dfactor_adjoint_gauges(mol, auxmol, coords, gauges, layout, pts_local,
     del F_pairs
     ngram = len(gmu)
     D_test = fit_test_set_D(mol, auxmol, coords, (gmu, gnu, gw))
-    M = fit_M_stable(D_test, F, numerics)
+    M = fit_M(D_test, F, numerics)
 
     V_bar = np.zeros_like(V)
     ao_bar = np.zeros_like(ao)
@@ -628,7 +613,8 @@ def dfactor_adjoint_gauges(mol, auxmol, coords, gauges, layout, pts_local,
 def row_fit_adjoint(mol, auxmol, coords, d_bar, x_bar, mo_coeff, layout,
                     pts_local, atom_of_point, frames=None, decay=FRAME_DECAY,
                     with_frames=True, block=None, pending=None, body=None,
-                    gauges=(), test_set=ISDF_DUCHEMIN_BLASE):
+                    gauges=(), test_set=ISDF_DUCHEMIN_BLASE,
+                    eigensystems=None):
     """(g_collocation, g_fit, held): the collocation branch of X_bar and the
     fit branch of D_bar on the row-distributed fit, `fit_rows`' estimator on
     the frozen `layout` (its Gram matrix over every product pair), or with
@@ -655,11 +641,12 @@ def row_fit_adjoint(mol, auxmol, coords, d_bar, x_bar, mo_coeff, layout,
 
     pending: the force's `PendingFitAdjoint`, whose skeletons' seeds ride
     the same call (`PendingFitAdjoint.contract`); a skeleton pooled into
-    this target arrives inside these two branches.
+    this target arrives inside these two branches. eigensystems: the
+    forward fit's `separable_ri.MetricEigensystems` (`FitKey`), or None.
     """
     key = FitKey(mol, auxmol, coords, layout,
                  FIT_CHOLESKY_BLOCK if block is None else block,
-                 test_set=test_set)
+                 test_set=test_set, eigensystems=eigensystems)
     chain = PointChain(pts_local, atom_of_point, frames, with_frames, decay,
                        body=body)
     dressed, bare, bare_root = [], [d_bar], []
@@ -694,10 +681,9 @@ def _bare_sum(values):
         return None
     if len(values) == 1:
         return values[0]
-    tiled = [i for i, v in enumerate(values) if isinstance(v, GridTileRows)]
+    tiled = [i for i, v in enumerate(values) if is_tiled(v)]
     first = values.pop(tiled[0] if tiled else 0)
-    out = (GridTileRows(first.rows.copy(), first.npts, first.block, first.comm)
-           if isinstance(first, GridTileRows) else np.array(first, float))
+    out = copied(first, float)
     for v in values:
         out += v
     return out
@@ -709,7 +695,7 @@ def orbital_rotation_rows(x_mo, x_bar, block=None):
     or X_mo whole on one. `separable_ri.rows_transpose_product` in fixed
     tiles of `block` points: no rank holds X_mo whole, and Y is the same
     bits at every rank count."""
-    if isinstance(x_mo, SlicedFactors):
+    if is_sliced(x_mo):
         comm = x_mo.require(current_comm()).comm
         return rows_transpose_product(x_mo.X_mo, x_mo.rows[0], x_bar,
                                       block=block, comm=comm)
@@ -806,13 +792,13 @@ def isdf_exchange_skeleton(mf, dm=None, dm_other=None, prefactor=1.0,
         return _exchange_skeleton_rows(mf, dm, dm_other, prefactor, channels)
     with_df = mf.with_df
     require_placed_grid(with_df, 'the ISDF exchange skeleton')
-    mol, auxmol, crd = with_df.mol, with_df.auxmol, with_df.coords
+    mol, auxmol, crd = with_df.mol, with_df.fit_mole(), with_df.coords
     nao, naux = mol.nao_nr(), auxmol.nao_nr()
 
     # The fit is rebuilt, not taken from the mean field, so that the function
     # differentiated is a single realization of the SCF's estimator
     # (`fit_M_streaming`: the Gram matrix over every product pair, F over the
-    # screened ones): `fit_adjoint` reverses `fit_M_stable` on D over every
+    # screened ones): `fit_adjoint` reverses `fit_M` on D over every
     # product pair with F zero on the screened ones. Taking the SCF's own M
     # instead mixes two realizations, which on water/cc-pVDZ differ by
     # 1.1e-08 relative in the fit's near-null space and move this force by
@@ -835,7 +821,7 @@ def isdf_exchange_skeleton(mf, dm=None, dm_other=None, prefactor=1.0,
     F = np.zeros((naux, ngram + naux))
     F[:, cols] = np.linalg.solve(V, e3c[mu, nu, :].T) * wc[None, :]
     F[:, ngram:] = np.eye(naux)
-    M = fit_M_stable(D_test, F, with_df.numerics)
+    M = fit_M(D_test, F, with_df.numerics)
     X = mol.eval_gto('GTOval_sph', crd)
 
     # One channel per exchange operator, sharing the fit. The ISDF route keeps
@@ -957,7 +943,7 @@ def _exchange_rows_fit(mf):
     else:
         coords, radii, origins = lockstep(isdf_grid(
             mol, counts=with_df.counts if with_df.named_counts else None,
-            radii=with_df.radii, auxbasis=with_df.auxbasis,
+            radii=with_df.radii, auxbasis=with_df.grid_auxbasis,
             n_start=with_df.n_start, return_info=True,
             frames=with_df.frozen_frames,
             runtime_radii=with_df.numerics.isdf.runtime_radii))
@@ -965,7 +951,9 @@ def _exchange_rows_fit(mf):
         raise RuntimeError(
             "the distributed SCF's interpolation points are not this mean "
             "field's grid, so its fit is not the one the energy used")
-    auxmol = handle.auxmol if handle is not None else auxmol_of(mf)
+    # the exchange fit's set (`ISDFJK.fit_auxbasis`), not J's
+    auxmol = (handle.fit_auxmol if handle is not None
+              else with_df.fit_mole())
     block = handle.tile if handle is not None else FIT_CHOLESKY_BLOCK
     layout = (with_df.pair_layout if with_df.pair_layout is not None else
               screened_layout(mol, coords, numerics=with_df.numerics,
@@ -994,18 +982,31 @@ def _ao_exchange_rows_fit(mf):
         coords = handle.coords
     else:
         coords, radii, origins = lockstep(with_df.place_grid())
+    if with_df.selection is None and radii is None:
+        # a mean field that never placed its grid (one converged on another's
+        # distributed slices): its build's own placement, the pivoted
+        # selection among it, which the clouds must be
+        placed_here, radii, origins = lockstep(with_df.place_grid())
+        if not np.allclose(placed_here, coords, rtol=0.0, atol=1e-10):
+            raise RuntimeError(
+                "the points this mean field places are not the ones its "
+                "distributed slices were fitted on, so its point chain "
+                "would differentiate another fit")
     if with_df.selection is not None:
         pts_local, owner = with_df.selection
     else:
-        if radii is None:
-            # the tabulated grid's clouds: the build's own placement
-            _, radii, origins = lockstep(with_df.place_grid())
         pts_local, owner = point_layout(mol, radii, origins)
     if handle is not None and not np.array_equal(handle.coords, coords):
         raise RuntimeError(
             "the distributed SCF's interpolation points are not this mean "
             "field's grid, so its fit is not the one the energy used")
-    auxmol = handle.auxmol if handle is not None else auxmol_of(mf)
+    if len(owner) != len(coords):
+        raise RuntimeError(
+            f'the mean field\'s fit holds {len(coords)} points and its point '
+            f'chain {len(owner)}: the chain would differentiate another fit')
+    # the exchange fit's set (`ISDFJK.fit_auxbasis`), not J's
+    auxmol = (handle.fit_auxmol if handle is not None
+              else with_df.fit_mole())
     block = handle.tile if handle is not None else FIT_CHOLESKY_BLOCK
     key = FitKey(mol, auxmol, coords, None, block, numerics=with_df.numerics,
                  test_set='ao_products')
@@ -1032,7 +1033,7 @@ def require_fitted_coulomb(mf, what):
     'df-direct'): every ISDF-K skeleton takes the Coulomb derivative from the
     density-fitted one, which is the derivative of another function then."""
     with_df = getattr(mf, 'with_df', None)
-    if isinstance(with_df, ISDFJK) and with_df.j_route != 'df-direct':
+    if interpolated_exchange(mf) and with_df.j_route != 'df-direct':
         raise NotImplementedError(
             f'{what} takes the Coulomb derivative from the density-fitted '
             f'skeleton, which is the right function only for '
@@ -1048,7 +1049,7 @@ def mean_field_exchange_wanted(mf):
     pending call's stash both read. Every exchange channel counts, so a
     screened hybrid with no long-range exact exchange (alpha = 0) still has
     its short-range term."""
-    return (isinstance(getattr(mf, 'with_df', None), ISDFJK)
+    return (interpolated_exchange(mf)
             and any(w != 0.0 for _, w in exchange_channels(mf)))
 
 
@@ -1128,5 +1129,6 @@ def one_fit_adjoint(mf, mean_field=False):
             'held and no nuclear assembly evaluated them: the force would '
             'miss them')
     if pending.stash is not None:
-        warnings.warn('the mean-field exchange skeleton was contracted ahead '
-                      'of a force that never asked for it', RuntimeWarning)
+        flag('exchange_skeleton_unused',
+             'the mean-field exchange skeleton was contracted ahead of a '
+             'force that never asked for it', RuntimeWarning, stacklevel=1)

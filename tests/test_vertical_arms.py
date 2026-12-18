@@ -23,8 +23,9 @@ from src.photophysics import chain, vertical_arms
 from src.photophysics.cli import declaration_of, parser
 from tests.photophysics_cases import (calls, halves_electrons,
                                       occupied_counts_by_hand, run_in)
+from tests.molecules import WATER_AT_ORIGIN_COARSE
 
-WATER = 'O 0 0 0; H 0 0.76 0.59; H 0 -0.76 0.59'
+WATER = WATER_AT_ORIGIN_COARSE
 PACKAGE = pathlib.Path(vertical_arms.__file__).resolve().parent
 #: Options the arms must read from the declaration, all set.
 SHARED = ['--grid-accuracy', 'G1', '--nroots', '5', '--n-states', '2',
@@ -38,9 +39,10 @@ def declaration(out, *extra):
             '--environment', 'gas', '--temperature', '300',
             '--lambda-env', '0.05', '--nudge', '0', '--no-far-start',
             '--refreeze', '0', '--saddle-check', '0', '--df-check', '0',
-            '--hessian', 'analytic-df', '--relaxed-solvation', 'equilibrium',
+            '--hessian', 'analytic-df', '--ground', 'dft',
+            '--relaxed-solvation', 'equilibrium',
             '--span', 'full', '--manifold-gaps', 'stacked',
-            '--qp-states', 'admitted', '--out', str(out),
+            '--qp-states', 'admitted', '--recipe', 'none', '--out', str(out),
             *SHARED, *extra]
     return declaration_of(parser().parse_args(argv))
 
@@ -100,7 +102,7 @@ def test_one_mean_field_factory(one, monkeypatch):
         SCF_ENERGY_CONV_TOL, SCF_ENERGY_GRAD_TOL)
     assert arms.parent == d.numerics.identity()
     assert 'energies only' in arms.reason
-    for key in ('finish', 'span', 'surface_route'):
+    for key in ('finish', 'span'):
         assert k_run[key] == k_arm[key], key
 
 
