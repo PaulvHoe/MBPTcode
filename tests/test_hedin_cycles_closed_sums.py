@@ -35,22 +35,31 @@ gap with the counts 165,14,M,14 (the fermion grid to 80 Ha, the vertex box twice
 8. The memory model: MatsubaraBackend._closed_bytes is (0, 0) with the switch off and the formula of its docstring with
    it on; a cycle-2 run of SG-Gamma/W holds (tracemalloc's peak) at most the switch-off run's peak plus the model's
    closed-sum terms (step B adds its node weights only, never a copy of the vertex box: the run holds less than the
-   switch-off run, measured 45.9 against 72.5 MB, as step B skips the boson grid's chain); and at a tile of 2e-6 GB,
-   where step B meets its nodes one position at a time, Sigma^(2) is the one-block run's to MIRROR_TOL.
+   switch-off run, measured 38.7 against 72.5 MB, as step B skips the boson grid's chain, 46.0 MB with each of its
+   sums computing its own nodes); and at a tile of 2e-6 GB, where step B meets its nodes one position at a time,
+   Sigma^(2) is the one-block run's to MIRROR_TOL.
 9. The quasiparticles at tier B's ratio (m_boson = 4 m_vertex), the HOMO and LUMO only (lever 2's review, C.7: the
-   deep levels' continuation moves them by more than the sums do). In cycle 1 of both SG schemes, the switch on
-   against off (lever 1's engine) to QP_TOL_MEV. In cycle 2, the switch on at m_boson 56 against 112 to QP_TOL_MEV,
-   with the shift against the switch off printed, not checked: on He today's sums move cycle 2's HOMO and LUMO by 1
-   to 7 meV between m_boson 56 and 896, with negative-weight and instability flags at large m_boson, so they are no
-   reference there. Each level checked is a quasiparticle.
+   deep levels' continuation moves them by more than the sums do). In cycle 2 of both SG schemes, Sigma^(2) with the
+   switch on at m_boson 56 against 112 at the continuation's points (the HOMO's and LUMO's diagonal at the lowest
+   HEDIN_QP_PADE_POINTS Matsubara points) to SIGMA2_GRID_TOL, and in cycles 1 and 2 each level is a quasiparticle,
+   with the switch on and off at 56 in cycle 1 and on at 56 and 112 in cycle 2. The quasiparticle energies' shifts are
+   printed, not checked: the continuation moves a root by more than Sigma moves (SIGMA2_GRID_TOL's comment), and
+   today's sums move cycle 2's HOMO and LUMO on He by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
+   instability flags at large m_boson, so they are no reference there.
+10. Step B's shared nodes (tangents.SHARED_STEPB_NODES): in cycle 2 of SG-Gamma/W the vertex tangent and its
+   triangle compute each position of the union of S2's and S3's nodes once (PerTransfer.at counted where its key
+   changes, Tangents._triangle behind the shared triangle's cache), and W's tangents (the screened and the bare
+   polarizability's) S2's nodes alone, twice in all, where each sum computing its own meets the vertex tangent at both
+   sets. Sigma^(2) matches that run's to MIRROR_TOL. SG-I/L, with S3 alone, computes S3's nodes.
 
-Run: python tests/test_hedin_cycles_closed_sums.py (26 to 30 s on one BLAS thread, two forked workers for a second),
+Run: python tests/test_hedin_cycles_closed_sums.py (about 31 s on one BLAS thread, two forked workers for a second),
 or under pytest.
 """
 import os
 import sys
 import tracemalloc
 import warnings
+from collections import Counter
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
@@ -89,13 +98,18 @@ RICHARDSON_TOL = 1e-6
 #: measured 8.8e-11 and 9.2e-11 with the switch on, 8.5e-11 off, and 5e-5 to 1e-4 on the prototype with the sums
 #: mixed)
 O0_TOL = 1e-8
-#: the mirrored transfers against the full box, relative (rounding)
+#: rounding, relative: the mirrored transfers against the full box, step B's nodes in blocks of one position against
+#: one block, and step B's shared nodes against each sum's own
 MIRROR_TOL = 1e-13
-#: the HOMO and LUMO energies in meV: cycle 1 with the switch on against off at m_boson = 4 m_vertex (lever 2's review,
-#: C.7: the shift is today's boson-grid error, 0.16 to 0.32 meV in tier B's cycle-1 HOMO IPs, measured -0.20 and -0.03
-#: meV on He), cycle 2 with the switch on at m_boson 56 against 112 (measured 0.00 to 0.15 meV, the continuation's
-#: own sensitivity: SG-I/L's LUMO moves by 0.15 meV where Sigma^(2) moves by 1.8e-12)
-QP_TOL_MEV = 0.5
+#: cycle 2's Sigma^(2) with the switch on at m_boson 56 against 112 at the continuation's points (the HOMO's and LUMO's
+#: diagonal of dSigma^(2) = Sigma^(2) - Sigma^(0) at the lowest HEDIN_QP_PADE_POINTS Matsubara points, as
+#: quasiparticles._fit takes them), relative to its largest value there: SG-I/L at step B's accuracy (measured 4.8e-11
+#: and 9.1e-11), SG-Gamma/W at the final sums' DLR-tail floor (4.4e-6 and 5.1e-6, check 5's residual). The roots are
+#: not checked (until 2026-12-18 they were, to 0.5 meV): the AAA continuation moves them by more than Sigma moves. On
+#: He the spread of a root over 20 draws of relative noise 1e-15 on the fit's values reaches 0.41 meV in cycle 1 and
+#: 7.6 meV in cycle 2 (SG-I/L's LUMO), and ADA's Sigma^(2), within 4e-14 of the workstation's, moved SG-I/L's LUMO by
+#: 0.6 to 0.8 meV (ADA job 1002757, where this check failed at 1.27 meV against 0.15 on the workstation)
+SIGMA2_GRID_TOL = dict(sg_il=1e-9, sg_gw=1e-5)
 #: Numerics' identity by default and with hedin=dict(beta=10.0, m_boson=56), as the code before the switch wrote them
 DEFAULT_IDENTITY = 'e6f716b5f3c99e8f25935d7854b7b9fdfb2c65b763a46434d3722475d0a6ad5d'
 HEDIN_IDENTITY = '6cb6370b24f91821b15e774f6efe81711b230ca3d63d3503afd9eeb5928ce70e'
@@ -437,28 +451,81 @@ def check_memory_model():
 
 
 # ---------------------------------------------------------------------------- 9. the quasiparticles
+def fit_values(alg, hist, n, p):
+    """dSigma^(n)_pp's frequency-dependent part at the continuation's points, as quasiparticles._fit takes it."""
+    g = alg.grids
+    i = np.arange(min(g.n_fermion, alg.numerics.hedin.qp_pade_points))
+    return (hist.sigmas[n] - hist.sigmas[0]).dyn[i + g.n_fermion, p, p]
+
+
 def check_quasiparticles():
     on, off, on112 = he_backend(56), he_backend(56, False), he_backend(112)
+    orbitals = (on.start.nocc - 1, on.start.nocc)
     ok = True
     for scheme in ('sg_gw', 'sg_il'):
-        qp = {}
+        hist, qp = {}, {}
         for alg in (on, off, on112):
-            hist = run_cycles(alg, scheme, 'HF', 2)
-            qp[alg] = {n: quasiparticles(alg, hist, n) for n in (1, 2)}
+            hist[alg] = run_cycles(alg, scheme, 'HF', 2)
+            qp[alg] = {n: quasiparticles(alg, hist[alg], n, orbitals) for n in (1, 2)}
 
         def shift(a, b, n):
-            return [(x.energy - y.energy) * HARTREE_TO_EV * 1e3 for x, y in zip(qp[a][n], qp[b][n])]
+            return '{:+.3f} and {:+.3f} meV'.format(*[(x.energy - y.energy) * HARTREE_TO_EV * 1e3
+                                                      for x, y in zip(qp[a][n], qp[b][n])])
 
         found = all(q.quasiparticle for q in qp[on][1] + qp[off][1])
-        one = shift(on, off, 1)
-        ok &= check(found and max(map(abs, one)) <= QP_TOL_MEV, f'{scheme}, cycle 1: the HOMO and LUMO with the '
-                    'closed sums against today\'s sums at m_boson = 4 m_vertex', f'{one[0]:+.4f} and {one[1]:+.4f} meV')
+        ok &= check(found, f'{scheme}, cycle 1: the HOMO and LUMO are quasiparticles with the closed sums and with '
+                    'today\'s sums at m_boson = 4 m_vertex', f'the IPs shift by {shift(on, off, 1)} (not checked)')
+        err = max(rel(fit_values(on, hist[on], 2, p), fit_values(on112, hist[on112], 2, p)) for p in orbitals)
         found = all(q.quasiparticle for q in qp[on][2] + qp[on112][2])
-        two, today = shift(on, on112, 2), shift(on, off, 2)
-        ok &= check(found and max(map(abs, two)) <= QP_TOL_MEV, f'{scheme}, cycle 2: the HOMO and LUMO with the '
-                    'closed sums at m_boson 56 against 112', f'{two[0]:+.4f} and {two[1]:+.4f} meV (today\'s sums at '
-                    f'56 differ by {today[0]:+.3f} and {today[1]:+.3f} meV, not checked)')
+        ok &= check(found and err <= SIGMA2_GRID_TOL[scheme], f'{scheme}, cycle 2: Sigma^(2) at the continuation\'s '
+                    'points with the closed sums at m_boson 56 against 112, the HOMO and LUMO quasiparticles at both',
+                    f'{err:.1e}, the IPs shift by {shift(on, on112, 2)} (today\'s sums at 56 by {shift(on, off, 2)}, '
+                    'not checked)')
     return ok
+
+
+# ---------------------------------------------------------------------------- 10. step B's shared nodes
+def check_shared_nodes():
+    computed, whole = Counter(), Counter()
+    at, triangle = tangents.PerTransfer.at, tangents.Tangents._triangle
+
+    def counting(self, k, pos=None):
+        key = (k, None if pos is None else np.asarray(pos, dtype=np.int64).tobytes())
+        if getattr(self._last, 'key', None) != key:
+            (whole if pos is None else computed)[type(self).__name__] += 1 if pos is None else len(pos)
+        return at(self, k, pos)
+
+    def counting_triangle(self, t, vertex_static, m, pos=None):
+        (whole if pos is None else computed)['triangle'] += 1 if pos is None else len(pos)
+        return triangle(self, t, vertex_static, m, pos)
+
+    sigma, counts = {}, {}
+    saved = tangents.SHARED_STEPB_NODES
+    tangents.PerTransfer.at, tangents.Tangents._triangle = counting, counting_triangle
+    try:
+        for scheme, shared in (('sg_gw', True), ('sg_gw', False), ('sg_il', True)):
+            tangents.SHARED_STEPB_NODES = shared
+            alg = he_backend(56)
+            computed.clear()
+            sigma[scheme, shared] = run_cycles(alg, scheme, 'HF', 2).sigmas[2].at_grid()
+            counts[scheme, shared] = dict(computed)
+    finally:
+        tangents.PerTransfer.at, tangents.Tangents._triangle = at, triangle
+        tangents.SHARED_STEPB_NODES = saved
+    closed = alg.closed_sums()
+    bases = [(closed.stepb(m, 'S2').nodes, closed.stepb(m, 'S3').nodes) for m in range(alg.grids.m_vertex + 1)]
+    s2, s3 = sum(len(a) for a, _ in bases), sum(len(b) for _, b in bases)
+    union = sum(len(np.union1d(a, b)) for a, b in bases)
+    gw, own, il = counts['sg_gw', True], counts['sg_gw', False], counts['sg_il', True]
+    err = rel(sigma['sg_gw', True], sigma['sg_gw', False])
+    return check(not whole and gw == dict(BosonTangent=2 * s2, VertexTangent=union, triangle=union)
+                 and il == dict(VertexTangent=s3, triangle=s3) and own['VertexTangent'] > union and err <= MIRROR_TOL,
+                 'step B\'s shared nodes: in SG-Gamma/W the vertex tangent and its triangle at the union of S2\'s and '
+                 'S3\'s nodes once and W\'s tangents at S2\'s, Sigma^(2) that of each sum computing its own, SG-I/L at '
+                 'S3\'s nodes', f'positions over the transfers: vertex {gw.get("VertexTangent")} and triangle '
+                 f'{gw.get("triangle")} (union {union}, each its own {own.get("VertexTangent")} and '
+                 f'{own.get("triangle")}), W {gw.get("BosonTangent")} (S2 {s2}, twice), SG-I/L '
+                 f'{il.get("VertexTangent")} (S3 {s3}), Sigma^(2) {err:.1e}')
 
 
 def run():
@@ -481,6 +548,8 @@ def run():
     ok &= check_memory_model()
     print('\n-- 9. the quasiparticles')
     ok &= check_quasiparticles()
+    print('\n-- 10. step B\'s shared nodes')
+    ok &= check_shared_nodes()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

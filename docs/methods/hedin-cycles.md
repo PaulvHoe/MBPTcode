@@ -376,12 +376,21 @@ that tier B's records leave out.
 
 *Cost and memory.* At tier B's own grids the prototype, whose Σ the port reproduces (5e-14 in SG-I/L, 2e-10 in SG-Γ/W
 where S2 now takes its own rows), ran cycles 1 and 2 3.4 to 6.0 times faster than the reorderings alone on one worker,
-and 15 to 24 times faster than the code before both (ADA, 2026-12-16). Step B meets its nodes in the engine's tile
+and 15 to 24 times faster than the code before both (ADA, 2026-12-16). In SG-Γ/W both of step B's sums meet the vertex
+tangent, S2 through W's tangent (whose polarizability meets it at S2's nodes) and S3 directly, at node sets of their
+own. They share it (`tangents.SHARED_STEPB_NODES`, 2026-12-18): the nodes run in blocks of the union of the two sets, S2
+first, and S3 reads the rows the vertex tangent holds from S2's coupling (`PerTransfer.kept`) and computes it at its
+other nodes alone. Each node then meets the vertex tangent and its triangle once, 751 positions over the transfers in
+place of 1220 on He/cc-pVDZ at m_boson 56, and 2530 (the union of S2's 2051 and S3's 2045 nodes) on Ar/6-31+G* at its
+own grid, where the port's SG-Γ/W spent 223.5 s in the vertex tangent's pair-space solves and 78.2 s in its triangles
+(ADA job 1002757, before the change), and Σ^(2) moves at rounding (1.6e-16 on He). W's tangent stays at S2's nodes, and
+the triangles drop with the vertex tangent (751 in place of 1220 on He). Step B meets its nodes in the engine's tile
 blocks and writes the vertex box's result in place, so a transfer adds only its node weights, 3 r N n_box complex
 numbers for r ≤ 2 rank + 1 node columns, and S1's tail weights, (p + rank) n_box N² (n_box = 2 n_vertex, p the tail's
-nodes, rank its frequencies), and the run holds p N⁴ and (p + rank) 2 n_fermion N² more (`MatsubaraBackend
-._closed_bytes`, in `check_memory`'s model). A cycle-2 run of SG-Γ/W on He/cc-pVDZ held 45.9 MB with them against
-72.5 MB without (tracemalloc), as step B skips the boson grid's chain.
+nodes, rank its frequencies), and the run holds p N⁴ and (p + rank) 2 n_fermion N² more
+(`MatsubaraBackend._closed_bytes`, in `check_memory`'s model). A cycle-2 run of SG-Γ/W on He/cc-pVDZ held 38.7 MB with
+them against 72.5 MB without (tracemalloc), as step B skips the boson grid's chain, and 46.0 MB with each of step B's
+sums computing its own nodes.
 
 *Reproducibility.* The bases are built once in the parent, so forked workers read them bitwise and runs over 1 and 2
 workers agree bitwise. A pivoted QR may break near ties another way under another BLAS or thread count, which moves
@@ -1159,19 +1168,25 @@ the forked workers: the ranges, the children's rows bitwise the serial ones at 1
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
 fork that fails partway killed and reaped.
-`tests/test_hedin_cycles_closed_sums.py` (fast, 29 s) holds the closed boson sums (cost lever 2): a pole column's
-sum over every integer and the tail's pair sums against digamma sums in mpmath (8.4e-16 and 5.9e-14 of the terms'
-scale, a pair of levels split by 0 to 0.1 Ha), Σ^(1) on He/cc-pVDZ at m_boson 56 against the closed forms of cycle 1
-(4.8e-13, 1.1e-2 with the switch off) and SG-I/L's Σ^(2) against today's Richardson limit (8.7e-11 at the lowest ten
-points), the tangent at the transfer 0 against finite differences with and without them (8.8e-11 and 8.5e-11), the
-grid check flagging m_boson = 2 m_vertex with the switch-off run bitwise and step B's nodes on their summands' rows,
-the held-out residual flagging SG-Γ/W at n_fermion 40 (2.6e-3, 1.1e-6 at 165), the paths off bitwise (the default
-and its identity, `w_order` `'1,4'`, three cycles and a later two-cycle run taking them again, an unstable start on
-the Hubbard dimer at U = 3t), the `'H'` start's window, two workers bitwise one, the mirrored transfers against the
-full box (1.3e-14), the memory model's terms with tracemalloc's peak and step B's nodes in blocks of one position,
-and the HOMO and LUMO at m_boson = 4 m_vertex (cycle 1 against the switch off, −0.20 and −0.03 meV, cycle 2 against
-the closed sums at m_boson 112, at most 0.15 meV, within 0.5 meV). Cycle 2 is not checked against the switch off,
-since on He today's sums move its HOMO and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
+`tests/test_hedin_cycles_closed_sums.py` (fast, 31 s) holds the closed boson sums (cost lever 2): a pole column's sum
+over every integer and the tail's pair sums against digamma sums in mpmath (8.4e-16 and 5.9e-14 of the terms' scale, a
+pair of levels split by 0 to 0.1 Ha), Σ^(1) on He/cc-pVDZ at m_boson 56 against the closed forms of cycle 1 (4.8e-13,
+1.1e-2 with the switch off) and SG-I/L's Σ^(2) against today's Richardson limit (8.7e-11 at the lowest ten points),
+the tangent at the transfer 0 against finite differences with and without them (8.8e-11 and 8.5e-11), the grid check
+flagging m_boson = 2 m_vertex with the switch-off run bitwise and step B's nodes on their summands' rows, the held-out
+residual flagging SG-Γ/W at n_fermion 40 (2.6e-3, 1.1e-6 at 165), the paths off bitwise (the default and its identity,
+`w_order` `'1,4'`, three cycles and a later two-cycle run taking them again, an unstable start on the Hubbard dimer at
+U = 3t), the `'H'` start's window, two workers bitwise one, the mirrored transfers against the full box (1.3e-14), the
+memory model's terms with tracemalloc's peak and step B's nodes in blocks of one position, the HOMO and LUMO at
+m_boson = 4 m_vertex, and step B's shared nodes (751 positions of the vertex tangent and of its triangle in place of
+1220 in SG-Γ/W, W's tangents at S2's 628 nodes, Σ^(2) within 1.6e-16 of each sum computing its own). For the HOMO and
+LUMO it checks cycle 2's Σ^(2) at the continuation's points against the closed sums at m_boson 112 (9.1e-11 in SG-I/L,
+5.1e-6 in SG-Γ/W, the final sums' tail floor) and that the levels are quasiparticles in both cycles, and it prints
+their energies' shifts without a bar. The AAA continuation moves a root by more than Σ moves: on He relative noise of
+1e-15 on the fit's 64 values spreads a root by up to 0.41 meV in cycle 1 and 7.6 meV in cycle 2 (SG-I/L's LUMO), and
+ADA's Σ^(2), within 4e-14 of the workstation's, moved that LUMO by 0.6 to 0.8 meV (ADA job 1002757, which failed the
+bar of 0.5 meV on the roots that the check held until 2026-12-18). Cycle 2 is not compared with the switch off, since
+on He today's sums move its HOMO and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
 instability flags at large m_boson.
 
 `tests/test_hedin_cycles_cycle3.py` (fast, 43 s, milestone 5): stages A to C of cycle 3, its refusals and its

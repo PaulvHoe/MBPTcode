@@ -83,6 +83,12 @@ from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 #: the tests, which compare the filled box with the computed one.
 USE_TRANSFER_SYMMETRY = True
 
+#: Step B's two sums meet the vertex tangent once per node where both run (SG-Gamma/W, Tangents._sigma_terms): S2's
+#: coupling computes it at S2's nodes on its way (the polarizability's tangent inside W's), and S3 reads those rows
+#: (PerTransfer.kept) and computes it at its other nodes alone. A switch for the tests, which compare with each sum
+#: computing its own.
+SHARED_STEPB_NODES = True
+
 #: The exact reorderings of the engine's work that it takes where their premise holds (cost lever 1, 2026-12-11, the
 #: module's docstring): 'box_sums' and 'fractions', the self-energy tangent's sums on the start line with the factors
 #: contracted first and its static map by partial fractions (_sigma_terms), 'solve', A^-1 K solved first and K chi as a
@@ -200,6 +206,17 @@ class PerTransfer:
             last.value = self.fn(k, pos)
             last.key = key
         return last.value
+
+    def kept(self, k):
+        """The last block computed on this thread as (positions, values) where it belongs to the transfer k, else
+        None: step B's S3 reads from it the rows that S2's coupling computed (Tangents._sigma_terms). The values are
+        the kept block itself, to be read and not changed, and a later at() replaces it."""
+        last = self._last
+        key = getattr(last, 'key', None)
+        if key is None or key[0] != k:
+            return None
+        pos = np.arange(len(last.value)) if key[1] is None else np.frombuffer(key[1], dtype=np.int64)
+        return pos, last.value
 
 
 class BosonTangent(PerTransfer):
@@ -910,7 +927,16 @@ class Tangents:
         n_box n_b N_aux N^4. The sums with dC and dGam
         contract the factors first ('box_sums'), E[w, b, (R a), d] = sum_Q dC^{RQ}_ab(w) Gam^Q_bd(w) (and
         E'[w, s, a, (R q)] = sum_Q full^Q_as(w) dGam^{RQ}_sq(w)), which the line then meets over (w, b),
-        N_aux^2 N^3 + n_box N_aux N^3 per boson frequency in place of n_box N_aux^2 N^3."""
+        N_aux^2 N^3 + n_box N_aux N^3 per boson frequency in place of n_box N_aux^2 N^3.
+
+        A run that takes the closed boson sums (MatsubaraBackend.closed_sums) adds S1's DLR tail beyond the boson grid
+        to the static map on the start line (dlr.pair_tail), and step B sums S2 and S3 there over every integer w from
+        their summands at the nodes of the transfer's two bases (dlr.StepBBasis), the node weights in place of the
+        line's weights, the nodes in blocks that fit the tile as the chain's. Where both sums run (SG-Gamma/W), the
+        blocks hold the union of their nodes (SHARED_STEPB_NODES): S2's coupling computes the vertex tangent at S2's
+        nodes on its way (the polarizability's tangent inside W's), and S3 reads those rows (PerTransfer.kept) and calls
+        the vertex tangent at its other nodes alone, so that each node meets the vertex tangent and its triangle once
+        (He/cc-pVDZ at m_boson 56: 751 positions over the transfers in place of 1220, W's tangent at S2's 628)."""
         ctx, g = self.ctx, self.g
         B, N, R = ctx.B, ctx.N, self.seed.nsrc
         n = g.vertex_n
@@ -1082,29 +1108,68 @@ class Tangents:
                 # step B: S2 and S3 over every integer w from their summands at the nodes (dlr.StepBBasis), the node
                 # weights U in place of the line's weights of the box sums, the nodes in blocks that fit the tile. At
                 # every node of S2, w = u + O lies on the grid (its rows), so dcoupling returns every node.
-                for kind, active in (('S2', dcoupling is not None), ('S3', t_vertex is not None)):
-                    if not active:
-                        continue
-                    sb = closed.stepb(int(m), kind)
-                    U = sb.weights(g.beta, x, n + m)                                    # (nodes, N, n)
-                    for sl0 in node_blocks(len(sb.nodes)):
-                        src, Ub = sb.nodes[sl0], U[sl0]
-                        if kind == 'S2':
-                            dst, dC = dcoupling(k, m, src)
-                            for sl in self._wblocks(per_w, len(dst)):
-                                q = dst[sl]
-                                E = np.matmul(dC[sl].transpose(0, 4, 1, 3, 2).reshape(len(q), N, R * N, Q),
-                                              gam[q].transpose(0, 2, 1, 3))
-                                lhs = E.transpose(2, 3, 0, 1).reshape(R * N * N, -1)              # ((R a d), (u b))
-                                out -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(R, N, N, nn).transpose(0, 3, 1, 2)
-                        else:
-                            dV = t_vertex.at(k, src)                                    # (b, R, Q, N, N)
-                            for sl in self._wblocks(per_w, len(src)):
-                                p = src[sl]
-                                E = np.matmul(full[p].transpose(0, 3, 2, 1),
-                                              dV[sl].transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * N))
-                                lhs = E.transpose(2, 3, 0, 1).reshape(N * R * N, -1)              # ((a R q), (w s))
-                                out -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(N, R, N, nn).transpose(1, 3, 0, 2)
+                kinds = [kind for kind, active in (('S2', dcoupling is not None), ('S3', t_vertex is not None))
+                         if active]
+                bases = {kind: closed.stepb(int(m), kind) for kind in kinds}
+                U = {kind: bases[kind].weights(g.beta, x, n + m) for kind in kinds}      # (nodes, N, n)
+
+                def s2_sums(src, Ub):
+                    """S2 at the nodes src (the positions of u = w - O) with their weights Ub."""
+                    dst, dC = dcoupling(k, m, src)
+                    for sl in self._wblocks(per_w, len(dst)):
+                        q = dst[sl]
+                        E = np.matmul(dC[sl].transpose(0, 4, 1, 3, 2).reshape(len(q), N, R * N, Q),
+                                      gam[q].transpose(0, 2, 1, 3))
+                        lhs = E.transpose(2, 3, 0, 1).reshape(R * N * N, -1)                      # ((R a d), (u b))
+                        out[...] -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(R, N, N, nn).transpose(0, 3, 1, 2)
+
+                def s3_sums(dV, src, Ub, rows=None):
+                    """S3 at the nodes src with their weights Ub, the vertex tangent there dV (b, R, Q, N, N), or the
+                    rows `rows` of dV where it holds more."""
+                    for sl in self._wblocks(per_w, len(src)):
+                        p = src[sl]
+                        part = dV[sl] if rows is None else dV[rows[sl]]
+                        E = np.matmul(full[p].transpose(0, 3, 2, 1),
+                                      part.transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * N))
+                        lhs = E.transpose(2, 3, 0, 1).reshape(N * R * N, -1)                      # ((a R q), (w s))
+                        out[...] -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(N, R, N, nn).transpose(1, 3, 0, 2)
+
+                if len(kinds) == 2 and SHARED_STEPB_NODES:
+                    # both sums (SG-Gamma/W): blocks of the union of their nodes (sorted, as each basis's are), S2
+                    # first, whose coupling computes the vertex tangent at S2's nodes of the block (the polarizability
+                    # inside W's tangent), then S3 from those rows where its nodes are S2's and from its own call at
+                    # the others, so that each position meets the vertex tangent and its triangle once
+                    n2, n3 = bases['S2'].nodes, bases['S3'].nodes
+                    union = np.union1d(n2, n3)
+                    for sl0 in node_blocks(len(union)):
+                        block = union[sl0]
+                        src = block[np.isin(block, n2)]
+                        if len(src):
+                            s2_sums(src, U['S2'][np.searchsorted(n2, src)])
+                        src = block[np.isin(block, n3)]
+                        if not len(src):
+                            continue
+                        Ub = U['S3'][np.searchsorted(n3, src)]
+                        hit = np.zeros(len(src), dtype=bool)
+                        kept = t_vertex.kept(k)
+                        if kept is not None:
+                            have, dV = kept
+                            hit = np.isin(src, have)
+                            if hit.any():
+                                order = np.argsort(have)
+                                s3_sums(dV, src[hit], Ub[hit], order[np.searchsorted(have, src[hit], sorter=order)])
+                            del kept, have, dV           # so that the call below may free the kept block first
+                        if not hit.all():
+                            s3_sums(t_vertex.at(k, src[~hit]), src[~hit], Ub[~hit])
+                else:
+                    for kind in kinds:
+                        sb = bases[kind]
+                        for sl0 in node_blocks(len(sb.nodes)):
+                            src, Ub = sb.nodes[sl0], U[kind][sl0]
+                            if kind == 'S2':
+                                s2_sums(src, Ub)
+                            else:
+                                s3_sums(t_vertex.at(k, src), src, Ub)
             for src in ([] if stepb else chain):
                 if dcoupling is not None:
                     dst, dC = dcoupling(k, m, src)                                      # dC at the positions dst
