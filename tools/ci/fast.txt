@@ -697,6 +697,8 @@ pytest test_hedin_cycles_screening_option.py  # 23 s on one thread
 pytest test_hedin_cycles_speedups.py  # 24 s on one thread with the reorderings and the build's blocks (2026-12-17, 19 s on 2026-12-14, 22 to 27 s before the reorderings), two forked workers for a few seconds, 36 s under the tier on ADA at b12ade0 (two BLAS threads, where its backends without n_workers fork two workers too)
 # the Hedin cycles' closed boson sums (cost lever 2): the sums in closed form against digamma sums, Sigma^(1) against the closed forms of cycle 1 and Sigma^(2) against today's Richardson limit, the transfer-0 identity, the grid check and its flag, the held-out residual's flag, the paths off bitwise, the 'H' start, workers bitwise, the mirrored transfers, the memory model
 pytest test_hedin_cycles_closed_sums.py  # 29 s on one thread, two forked workers for a second (2026-12-17)
+# the Hedin cycles' point group's blocks (cost lever 4): the factors by pair irrep, the start line by irrep, the factor cut by irrep, the kernel's exact blocks, the blocked vertex solve against the dense one (spatial and spin orbitals, an active space, closed sums), workers bitwise, the diagnostics, the two flags
+pytest test_hedin_cycles_point_group.py  # 36 s on one thread, two forked workers for a few seconds (2026-12-18)
 # the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
 pytest test_hedin_cycles_tier2.py  # 38 s on one thread (19 s at m_boson = 32, before 2026-12-08)
 # the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)

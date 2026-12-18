@@ -41,6 +41,12 @@ self-energy tangent's S1 tail and step B's S2 and S3 on the start line, all thre
   that is not a pole sum in the window beyond the vertex box (a fermion grid that ends below the boson grid, for one).
 - 'hedin_closed_sums_mixed': a self-energy tangent on a line that the closed sums do not cover, in a run whose final
   sums take them (tangents.Tangents._sigma_terms).
+
+On a system with irreps (System.irreps, cost lever 4, 2026-12-18) the start's orbitals carry one irrep each
+(starts.eigh_by_irrep), the factors in the start's orbitals sit on one pair irrep each, and the factor cut keeps them
+so (leading_factors with their irreps). The static kernel is then exactly block diagonal over the pair irreps of the
+start's orbitals (Context.pair_blocks), every element between two blocks a sum of products that each hold an exact
+zero, and the vertex solve runs block by block (tangents.PAIR_BLOCKS).
 """
 import collections
 import itertools
@@ -61,6 +67,7 @@ from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
+from src.SingleReference.HedinCycles.matsubara.systems import SPIN_IRREP_BIT, factor_irreps, pair_irreps
 
 
 def trigamma(z):
@@ -94,20 +101,41 @@ def apply_sandwich(X, T):
     return (T.reshape(-1, N * N) @ X.transpose(1, 2, 0, 3).reshape(N * N, N * N)).reshape(lead + (N, N))
 
 
-def leading_factors(B, cut):
+def leading_factors(B, cut, irreps=None):
     """The Coulomb factors B (N_aux, N, N) cut at `cut` (None keeps them as they are): rotated to the eigenvectors
     of their Gram matrix tr(B^P B^Q), whose eigenvalues are the nonzero eigenvalues of the (pq),(rs) matrix of the
     integrals they make, and kept where the eigenvalue is above cut times the largest. The kept factors make the
-    best approximation of that rank to the integrals. Factors that all pass are returned unchanged."""
+    best approximation of that rank to the integrals. Factors that all pass are returned unchanged.
+
+    irreps, the factors' pair irreps (systems.factor_irreps) or None: the Gram matrix is then block diagonal over them
+    (factors on different pair irreps have no pair in common, so their products are exact zeros), and each block is
+    diagonalized on its own, with the same cut against the largest eigenvalue of all, so that every kept factor stays
+    on one pair irrep. One eigh would mix the factors inside degenerate sets that span several pair irreps. The kept
+    factors come in descending order of their eigenvalues, as without irreps."""
     if cut is None:
         return B
     naux = B.shape[0]
     flat = B.reshape(naux, -1)
-    w, U = np.linalg.eigh(flat @ flat.conj().T)
-    keep = w > cut * w.max()
-    if keep.all():
+    gram = flat @ flat.conj().T
+    if irreps is None:
+        w, U = np.linalg.eigh(gram)
+        keep = w > cut * w.max()
+        if keep.all():
+            return B
+        return (U[:, keep][:, ::-1].T @ flat).reshape((-1,) + B.shape[1:])
+    irreps = np.asarray(irreps)
+    blocks = []
+    for g in np.unique(irreps):
+        idx = np.flatnonzero(irreps == g)
+        w, U = np.linalg.eigh(gram[np.ix_(idx, idx)])
+        blocks.append((idx, w, U))
+    w_max = max(float(w.max()) for _, w, _ in blocks)
+    if all(np.all(w > cut * w_max) for _, w, _ in blocks):
         return B
-    return (U[:, keep][:, ::-1].T @ flat).reshape((-1,) + B.shape[1:])
+    kept = [(w[w > cut * w_max], U[:, w > cut * w_max].T @ flat[idx]) for idx, w, U in blocks]
+    w_kept = np.concatenate([w for w, _ in kept])
+    rows = np.concatenate([r for _, r in kept])
+    return rows[np.argsort(-w_kept, kind='stable')].reshape((-1,) + B.shape[1:])
 
 
 class HedinBSEWarning(UserWarning):
@@ -161,13 +189,26 @@ class Context:
     factor of a closed fermion loop (1 in spin orbitals, 2 for a closed shell in spatial orbitals). B holds the
     factors of every response (the kernels, the polarizabilities and the screening, the vertex's sources and every
     tangent), B_hf those of the values of the Hartree and exchange self-energies, the same factors unless
-    Numerics.hedin.factor_cut cuts B (leading_factors)."""
+    Numerics.hedin.factor_cut cuts B (leading_factors).
 
-    def __init__(self, grids, mu, B, spin=1, B_hf=None):
+    irreps are the start's orbitals' irreps (StartLine.irreps) or None, and pair_blocks the orbital pairs (a, b) of
+    each pair irrep, as index arrays into the row-major pair index a N + b in ascending order of their label, where
+    there are at least two (else None): the blocks of the static kernel (tangents.PAIR_BLOCKS). In spin orbitals the
+    pairs of opposite spins split by their order, (a up, b down) and (a down, b up), the latter labelled with
+    2 SPIN_IRREP_BIT on top of the pair irrep: the kernel never couples them, since its Hartree part couples only
+    pairs of one spin and its exchange part keeps the spins of a and c and of b and d."""
+
+    def __init__(self, grids, mu, B, spin=1, B_hf=None, irreps=None):
         self.grids, self.mu, self.B, self.spin = grids, mu, B, spin
         self.B_hf = B if B_hf is None else B_hf
         self.N, self.naux = B.shape[1], B.shape[0]
         self._exchange_map = None
+        self.irreps, self.pair_blocks = irreps, None
+        if irreps is not None:
+            spin = np.asarray(irreps) & SPIN_IRREP_BIT
+            label = (pair_irreps(irreps) + 2 * SPIN_IRREP_BIT * (spin[:, None] > spin[None, :])).ravel()
+            blocks = [np.flatnonzero(label == g) for g in np.unique(label)]
+            self.pair_blocks = blocks if len(blocks) > 1 else None
 
     @property
     def exchange_map(self):
@@ -542,7 +583,16 @@ class MatsubaraBackend:
                                                 float(np.max(self.start.e) - np.min(self.start.e)))
         C = self.start.C
         B = np.einsum('ip,Pij,jq->Ppq', C, system.B, C)
-        self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut), system.spin, B)
+        irreps = self.start.irreps
+        labels = None if irreps is None else factor_irreps(B, irreps)
+        if irreps is not None and labels is None:
+            raise RuntimeError('a Coulomb factor in the start\'s orbitals spans two pair irreps, though the system\'s '
+                               'factors and the start\'s orbitals each keep one: an inconsistent start line')
+        self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut, labels),
+                           system.spin, B, irreps)
+        # the vertex solves set up in the point group's blocks and densely on a context with them (tangents.PAIR_BLOCKS),
+        # counted where each solve is set up (in the parent for the schemes' runs of up to two cycles)
+        self.pair_blocks_info = collections.Counter()
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
         # the closed boson sums (cost lever 2): built here, with the grid check and the start's stability, and taken by
@@ -1404,6 +1454,11 @@ class MatsubaraBackend:
                         (closed_sums), step B's grid check on this backend's grid (the largest relative error of its
                         test columns, dlr.stepb_fit, None where the sums were not built), and the largest held-out
                         residual of the run's final sums' DLR tail (dlr.TailResidual, None without them).
+        pair_blocks, pair_work_ratio, irreps_dropped  (n = 0, only where the start's orbitals carry irreps, so that a
+                        system without them reports today's keys) the number of orbital pairs in each pair irrep
+                        (Context.pair_blocks, None for one block), the vertex solve's work ratio N^4 / sum_G n_G^2
+                        over them, and the largest element of the start's Fock matrix between irreps that its
+                        eigh by irrep left out, relative to its largest.
 
         The BSE of a kernel at fixed form (the cycle-based schemes) is solved by GMRES, and its spectrum is not
         formed."""
@@ -1422,6 +1477,11 @@ class MatsubaraBackend:
                 info = self.closed_sums_info
                 out['closed_sums'] = self.closed_sums() is not None
                 out['stepb_fit'], out['dlr_tail_residual'] = info.get('stepb_fit'), info['tail_residual']
+            if ctx.irreps is not None:
+                sizes = None if ctx.pair_blocks is None else [len(p) for p in ctx.pair_blocks]
+                out['pair_blocks'] = sizes
+                out['pair_work_ratio'] = 1.0 if sizes is None else float(ctx.N ** 4 / sum(n * n for n in sizes))
+                out['irreps_dropped'] = self.start.irreps_dropped
             return out
         out['sigma_change'] = float(np.abs(hist.sigmas[n].at_grid() - hist.sigmas[n - 1].at_grid()).max())
         if n < len(hist.hartree_lines):

@@ -4287,6 +4287,29 @@ SCREENED_TADPOLE_EXACT_FACTOR_GB = 1.0
 # 0.08 meV at 1e-6, while the cut on the responses alone moves He/cc-pVDZ's cycle-2 HOMO by +0.34 meV at 1e-4
 # (M4, 2026-11-27, m4_scans/factor_cut.py and factor_cut_qp.py in the notes).
 HEDIN_FACTOR_TOL = 1e-12
+# HEDIN_IRREP_TOL: the point group's blocks (cost lever 4, 2026-12-18). A system with irreps (systems.from_pyscf on a
+# molecule that pyscf ran with symmetry) takes its Coulomb factors one pair irrep at a time and drops the two-electron
+# integrals' elements between pair irreps, and its start line diagonalizes the Fock matrix one irrep at a time and
+# drops the Fock matrix's elements between irreps. Each dropped part, relative to the largest element of its array,
+# must stay below this, and the one-body part's elements between irreps too: above it from_pyscf builds the system
+# without irreps and the start line takes one eigh, with the flag 'hedin_irreps_broken'. On N2/6-31+G* pyscf's
+# active-space integrals in its D2h orbitals carry 7.3e-12 between pair irreps (rounding in the integrals, which
+# reaches the static kernel at 1.5e-13 to 3.8e-12), 15 times below the factors' own error against those integrals
+# (7.6e-11 at HEDIN_FACTOR_TOL), and the start's Fock matrix 2.3e-14. On Ar/6-31+G* they are 0.0 and 7.8e-16. A
+# geometry that breaks the group beyond rounding fails by orders of magnitude (lever 4's review, 2026-12-18,
+# backend_cost_2026-12/review_lever4_2026-12-18 in the notes).
+HEDIN_IRREP_TOL = 1e-10
+# HEDIN_ORTHONORMAL_TOL: from_pyscf takes the mean field's orbitals C as an orthonormal basis and, where pyscf ran
+# with symmetry, refuses them where max |C^T S C - 1| (S the atomic orbitals' overlap) is above this. pyscf takes a
+# point group wherever the geometry holds it to pyscf.symm.geom.TOLERANCE (1e-5 Bohr) and builds its symmetry-adapted
+# orbitals without moving the nuclei, so they are off by about the geometry's own deviation from the group: 8.4e-7 on
+# H2O/6-31G with one H moved 3e-6 Bohr out of its plane, 7.7e-8 on GW100's uracil and 2.1e-9 on its sodium hexamer
+# (STO-3G, the other 100 GW100 structures holding their groups to 1e-13), and 7.0e-5 on CH4/6-31+G* at a tolerance of
+# 1e-3 Bohr (lever 4's review B.4 and its port's review B.1, 2026-12-18). A geometry that holds its group to rounding
+# gives rounding (2.0e-15 on H2O/6-31G, 1.2e-14 on CH4/6-31+G* at its tier B geometry). Without symmetry pyscf's
+# orbitals are orthonormal to rounding (1.2e-11 on C2H2/aug-cc-pVTZ, growing about as the machine epsilon over the
+# overlap's smallest eigenvalue), and from_pyscf does not check them.
+HEDIN_ORTHONORMAL_TOL = 1e-10
 # HEDIN_SCF_TOL, HEDIN_SCF_MAX_ITER: the start line's aufbau SCF (Hartree or Hartree-Fock, with DIIS)
 # stops when the commutator max |FD - DF| of the current density and the density change of the next step are both
 # below HEDIN_SCF_TOL, and is refused after HEDIN_SCF_MAX_ITER iterations. Until 2026-12-04 the commutator needed

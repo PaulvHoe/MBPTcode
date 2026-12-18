@@ -399,6 +399,72 @@ the closed sums are reproducible across BLAS libraries to that accuracy, not bit
 column beside the poles (`StepBBasis.column_sums`), which sums to the symmetric window's limit −(β/2) tanh(βξ/2)
 and fits the summands' rounding alone, since S2's and S3's summands vanish at large |w|.
 
+**The point group's blocks (cost lever 4, 2026-12-18, `tangents.PAIR_BLOCKS`).** A system may carry its orbitals'
+irreps (`System.irreps`). `from_pyscf` gives them where pyscf ran with symmetry: pyscf's irrep ids in an Abelian group
+whose ids multiply by XOR (D2h and its subgroups), an atom's (SO3) and a linear molecule's (Dooh, Coov) ids taken
+modulo 10, which gives their D2h or C2v irreps. In spin orbitals the orbitals with spin down carry `SPIN_IRREP_BIT` =
+8 on top of their irrep. A pair (a, b) of orbitals then carries the pair irrep g_a ⊕ g_b, with g_a the irrep of
+orbital a and ⊕ the bitwise XOR. The static kernel K couples only pairs of one pair irrep: its Hartree part through
+products of factors B^P_ab B^P_cd, and its exchange part through (ac|bd), which vanishes unless g_a ⊕ g_c = g_b ⊕ g_d.
+In spin orbitals K also keeps an opposite-spin pair's order, since its Hartree part couples only pairs of one spin and
+its exchange part keeps the spins of a and c and of b and d: the pairs (a↑, b↓) and (a↓, b↑) of one pair irrep form
+two blocks (`Context.pair_blocks` labels the latter with 2 `SPIN_IRREP_BIT` on top of the pair irrep).
+Three steps make these blocks exact, so that every element of K between two pair irreps is a sum of products that
+each hold an exact zero.
+- `from_pyscf` builds the factors one pair irrep at a time (`systems.pure_coulomb_factors`: an eigendecomposition of
+  the integrals' (ij),(kl) block on each pair irrep, with `coulomb_factors`' cut, `HEDIN_FACTOR_TOL` against the
+  largest eigenvalue of all). The part of the integrals between pair irreps that this drops is pyscf's rounding: 0 on
+  Ne/6-31G, 1.7e-14 of the largest integral on N2/6-31G and 7.3e-12 on N2/6-31+G*, where `coulomb_factors` itself
+  misses pyscf's integrals by 7.6e-11.
+- The start line diagonalizes its converged Fock matrix one irrep at a time and sorts the levels
+  (`starts.eigh_by_irrep`). One eigh would mix the irreps inside a degenerate set (Ar's 3p) and, through the SCF's
+  residual, those of two levels of different irreps that lie close (5e-6 Ha apart on CH4/6-31G at the IP panel's
+  geometry, which pyscf labels in Cs). The levels agree with one eigh's to 2e-15 Ha, and each degenerate set spans the
+  same space.
+- The factor cut (`leading_factors`) diagonalizes the factors' Gram matrix one pair irrep at a time, with the same cut
+  against the largest eigenvalue of all, so that it keeps as many factors as without irreps.
+
+Where the integrals or the one-body part couple orbitals of different irreps above `HEDIN_IRREP_TOL` = 1e-10 of their
+largest elements, or pyscf cannot label an orbital, `from_pyscf` builds the system without irreps and raises
+`'hedin_irreps_broken'`. The start line does the same where its Fock matrix couples irreps above that bar (its SCF
+then ended on a density that breaks the point group): it takes one eigh and runs without irreps.
+
+Where pyscf ran with symmetry, `from_pyscf` refuses orbitals that are not orthonormal, max |Cᵀ S C − 1| above
+`HEDIN_ORTHONORMAL_TOL` = 1e-10 with C the orbitals and S the atomic orbitals' overlap. pyscf takes a point group
+wherever the geometry holds it to its tolerance of 1e-5 Bohr and builds the symmetry-adapted orbitals without moving
+the nuclei, so a geometry that holds its group only to within that tolerance gives orbitals off orthonormality by about
+its deviation from the group: 8.4e-7 on H2O/6-31G with one H moved 3e-6 Bohr out of its plane, 7.7e-8 and 2.1e-9 on
+GW100's uracil and sodium hexamer in STO-3G (the other 100 GW100 structures hold their groups to 1e-13), 7.0e-5 on
+CH4/6-31+G* at a tolerance of 1e-3 Bohr. A driver that runs pyscf with symmetry has to symmetrize such a geometry
+first, or run that molecule's SCF without symmetry, which then takes the dense solve. pyscf's
+`pyscf.geomopt.addons.symmetrize(mol, mol.atom_coords())` symmetrizes it (in Bohr, in pyscf's symmetry frame): it
+moves the displaced H2O's atom by 3.0e-6 Bohr and uracil's atoms by up to 3.7e-7 Bohr, after which their orbitals are
+orthonormal to 5.8e-15 and 8.5e-14 and `from_pyscf` gives both their irreps. Without symmetry pyscf's orbitals are
+orthonormal to rounding (1.2e-11 on C2H2/aug-cc-pVTZ), and `from_pyscf` does not check them.
+
+With K block diagonal, so are A = 1 − K χ and X = A⁻¹K where χ is diagonal, the start line's pair weights F. Where
+`'solve'` takes X first on the start line, `Tangents._solve_vertex` takes K's diagonal blocks, K applied to the unit
+fields of each block's pairs, which also checks that the blocks hold every pair once and that K is exactly zero
+outside them (else `'hedin_pair_blocks_broken'` and the dense solve). It then solves and multiplies block by block:
+R N_aux Σ_G n_G² multiply-adds per boson frequency in place of R N_aux N⁴, and LUs of Σ_G n_G³ in place of N⁶, with
+n_G the pairs of the block G. Since K has nothing between the blocks, the blocked solve is the dense solve of the same
+integrals, at rounding. The blocks are
+taken once per vertex tangent, in the parent for the schemes' runs of up to two cycles, and `pair_blocks_info` counts
+the blocked and dense solves. They hold one block's columns of K at a time (N² n_G complex numbers) in place of K's N⁴,
+so the memory model needs no term. On Ne/6-31G (seven pair blocks of 21, 8, 8, 8, 12, 12 and 12 pairs, a work ratio
+N⁴ / Σ_G n_G² of 6.2) Σ^(1) is bitwise the dense solve's and Σ^(2) within 8e-19 (SG-I/L) and 2.1e-16 (SG-Γ/W) of it.
+The work ratio is 7.4 on Ar and Ne in 6-31+G* (D2h), 7.6 on N2, 3.6 to 3.7 on the C2v molecules of the IP panel's tier
+B and 1.9 on its Cs molecules (the 4-decimal geometries of H2O, CH4, NH3, PH3 and SiH4 hold only a mirror plane at
+pyscf's tolerance). Lever 4's prototype on Ar/6-31+G* at small counts realized about half the work ratio in the loop
+(17 ms per position against 56 to 58 ms, 3.3 to 3.5 times faster) and ran cycles 1 and 2 1.7 (SG-I/L) and 1.5
+(SG-Γ/W) times faster on one thread. Without pyscf's symmetry nothing changes: `from_pyscf` makes no new check, the
+start takes one eigh, the context has no pair blocks and the solve stays dense, bitwise as before (He/cc-pVDZ and
+Ne/6-31G, both schemes, closed sums on). With symmetry and `irreps=False` the system has no irreps either, after the
+orthonormality check. A run gets the blocks only where its driver runs pyscf with symmetry. Runs with and without
+irreps then differ at rounding, and at the closed sums' fit accuracy where those are on, since the levels' last bits
+move their bases (about 1e-10 in SG-Γ/W's Σ^(2), see Reproducibility above). `cycle_diagnostics` reports
+`pair_blocks`, `pair_work_ratio` and `irreps_dropped` at n = 0 where the start carries irreps.
+
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
 frequency-dependent self-energy, kept on the one-particle grid. Its *model line* is the same with
@@ -733,8 +799,10 @@ there they return the inverse of a nearly singular matrix, unflagged.
 
 `matsubara.backend.MatsubaraBackend(system, start, numerics=None, w_order='4,1', n_workers=None)`:
 - `system`: a `systems.System` (`hubbard_dimer(t, U, eps, nelec, spin_adapted=False)`,
-  `from_pyscf(mf, spin_adapted=False, ncore=0)`, `spin_orbital(h, factors, nelec, reference=None)`,
-  `spatial(h, factors, nelec, reference=None)`). `from_pyscf` keeps the mean field as the system's
+  `from_pyscf(mf, spin_adapted=False, ncore=0, irreps=True)`, `spin_orbital(h, factors, nelec, reference=None,
+  irreps=None)`, `spatial(h, factors, nelec, reference=None, irreps=None)`). `irreps=True` carries the orbitals' irreps
+  where pyscf ran with symmetry, and `irreps` of `spin_orbital` and `spatial` are the spatial orbitals' (cost lever 4,
+  see The Matsubara backend). `from_pyscf` keeps the mean field as the system's
   `Reference`, its occupied density and, for a closed-shell RHF, its levels, which the start uses (see the
   Matsubara backend above). `ncore` > 0 freezes the ncore lowest orbitals at the mean field's density: the
   system is the active space of every orbital above them, with the core's Hartree–Fock potential in its
@@ -1188,6 +1256,20 @@ ADA's Σ^(2), within 4e-14 of the workstation's, moved that LUMO by 0.6 to 0.8 m
 bar of 0.5 meV on the roots that the check held until 2026-12-18). Cycle 2 is not compared with the switch off, since
 on He today's sums move its HOMO and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
 instability flags at large m_boson.
+
+`tests/test_hedin_cycles_point_group.py` (fast, 36 s) holds the point group's blocks (cost lever 4): the factors by
+pair irrep against `coulomb_factors`' on Ne, H2O and N2 in 6-31G (as many factors, their eigenvalues within 1.4e-15
+of the largest, the dropped part between pair irreps 0 to 1.7e-14), Ne's SO3 ids and N2's Dooh ids modulo 10 against
+pyscf's D2h labels level by level, the refusals (h or a factor across irreps, irreps at the spin bit, orbitals that
+are not orthonormal where pyscf ran with symmetry) and orbitals labelled wrongly (`'hedin_irreps_broken'`, no
+irreps), the start line by irrep against one eigh (levels 2e-15 Ha, degenerate projectors 2e-14) and its fallback
+with the flag, CH4/6-31G at the panel's geometry in Cs (levels of two irreps 5e-6 Ha apart, K still exactly block
+diagonal), K exactly zero between Ne's pair blocks (singlet and triplet, also with factor_cut 1e-2), the blocked solve
+against the dense one in cycles 1 and 2 (Ne SG-I/L and SG-Γ/W, H2O/STO-3G SG-I/L, N2/STO-3G SG-I/L on an active
+space with ncore = 2 and He SG-Γ/W with the closed sums at m_boson 56: Σ^(1) bitwise and Σ^(2) within 2.1e-16, and
+H2O/STO-3G in spin orbitals with twelve blocks, the opposite-spin pairs split by their order: Σ^(2) within 1.8e-17),
+two workers bitwise one, the diagnostics' keys with and without irreps, and partitions that split a pair irrep or leave
+a pair out (`'hedin_pair_blocks_broken'`, the dense solve, bitwise).
 
 `tests/test_hedin_cycles_cycle3.py` (fast, 43 s, milestone 5): stages A to C of cycle 3, its refusals and its
 memory model. Stage A, the tangents of objects built on a vertex with a part on the vertex box (cycle 2's Γ^(2) and

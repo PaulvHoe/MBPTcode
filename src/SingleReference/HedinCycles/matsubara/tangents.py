@@ -49,6 +49,12 @@ triangles bring more right-hand sides (Tangents._solve_vertex), a static kernel 
 vertex it solves is read as that vertex's tangent (the BSE's fixed point, Tangents._apply_kernel), and a triangle asked
 for twice in a row is computed once (Tangents.triangle). Each keeps the code before it where its premise fails.
 
+On a system with irreps (cost lever 4, 2026-12-18, PAIR_BLOCKS) the static kernel is exactly block diagonal over the
+pair irreps of the start's orbitals (backend.Context.pair_blocks), and so are A = 1 - K chi and A^-1 K where chi is
+diagonal. The vertex solve of 'solve' then takes K's diagonal blocks, each from K applied to the unit fields of its
+pairs, and solves and multiplies block by block: R N_aux sum_G n_G^2 multiply-adds per frequency in place of
+R N_aux N^4, and LUs of sum_G n_G^3 in place of N^6 (n_G the pairs of the pair irrep G).
+
 On a line with a frequency-dependent self-energy, or along a direction with a part on the vertex box, a
 triangle is the model line's exact sum with the static part of the direction plus the rest, summed where
 it lives: where a line differs from its model (the fermion grid) or the direction depends on nu (the vertex
@@ -72,6 +78,7 @@ from src.Base.numerical_flags import flag
 from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.backend import (HedinClosedSumsWarning, ThreePoint, apply_sandwich,
                                                              depends_on, sandwich, static_coefficients)
+from src.SingleReference.HedinCycles.matsubara.systems import HedinIrrepsWarning
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
@@ -97,6 +104,12 @@ SHARED_STEPB_NODES = True
 #: (triangle). A switch for the tests, which take them away one by one or all together (an empty set) and compare with
 #: the code before them.
 REORDERINGS = frozenset({'box_sums', 'fractions', 'solve', 'fixed_point', 'shared_triangle'})
+
+#: The vertex solve in the point group's pair blocks (cost lever 4, 2026-12-18, the module's docstring): where 'solve'
+#: takes A^-1 K first on a diagonal chi and the run's context carries the start orbitals' pair irreps
+#: (backend.Context.pair_blocks), Tangents._solve_vertex solves and multiplies one pair irrep at a time, the dense
+#: solve with the exact zeros between the blocks left out. A switch for the tests, which compare with the dense solve.
+PAIR_BLOCKS = True
 
 #: True in a process forked by Tangents._each_transfer: its own transfers then run in order there, never forked again
 #: (the tangents of cycle 3 nest engines, whose transfers a worker would otherwise fork once more)
@@ -819,17 +832,24 @@ class Tangents:
         first, N^2 right-hand sides, and then Theta X^T formed: N_aux^2 N^4 fewer multiply-adds per frequency for the
         derivative along the map (R = N_aux). Where chi is diagonal (the start line in the start's orbitals, its pair
         sum the weights F), K chi is K's columns scaled by F, the dense product with its zeros left out (bitwise the
-        dense product on H2/6-31G, test_hedin_cycles_speedups)."""
+        dense product on H2/6-31G, test_hedin_cycles_speedups). There, on a context with the start orbitals' pair
+        irreps (PAIR_BLOCKS), the solve and the product run one pair irrep at a time (_solve_vertex_blocks)."""
         if not K.is_static:
             return self._solve_vertex_dynamic(vertex, G, K)
         tG = self(G)
         if K.coefficients == (0.0, 0.0) or tG is None or tG.Y is None:
             return None
         N, naux, R = self.ctx.N, self.ctx.naux, self.seed.nsrc
-        Kmat = K.static_matrix()
-        gam = self._vertex_static_all(vertex)
         first = 'solve' in REORDERINGS and R * naux > N * N
         diagonal = 'solve' in REORDERINGS and G.dyn is None and identity_basis(G)
+        blocks = self.ctx.pair_blocks if PAIR_BLOCKS and first and diagonal else None
+        if blocks is not None:
+            K_blocks = self._kernel_blocks(K, blocks)
+            self.backend.pair_blocks_info['blocked' if K_blocks is not None else 'dense'] += 1
+            if K_blocks is not None:
+                return self._solve_vertex_blocks(vertex, G, tG, blocks, K_blocks)
+        Kmat = K.static_matrix()
+        gam = self._vertex_static_all(vertex)
         eye = np.eye(N * N)
 
         def at(k, pos):
@@ -850,6 +870,58 @@ class Tangents:
                 else:
                     rhs = Kmat @ T[i].reshape(R * naux, N * N).T
                     out[i] = np.linalg.solve(A, rhs).T.reshape(R, naux, N, N)
+            return out
+        return VertexTangent(at)
+
+    def _kernel_blocks(self, K, blocks):
+        """The static kernel's diagonal blocks over the pair irreps (each n_G x n_G, from K applied to the unit fields
+        of the block's pairs, the columns of K on them), or None with the flag 'hedin_pair_blocks_broken' where the
+        blocks do not partition the N^2 orbital pairs (the blocked solve would leave the missing pairs' columns
+        unset) or a column has an element outside its block: a context whose irreps the factors or the start's
+        orbitals do not keep exactly, which the system and the start line rule out, or whose blocks were changed by
+        hand. The solve is then dense."""
+        N = self.ctx.N
+        if not np.array_equal(np.sort(np.concatenate(blocks)), np.arange(N * N)):
+            flag('hedin_pair_blocks_broken', 'the pair blocks do not partition the orbital pairs: the vertex solve '
+                 'runs dense', HedinIrrepsWarning)
+            return None
+        out, outside, worst = [], np.ones(N * N, dtype=bool), 0.0
+        for p in blocks:
+            unit = np.zeros((len(p), N * N))
+            unit[np.arange(len(p)), p] = 1.0
+            columns = K.static_apply(unit.reshape(len(p), N, N)).reshape(len(p), N * N).T       # K[:, p]
+            outside[p] = False
+            if outside.any():
+                worst = max(worst, float(np.abs(columns[outside]).max()))
+            outside[p] = True
+            out.append(columns[p])
+        if worst > 0.0:
+            flag('hedin_pair_blocks_broken', f'the static kernel couples two pair irreps of the start\'s orbitals '
+                 f'(an element of {worst:.1e}), so its blocks are not exact: the vertex solve runs dense',
+                 HedinIrrepsWarning)
+            return None
+        return out
+
+    def _solve_vertex_blocks(self, vertex, G, tG, blocks, K_blocks):
+        """_solve_vertex where 'solve' takes X = A^-1 K first with chi = diag(F) and K is block diagonal over the
+        pair irreps (PAIR_BLOCKS): at each boson frequency, block by block, A_G = 1 - K_G diag(F_G) and
+        dGam[..., G] = Theta[..., G] X_G^T with X_G = A_G^-1 K_G, the dense product with the exact zeros between the
+        blocks left out."""
+        N, naux, R = self.ctx.N, self.ctx.naux, self.seed.nsrc
+        gam = self._vertex_static_all(vertex)
+        eyes = [np.eye(len(p)) for p in blocks]
+
+        def at(k, pos):
+            m = self.transfers[k]
+            pos = self._positions(pos)
+            w = self.bosons[pos]
+            T = self.triangle(tG, gam, m, pos)                                           # (w, R, Q, N, N)
+            F = pair_weights(G, w + m).reshape(len(pos), N * N)
+            out = np.empty((len(pos), R, naux, N, N), dtype=complex)
+            for i in range(len(pos)):
+                Ti, oi = T[i].reshape(R * naux, N * N), out[i].reshape(R * naux, N * N)
+                for p, Kp, eye in zip(blocks, K_blocks, eyes):
+                    oi[:, p] = Ti[:, p] @ np.linalg.solve(eye - Kp * F[i, p][None, :], Kp).T
             return out
         return VertexTangent(at)
 

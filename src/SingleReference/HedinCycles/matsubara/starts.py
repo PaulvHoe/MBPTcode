@@ -18,13 +18,23 @@ SCF. A DIIS step that moves the density by less than HEDIN_SCF_STALL times the c
 the density back) and restarts DIIS from a plain step. The HF start's levels are checked against the
 reference's where those are Hartree-Fock levels: a difference above HEDIN_START_REFERENCE_TOL keeps the start
 and raises the flag 'hedin_start_off_reference' (HedinStartWarning).
+
+On a system with irreps (System.irreps, cost lever 4) the converged Fock matrix is diagonalized one irrep at a time
+(eigh_by_irrep) and the levels sorted, so that every orbital of the start carries one irrep and the backend's static
+kernel stays block diagonal over the pair irreps. One eigh would mix the irreps of a degenerate set (Ar's 3p, 4p and
+3d) and of levels of different irreps that lie close (CH4's, NH3's and SiH4's at 1e-7 to 1e-6 Ha). The Fock
+matrix's elements between irreps, relative to its largest, are dropped up to HEDIN_IRREP_TOL (2.3e-14 on
+N2/6-31+G*), and above it the start takes one eigh and runs without irreps, with the flag 'hedin_irreps_broken'.
+The levels agree with one eigh's to rounding (1.1e-15 Ha on Ar/6-31+G*), and inside each degenerate set the orbitals
+are another basis of the same space.
 """
 import numpy as np
 
 from src.Base.numerical_flags import flag
-from src.Base.numerics.constants import (HEDIN_GAP_MIN, HEDIN_SCF_DIIS, HEDIN_SCF_DIIS_RCOND, HEDIN_SCF_STALL,
-                                         HEDIN_START_REFERENCE_TOL)
+from src.Base.numerics.constants import (HEDIN_GAP_MIN, HEDIN_IRREP_TOL, HEDIN_SCF_DIIS, HEDIN_SCF_DIIS_RCOND,
+                                         HEDIN_SCF_STALL, HEDIN_START_REFERENCE_TOL)
 from src.Base.numerics.numerics import HedinNumerics
+from src.SingleReference.HedinCycles.matsubara.systems import HedinIrrepsWarning, irrep_offset, pair_irreps
 
 
 class HedinStartWarning(UserWarning):
@@ -34,11 +44,15 @@ class HedinStartWarning(UserWarning):
 class StartLine:
     """The converged start: e (levels), C (their orbitals in the system's basis), nocc, mu, gap,
     the Fock matrix F in the system's basis, and from start_line the SCF's iterations and the commutator
-    max |F D - D F| of the density D it ended on (None for a line built otherwise)."""
+    max |F D - D F| of the density D it ended on (None for a line built otherwise). irreps are the irreps of the
+    orbitals (the columns of C) where the start was diagonalized one irrep at a time (eigh_by_irrep), else None, and
+    irreps_dropped the largest element of F between irreps that it left out, relative to F's largest (None without
+    irreps)."""
 
-    def __init__(self, start, e, C, nocc, F, iterations=None, commutator=None):
+    def __init__(self, start, e, C, nocc, F, iterations=None, commutator=None, irreps=None, irreps_dropped=None):
         self.start, self.e, self.C, self.nocc, self.F = start, e, C, nocc, F
         self.iterations, self.commutator = iterations, commutator
+        self.irreps, self.irreps_dropped = irreps, irreps_dropped
         self.gap = e[nocc] - e[nocc - 1]
         self.mu = 0.5 * (e[nocc] + e[nocc - 1])
 
@@ -56,6 +70,25 @@ def fock(system, D, start):
     if start == 'HF':
         F = F - exchange(system.B, D)
     return F
+
+
+def eigh_by_irrep(F, irreps):
+    """The levels and orbitals of the symmetric matrix F (N x N) over orbitals with the irreps `irreps`, one irrep at a
+    time: an eigh of F's block on each irrep, the levels then sorted (stably, so that levels equal to the last bit keep
+    the irreps' order). Returns the levels, the orbitals (columns, exact zeros outside their irrep), the orbitals'
+    irreps, and the largest element of F between irreps relative to F's largest, which the blocks leave out."""
+    F, irreps = np.asarray(F), np.asarray(irreps)
+    dropped = irrep_offset(F, pair_irreps(irreps) != 0)
+    N = F.shape[0]
+    e, C, labels, k = np.empty(N), np.zeros((N, N), dtype=F.dtype), np.empty(N, dtype=np.int64), 0
+    for g in np.unique(irreps):
+        idx = np.flatnonzero(irreps == g)
+        w, U = np.linalg.eigh(F[np.ix_(idx, idx)])
+        e[k:k + len(idx)], labels[k:k + len(idx)] = w, g
+        C[idx, k:k + len(idx)] = U
+        k += len(idx)
+    order = np.argsort(e, kind='stable')
+    return e[order], C[:, order], labels[order], dropped
 
 
 def _aufbau(F, nocc):
@@ -111,8 +144,19 @@ def start_line(system, start, hedin=None):
         raise RuntimeError(f'the {start} start did not converge in {hedin.scf_max_iter} iterations '
                            f'(last commutator {commutator:.1e}, density change {change:.1e})')
     F = fock(system, D, start)
-    e, C = np.linalg.eigh(F)
-    line = StartLine(start, e, C, nocc, F, iteration, float(np.abs(F @ D - D @ F).max()))
+    irreps, dropped = getattr(system, 'irreps', None), None
+    if irreps is not None:
+        e, C, irreps, dropped = eigh_by_irrep(F, irreps)
+        if dropped > HEDIN_IRREP_TOL:
+            flag('hedin_irreps_broken',
+                 f'the {start} start of {system.name!r} couples orbitals of different irreps at {dropped:.1e} of its '
+                 f'Fock matrix\'s largest element, above HEDIN_IRREP_TOL = {HEDIN_IRREP_TOL:g}: its SCF ended on a '
+                 f'density that breaks the point group, and the start takes one eigh and runs without irreps',
+                 HedinIrrepsWarning)
+            irreps, dropped = None, None
+    if irreps is None:
+        e, C = np.linalg.eigh(F)
+    line = StartLine(start, e, C, nocc, F, iteration, float(np.abs(F @ D - D @ F).max()), irreps, dropped)
     if line.gap < HEDIN_GAP_MIN:
         raise ValueError(f'the {start} start of {system.name!r} has no gap ({line.gap:.1e} Ha between the '
                          f'highest occupied and the lowest empty level): the chemical potential cannot be '
