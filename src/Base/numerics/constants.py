@@ -4720,6 +4720,17 @@ CLOSED_FORMS_COMPRESS_WINDOW = 2.0
 CLOSED_FORMS_COMPRESS_RATIO = 1.5
 CLOSED_FORMS_COMPRESS_NODES = 12
 CLOSED_FORMS_COMPRESS_TOL = 1e-8
+
+# CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost levers L3 and L5 (CLOSED_FORMS_COST_2026-12-21.md of the
+# Christmas sizing, 2026-12-21). SG-I/L's pole list (`sg_il_cycle2.SGILCycle2.sigma_c_diagonal`) takes its unit poles'
+# left products and its two-boson arrays, and the density response (`SGILCycle2.chi_at`) its sandwich between
+# occupied and empty poles of G^(1), in chunks over the poles m of about this many MB of arrays each. Only the order of
+# the sums changes.
+CLOSED_FORMS_CHUNK_MB = 256
+# CLOSED_FORMS_FORK_BLOCKS: SG-I/L's pole list takes its 2 n_S unit poles in this many blocks (fewer where there are
+# fewer unit poles), each block's sums in an array of its own, so that the forked workers of lever L2
+# (SGILCycle2.workers, processes.fork_ranges over the blocks) give the serial numbers bitwise.
+CLOSED_FORMS_FORK_BLOCKS = 64
 # CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
 # equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
 # and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and

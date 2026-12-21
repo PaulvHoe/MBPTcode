@@ -67,14 +67,19 @@ double poles they need not being carried here, whatever the weight of the pair. 
 Cost. N1 = n (1 + n_S), F1 holds up to N1 (n_S + n_S (n_S + 1) / 2) poles and F3 n n_S, chi^(2) about N1^2 / 2 bubble
 poles. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH, He).
 """
+import threading
+
 import numpy as np
 from scipy.optimize import brentq, minimize_scalar
 
-from src.Base.numerics.constants import (CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
+from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
-                                         CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
-                                         CLOSED_FORMS_SCAN_INTERVALS, CLOSED_FORMS_SCAN_NODES, HEDIN_QP_WINDOW)
+                                         CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
+                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_INTERVALS,
+                                         CLOSED_FORMS_SCAN_NODES, HEDIN_QP_WINDOW)
+from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
+from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, diagonal
@@ -423,6 +428,75 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     return Root(p, float(w), float(Z), level, zc)
 
 
+def chunks(items, item_bytes, mb):
+    """Consecutive pieces of items (an index array, or a count for range(items)) of about mb MB at item_bytes bytes an
+    item, at least one item a piece (the cost note's lever L3, CLOSED_FORMS_CHUNK_MB)."""
+    items = np.arange(items) if np.ndim(items) == 0 else np.asarray(items)
+    step = max(1, int(mb * 1e6 // max(item_bytes, 1)))
+    return [items[i:i + step] for i in range(0, len(items), step)]
+
+
+_IN_WORKER = False                      # True in a forked worker of each_task, which never forks again
+
+
+def forking(workers, count):
+    """Whether each_task forks for `count` tasks: more than one worker for them, the main thread, a platform that forks,
+    and not inside a forked worker already."""
+    return (min(workers, count) > 1 and fork_available() and not _IN_WORKER
+            and threading.current_thread() is threading.main_thread())
+
+
+def task_array(forked, shape, dtype=complex):
+    """A zero array for the results of each_task's tasks: in shared memory where they run forked (forking)."""
+    return (shared_zeros if forked else np.zeros)(shape, dtype=dtype)
+
+
+def _as_worker(run):
+    def child(i0, i1):
+        global _IN_WORKER
+        _IN_WORKER = True
+        run(i0, i1)
+    return child
+
+
+def each_task(fn, count, workers=1, name=None):
+    """fn(i) for i in range(count) (the cost note's lever L2): in order here, or, where forking(workers, count), over
+    that many processes forked from this one, each on a contiguous range of the tasks in order with BLAS at one thread
+    under them (processes.fork_ranges, whose RuntimeError carries a failed child's traceback and names its tasks by
+    name(i)). fn returns nothing and writes into arrays from task_array. The children read the parent's arrays (R and
+    L, say) without copying them, and each task is the same arithmetic either way, so the workers give the serial
+    numbers bitwise where the serial loop runs BLAS at one thread too."""
+    if forking(workers, count):
+        with blas_single_threaded(min_threads=1):
+            fork_ranges(_as_worker(lambda i0, i1: [fn(i) for i in range(i0, i1)]), count, min(workers, count),
+                        name=name)
+        return
+    for i in range(count):
+        fn(i)
+
+
+def near_pairs(Em, D, w, gap=None):
+    """The (i, k), in the row-major order of np.nonzero, where |D_k - Em_i + w| < gap by the arithmetic of the dense
+    test np.abs(D[None, :] - Em[:, None] + w) < gap, found through the real parts of D sorted (a pair within gap is
+    within gap in its real part, here searched within twice that). gap is CLOSED_FORMS_CONFLUENT_GAP as the module
+    holds it at the call (a test may raise it) when None."""
+    gap = CLOSED_FORMS_CONFLUENT_GAP if gap is None else gap
+    order = np.argsort(D.real, kind='stable')
+    x = (Em - w).real
+    lo = np.searchsorted(D.real[order], x - 2 * gap, side='left')
+    hi = np.searchsorted(D.real[order], x + 2 * gap, side='right')
+    cnt = hi - lo
+    total = int(cnt.sum())
+    if not total:
+        return np.zeros(0, dtype=int), np.zeros(0, dtype=int)
+    i = np.repeat(np.arange(len(Em)), cnt)
+    k = order[np.repeat(lo, cnt) + np.arange(total) - np.repeat(np.cumsum(cnt) - cnt, cnt)]
+    keep = np.abs(D[k] - Em[i] + w) < gap
+    i, k = i[keep], k[keep]
+    first = np.lexsort((k, i))
+    return i[first], k[first]
+
+
 class Blocks:
     """The upfolded vertex H of k ends by blocks (any may be None for zero):
     pp (k, n, n), pq (k, n, n, n_S) [p, r, S] in the column (r, S), qp (k, n, n_S, n) [r, S, q] in the row (r, S),
@@ -487,13 +561,17 @@ class Blocks:
         return out
 
     def left(self, L):
-        """L^T H (k, a, N1) for L (N1, a), by blocks."""
-        n, nS = self.n, self.nS
+        """L^T H (k, a, N1) for L (N1, a), by blocks.
+
+        The boson block is one matrix per side, so its term is one matrix product per end and side over the rows (r, a)
+        of that side (the cost note's lever L1), without the expansion over r (`_boson_rows`), which numpy's einsum
+        could only run off BLAS (its batch index r is shared by both operands). The terms are added into one array."""
+        n, nS, nocc = self.n, self.nS, self.nocc
         LP, LQ = L[:n], L[n:].reshape(n, nS, -1)
         a = L.shape[1]
         k = next(getattr(self, f).shape[0] for f in self.FIELDS if getattr(self, f) is not None)
-        outP = np.zeros((k, a, n), dtype=complex)
-        outQ = np.zeros((k, a, n, nS), dtype=complex)
+        out = np.zeros((k, a, self.N1), dtype=complex)
+        outP, outQ = out[:, :, :n], out[:, :, n:].reshape(k, a, n, nS)                # views into out
         if self.pp is not None:
             outP += np.einsum('pa,xpq->xaq', LP, self.pp, optimize=True)
         if self.qp is not None:
@@ -503,8 +581,37 @@ class Blocks:
         if self.line is not None:
             outQ += np.einsum('rSa,xrs->xasS', LQ, self.line * self._side_mask(), optimize=True)
         if self.boson is not None:
-            outQ += np.einsum('rSa,xrST->xarT', LQ, self._boson_rows(), optimize=True)
-        return np.concatenate([outP, outQ.reshape(k, a, n * nS)], axis=2)
+            for side, rows in ((0, slice(0, nocc)), (1, slice(nocc, n))):
+                X = LQ[rows].transpose(0, 2, 1).reshape(-1, nS)                         # rows (r, a), columns S
+                if not X.size:
+                    continue
+                for x in range(k):
+                    outQ[x, :, rows, :] += (X @ self.boson[x, side]).reshape(-1, a, nS).transpose(1, 0, 2)
+        return out
+
+    def ends(self, sel):
+        """The blocks of the ends sel (an index array or a slice) alone."""
+        return self._new(**{name: None if getattr(self, name) is None else getattr(self, name)[sel]
+                            for name in self.FIELDS})
+
+    def left_sum(self, W):
+        """sum_x W[:, x]^T H_x (N1,) for W (N1, k), one column per end x: left's diagonal in (x, a), summed."""
+        n, nS, nocc = self.n, self.nS, self.nocc
+        WP, WQ = W[:n], W[n:].reshape(n, nS, -1)
+        out = np.zeros(self.N1, dtype=complex)
+        outP, outQ = out[:n], out[n:].reshape(n, nS)                                    # views into out
+        if self.pp is not None:
+            outP += np.einsum('px,xpq->q', WP, self.pp, optimize=True)
+        if self.qp is not None:
+            outP += np.einsum('rSx,xrSq->q', WQ, self.qp, optimize=True)
+        if self.pq is not None:
+            outQ += np.einsum('px,xprS->rS', WP, self.pq, optimize=True)
+        if self.line is not None:
+            outQ += np.einsum('rSx,xrs->sS', WQ, self.line * self._side_mask(), optimize=True)
+        if self.boson is not None:
+            for side, rows in ((0, slice(0, nocc)), (1, slice(nocc, n))):
+                outQ[rows] += np.einsum('rSx,xST->rT', WQ[rows], self.boson[:, side], optimize=True)
+        return out
 
     def sandwich(self, L, R):
         """L^T H R (k, a, b) for L (N1, a) and R (N1, b)."""
@@ -514,10 +621,15 @@ class Blocks:
 class SGILCycle2:
     """SG-I/L's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring)."""
 
-    def __init__(self, start, coupling=1.0):
+    #: forked workers and the chunk size in MB (levers L2 and L3), here for a subclass that builds itself without
+    #: this __init__ (CBB2Cycle2)
+    workers, chunk_mb = 1, CLOSED_FORMS_CHUNK_MB
+
+    def __init__(self, start, coupling=1.0, workers=1):
         if start.kind != 'HF':
             raise ValueError(f"SGILCycle2 takes an (HF) start, got {start.kind!r}")
         self.start, self.coupling = start, coupling
+        self.workers, self.chunk_mb = workers, CLOSED_FORMS_CHUNK_MB
         lam = coupling
         root = np.sqrt(complex(lam)) if (np.iscomplexobj(lam) or lam < 0) else np.sqrt(lam)
         self.F = root * start.B
@@ -925,47 +1037,94 @@ class SGILCycle2:
         pos, res = [], []
         pairs = ([], [], [])                                                        # (a, b, A) of the pair terms
         acc = np.zeros(n * nS, dtype=complex)                                       # F3 coefficients [k]
-        # H_inf: the ends with Dr = 0, its bare PP block left out (Sigma_x's)
-        lin0, Pm0, Ppt0 = self._linear(np.zeros_like(ends), ends, ('b', 'c'))
-        chunk = max(1, int(5e6 // (n * N1)))                                      # about 80 MB of Y
-        for start in range(0, N1, chunk):
-            ms = np.arange(start, min(N1, start + chunk))
-            Y = lin0.left(L[:, ms])                                                 # (t, m, N1)
-            acc += np.einsum('tm,m,tmk->k', Rn[:, ms], -f[ms], Y[:, :, n:], optimize=True)
-        # the poles at +-Omega_S: unit pieces (Dr, W) = (rho+_S, kappa^S) and (rho-_S, kappa~^S)
+        # H_inf: the ends with Dr = 0, its bare PP block left out (Sigma_x's). Its part sum_tm R_tm (-f_m) [L_m^T
+        # H_inf,t]_k takes the sum over the poles m first, W = L diag(-f) R_n^T (N1, n), one column per end t, and
+        # builds the blocks a chunk of ends at a time (the cost note's lever L3)
+        Wf = L @ (Rn.T * -f[:, None])
+        Pm0, Ppt0 = [], []
+        for ts in chunks(n, self.end_bytes(), self.chunk_mb):
+            lin0, Pm, Ppt = self._linear(np.zeros_like(ends[ts]), ends[ts], ('b', 'c'))
+            acc += lin0.left_sum(Wf[:, ts])[n:]
+            Pm0.append(Pm)
+            Ppt0.append(Ppt)
+        Pm0, Ppt0 = np.concatenate(Pm0), np.concatenate(Ppt0)
+        # the poles at +-Omega_S: unit pieces (Dr, W) = (rho+_S, kappa^S) and (rho-_S, kappa~^S), j = S and n_S + S,
+        # taken S by S, '+' before '-' (the order js), in CLOSED_FORMS_FORK_BLOCKS blocks of contiguous pieces, each
+        # block's F3 sums in a row of its own (lever L2), the blocks of the pieces built a chunk of pieces at a time and
+        # their left products taken a chunk of poles m at a time (lever L3)
         Dr_u = np.concatenate([self.rho_plus, self.rho_minus]).astype(complex)
         W_u = np.concatenate([self.kap, self.kapt]).astype(complex)
-        linu, Pmu, Pptu = self._linear(Dr_u, W_u, ('pp', 'b', 'c'))
         a = Om[:, None] + Om[None, :]
         gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
+        js = np.stack([np.arange(nS), nS + np.arange(nS)], axis=1).ravel()
+        w_u = np.concatenate([Om, -Om])                                             # [j] = w_nu
+        coef_u = np.concatenate([cp, -cm], axis=1)                                  # [t, j]
+        sets = {}                                                                   # [w_nu < 0] = (c, the poles m)
+        for neg in (False, True):
+            c = f - float(neg)
+            sets[neg] = (c, np.flatnonzero((c != 0) & self.bright))
+        sizes = np.array([len(sets[bool(w_u[j].real < 0)][1]) for j in js])
+        offs = np.concatenate([[0], np.cumsum(sizes)])
+        # the pairs E_m - w_nu = D_k within CLOSED_FORMS_CONFLUENT_GAP, found here and closed after the blocks
+        near_at = {}
+        for q, j in enumerate(js):
+            ms = sets[bool(w_u[j].real < 0)][1]
+            i, k = near_pairs(E[ms], D, w_u[j])
+            if len(i):
+                near_at[q] = (i, k)
+        blocks = np.array_split(np.arange(len(js)), min(len(js), CLOSED_FORMS_FORK_BLOCKS))
+        forked = forking(self.workers, len(blocks))
+        res_u = task_array(forked, int(offs[-1]))
+        acc_b = task_array(forked, (len(blocks), n * nS))
+        Pmu = task_array(forked, (2 * nS, nS, nS))
+        Pptu = task_array(forked, (2 * nS, nS, nS))
 
-        def unit(j):
-            return Blocks(n, nS, self.nocc, **{fld: None if getattr(linu, fld) is None
-                                                else getattr(linu, fld)[j:j + 1] for fld in Blocks.FIELDS})
-        nF1 = 0
-        for S in range(nS):
-            for sign, j, coef in ((1, S, cp[:, S]), (-1, nS + S, -cm[:, S])):
-                w_nu = sign * Om[S]
-                c = f - float(w_nu.real < 0)
-                ms = np.flatnonzero((c != 0) & self.bright)
-                if not len(ms):
-                    continue
-                H = unit(j) + self._two_boson(Pmu[j:j + 1], Pptu[j:j + 1], 1.0 / (w_nu - a), 1.0 / (w_nu + a))
-                Y = H.left(L[:, ms])[0]                                             # (m, N1)
-                wt = c[ms] * (coef @ Rn[:, ms])
-                den = D[None, :] - E[ms, None] + w_nu
-                YQ = Y[:, n:]
-                near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
-                if near.any():
-                    mi, k = np.nonzero(near)
-                    pairs[0].append(E[ms[mi]] - w_nu)
-                    pairs[1].append(D[k])
-                    pairs[2].append(wt[mi] * YQ[mi, k] * self.C[k, p])
-                YQd = np.divide(YQ, den, out=np.zeros_like(YQ), where=~near)
-                acc += np.einsum('m,mk->k', wt, YQd)
-                pos.append(E[ms] - w_nu)
-                res.append(wt * (Y[:, p] - YQd @ self.C[:, p]))
-                nF1 += len(ms)
+        def unit_block(b):
+            for piece in chunks(blocks[b], self.end_bytes(), self.chunk_mb):      # positions q in js
+                jj = js[piece]
+                lin, Pm, Ppt = self._linear(Dr_u[jj], W_u[jj], ('pp', 'b', 'c'))
+                Pmu[jj], Pptu[jj] = Pm, Ppt
+                for i, (q, j) in enumerate(zip(piece, jj)):
+                    w_nu = w_u[j]
+                    c, ms_all = sets[bool(w_nu.real < 0)]
+                    if not len(ms_all):
+                        continue
+                    H = lin.ends(slice(i, i + 1)) + self._two_boson(Pm[i:i + 1], Ppt[i:i + 1], 1.0 / (w_nu - a),
+                                                                    1.0 / (w_nu + a))
+                    for at in chunks(len(ms_all), 96 * N1, self.chunk_mb):         # positions in ms_all
+                        ms = ms_all[at]
+                        Y = H.left(L[:, ms])[0]                                     # (m, N1)
+                        wt = c[ms] * (coef_u[:, j] @ Rn[:, ms])
+                        den = D[None, :] - E[ms, None] + w_nu
+                        YQ = Y[:, n:]
+                        far = ~(np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP)
+                        YQd = np.divide(YQ, den, out=np.zeros_like(YQ), where=far)
+                        acc_b[b] += np.einsum('m,mk->k', wt, YQd)
+                        res_u[offs[q] + at] = wt * (Y[:, p] - YQd @ self.C[:, p])
+
+        each_task(unit_block, len(blocks), self.workers, name=lambda b: f'the unit poles of block {b}')
+        for j in js:
+            ms = sets[bool(w_u[j].real < 0)][1]
+            if len(ms):
+                pos.append(E[ms] - w_u[j])
+        res.append(np.array(res_u))
+        for row in acc_b:
+            acc += row
+        nF1 = int(offs[-1])
+        for q in sorted(near_at):
+            j = js[q]
+            i, k = near_at[q]
+            w_nu = w_u[j]
+            c, ms_all = sets[bool(w_nu.real < 0)]
+            rows = np.unique(i)
+            lin, Pm, Ppt = self._linear(Dr_u[j:j + 1], W_u[j:j + 1], ('pp', 'b', 'c'))
+            H = lin + self._two_boson(Pm, Ppt, 1.0 / (w_nu - a), 1.0 / (w_nu + a))
+            Y = H.left(L[:, ms_all[rows]])[0]
+            ms = ms_all[i]
+            wt = c[ms] * (coef_u[:, j] @ Rn[:, ms])
+            pairs[0].append(E[ms] - w_nu)
+            pairs[1].append(D[k])
+            pairs[2].append(wt * Y[np.searchsorted(rows, i), n + k] * self.C[k, p])
         # the two-boson poles at +-(Omega_V + Omega_T), V <= T: their coefficients at the pole (pole_blocks)
         wp = 1.0 / (a[None] - Om[:, None, None])                                    # [S, V, T]
         wm = 1.0 / (a[None] + Om[:, None, None])
@@ -974,36 +1133,37 @@ class SGILCycle2:
         Ppt_at = (Ppt0 - np.einsum('SVT,xS,STV->xTV', wm, cp, Pptu[:nS], optimize=True)
                   + np.einsum('SVT,xS,STV->xTV', wp, cm, Pptu[nS:], optimize=True))
         LQ = L[n:].reshape(n, nS, N1)
-        G = np.einsum('um,Tur->mrT', L[:n], self.tS, optimize=True)                # sum_u L_m,u (ur|T)
         iu = np.triu_indices(nS)
         accQ = np.zeros((n, nS), dtype=complex)
         for sign, rows, kap, Pat in ((1, o, self.kap, Pm_at), (-1, v, self.kapt, Ppt_at)):
             # '+' (Pm, occupied satellites, kappa of the virtual rows) and '-' (Ppt, the other sides)
             c = f - float(sign < 0)
-            ms = np.flatnonzero((c != 0) & self.bright)
-            if not len(ms):
+            ms_all = np.flatnonzero((c != 0) & self.bright)
+            if not len(ms_all):
                 continue
             other = v if sign > 0 else o
-            C = np.einsum('xm,xTV->mTV', Rn[:, ms], Pat, optimize=True)             # [m, T, V]
-            A = np.einsum('rTm,Vr->mVT', LQ[other][:, :, ms], kap[:, other, p], optimize=True)
-            den = E[ms, None, None] - sign * Om[None, None, :] - self.e[rows][None, :, None]   # [m, r, T]
-            Gr = G[ms][:, rows]
-            near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
-            if near.any():
-                # the pair of E_m -+ (Omega_V + Omega_T) and D_(r, V) = e_r -+ Omega_V, for every V
-                mi, ri, T = np.nonzero(near)
-                pairs[0].append((E[ms[mi], None] - sign * a[:, T].T).ravel())
-                pairs[1].append((self.e[rows][ri, None] - sign * Om[None, :]).ravel())
-                pairs[2].append((sign * c[ms[mi], None] * C[mi, T, :] * Gr[mi, ri, T][:, None]
-                                 * Cp[rows][ri, :]).ravel())
-            Gd = np.divide(Gr, den, out=np.zeros_like(Gr), where=~near)
-            B = np.einsum('mrT,rV->mTV', Gd, Cp[rows], optimize=True)
-            Q = C * (A.transpose(0, 2, 1) + B)
-            pair = Q + Q.transpose(0, 2, 1) - np.einsum('mV,VT->mVT', np.einsum('mVV->mV', Q), np.eye(nS))
-            pos.append((E[ms, None] - sign * a[iu][None, :]).ravel())
-            res.append((sign * c[ms, None] * pair[:, iu[0], iu[1]]).ravel())
-            nF1 += len(ms) * len(iu[0])
-            accQ[rows] -= sign * np.einsum('m,mTS,mrT->rS', c[ms], C, Gd, optimize=True)
+            # in chunks of the poles m (lever L3): about ten (m, n_S, n_S) and (m, r, n_S) arrays at a time
+            for ms in chunks(ms_all, 16 * (10 * nS * nS + 4 * len(rows) * nS), self.chunk_mb):
+                C = np.einsum('xm,xTV->mTV', Rn[:, ms], Pat, optimize=True)             # [m, T, V]
+                A = np.einsum('rTm,Vr->mVT', LQ[other][:, :, ms], kap[:, other, p], optimize=True)
+                den = E[ms, None, None] - sign * Om[None, None, :] - self.e[rows][None, :, None]   # [m, r, T]
+                Gr = np.einsum('um,Tur->mrT', L[:n, ms], self.tS[:, :, rows], optimize=True)   # (m, r, T)
+                near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
+                if near.any():
+                    # the pair of E_m -+ (Omega_V + Omega_T) and D_(r, V) = e_r -+ Omega_V, for every V
+                    mi, ri, T = np.nonzero(near)
+                    pairs[0].append((E[ms[mi], None] - sign * a[:, T].T).ravel())
+                    pairs[1].append((self.e[rows][ri, None] - sign * Om[None, :]).ravel())
+                    pairs[2].append((sign * c[ms[mi], None] * C[mi, T, :] * Gr[mi, ri, T][:, None]
+                                     * Cp[rows][ri, :]).ravel())
+                Gd = np.divide(Gr, den, out=np.zeros_like(Gr), where=~near)
+                B = np.einsum('mrT,rV->mTV', Gd, Cp[rows], optimize=True)
+                Q = C * (A.transpose(0, 2, 1) + B)
+                pair = Q + Q.transpose(0, 2, 1) - np.einsum('mV,VT->mVT', np.einsum('mVV->mV', Q), np.eye(nS))
+                pos.append((E[ms, None] - sign * a[iu][None, :]).ravel())
+                res.append((sign * c[ms, None] * pair[:, iu[0], iu[1]]).ravel())
+                nF1 += len(ms) * len(iu[0])
+                accQ[rows] -= sign * np.einsum('m,mTS,mrT->rS', c[ms], C, Gd, optimize=True)
         acc += accQ.ravel()
         pos.append(D)
         res.append(acc * self.C[:, p])
@@ -1033,13 +1193,38 @@ class SGILCycle2:
         occ = f[None, :] - f[:, None]                                               # [m, n]: f_n - f_m
         return dens, occ
 
+    def end_bytes(self):
+        """About the bytes per end of the arrays that blocks_at and _linear build (a dozen (n_S, n, n) arrays and the
+        boson block), the measure of their chunks of ends."""
+        return 16 * (12 * self.n ** 2 * self.nS + 4 * self.nS ** 2)
+
+    def bubble_blocks(self):
+        """The pairs (occupied poles, empty poles) and (empty, occupied) of G^(1), the only blocks of pole pairs (m, n)
+        where the bubble's factor f_n - f_m is nonzero."""
+        mo, mv = np.flatnonzero(self.f == 1), np.flatnonzero(self.f == 0)
+        return ((mo, mv), (mv, mo))
+
     def chi_at(self, w):
-        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, by the bubble form at w."""
-        dens, occ = self._bubble_parts()
-        Mw = self.blocks_at(self.F, w).sandwich(self.L, self.R)
-        den = w - self.E[:, None] + self.E[None, :]
-        fac = np.divide(occ, den, out=np.zeros_like(den), where=occ != 0)
-        return self.s * np.einsum('Pmn,mn,Qmn->PQ', dens, fac, Mw, optimize=True)
+        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, by the bubble form at w.
+
+        Only the pole pairs (m, n) of G^(1) with one pole occupied and the other empty enter (bubble_blocks, the cost
+        note's lever L5). The ends Q and the rows m go in chunks (lever L3), each chunk's (L^T H_Q R)_mn closed at once
+        with the bubble factor fac_mn and the orbital rows of R and L into Z_Q,ab = sum_mn R_am fac_mn (L^T H_Q R)_mn
+        L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab."""
+        n, F, R, L, E, f = self.n, self.F, self.R, self.L, self.E, self.f
+        naux = F.shape[0]
+        Z = np.zeros((naux, n, n), dtype=complex)
+        for qs in chunks(naux, self.end_bytes(), self.chunk_mb):
+            H = self.blocks_at(F[qs], w)
+            for a, b in self.bubble_blocks():
+                if not len(a) or not len(b):
+                    continue
+                Rb, Lb = R[:, b], L[:n, b]
+                for ms in chunks(a, 16 * len(qs) * (2 * self.N1 + 2 * len(b)), self.chunk_mb):
+                    X = H.left(L[:, ms]) @ Rb                                           # (Q, m, len(b))
+                    X *= (f[b][None, :] - f[ms][:, None]) / (w - E[ms][:, None] + E[b][None, :])
+                    Z[qs] += np.einsum('am,qmn,bn->qab', R[:n, ms], X, Lb, optimize=True)
+        return self.s * np.einsum('Pba,Qab->PQ', F, Z, optimize=True)
 
     def chi(self, return_counts=False):
         """chi^(2) as a PoleSum over (N_aux, N_aux): the poles w_nu of H and the bubble poles E_m - E_n."""

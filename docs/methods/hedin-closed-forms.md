@@ -406,6 +406,38 @@ value = c.sigma_at(p, w)                     # (Sigma^(2) - Sigma^(0))_pp at a r
 lin = c.with_rescreening('linear')           # L on the same grid, reusing dchi at the nodes
 ```
 
+## The exact cost levers
+
+SG-I/L's pole list, χ^(2) and route C carry four levers of the Christmas sizing's cost note (2026-12-21). Each changes
+the order of the sums and nothing else.
+
+- **L1.** `Blocks.left` takes the term of the boson block, one n_S × n_S matrix per side (occupied or virtual
+  satellite orbital), as one matrix product per end and side. numpy's einsum ran it off BLAS, its index r being in both
+  operands.
+- **L2.** `SGILCycle2(start, coupling, workers)` forks `workers` processes over the pole list's 2 n_S unit poles,
+  taken in CLOSED_FORMS_FORK_BLOCKS blocks, and route C (`SGGWContour(..., workers=...)`, or the cycle's `workers`)
+  over its nodes, for Δχ and for each orbital's rows (`sg_il_cycle2.each_task` over `processes.fork_ranges`). The
+  children read R and L without copying them and write their results into shared memory, each under one BLAS thread.
+  The workers give the serial numbers bitwise where the serial run has one BLAS thread too.
+- **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|..),
+  χ^(2)'s ends Q and route C's re-screened ends) and its left products L^T H taken a chunk of poles m of G^(1) at a
+  time, about `chunk_mb` MB each (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole list's part
+  Σ_tm R_tm (−f_m) [L_m^T H_∞,t]_k, with H_∞,t the vertex of the Coulomb end t at infinite frequency, sums over the
+  poles first, W = L diag(−f) R_n^T with R_n the orbital rows of R, so that each end t meets its own column of W alone
+  (`Blocks.left_sum`). Route C closes its rows a piece at a time, its residues being linear in the rows.
+- **L5.** χ^(2)(w) takes the sandwich L^T H R only between occupied and empty poles of G^(1), where the bubble factor
+  fac_mn = (f_n − f_m) / (w − E_m + E_n) is nonzero, and closes each chunk at once with that factor and the orbital
+  rows of R and L into Z_Q,ab = Σ_mn R_am fac_mn (L^T H_Q R)_mn L_bn, so that χ_PQ = s Σ_ab F^P_ba Z_Q,ab, with s the
+  spin factor.
+
+The pairs E_m − w_ν = D_k within CLOSED_FORMS_CONFLUENT_GAP are found before the workers start, on the satellite
+levels D_k sorted by their real parts and with the dense test's own arithmetic (`near_pairs`), and closed after them.
+
+On H2O/6-31+G\* (N1 = 1449, one BLAS thread) the HOMO's pole list took 75.9 s at a peak of 773 MB before the levers,
+and with them 28.8 s at 552 MB on one worker and 18.2 s on two, with the same root to 1e-16 Ha. χ^(2) at one point
+took 27 s at a peak of 0.5 GB, where the whole sandwich needs two arrays of 3.4 GB. `test_hedin_closed_forms_levers`
+checks each lever against the path it replaces.
+
 ## The diagram sets
 
 Milestone 3 lists, for every scheme and both starts, the Feynman diagrams of each cycle's self-energy order by order
@@ -937,8 +969,6 @@ module's docstring.
   defective boson matrix, a pole of W^(2) at zero and a pole of W^(2) at one of the vertex are refused too.
 - Route C takes a real positive coupling only, and gives no pole list, no test of the instability and no root rule.
   Its secant search assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, without a bracket. L has no pole list.
-  Δχ at route C's nodes comes from milestone 2's full bubble, although only the pairs of poles of G^(1) with
-  f_m ≠ f_n contribute, about 2.7 times the cost on the panel's labels with 48 TDHF excitations.
 - Kernel diagrams have no evaluator, so the kernels' sets are checked by their counts and by their place in the exact
   kernels, not against the backend's kernels (TEST_PLAN section 5.3). The toy ladder and the notes' own closed forms
   are not evaluated.

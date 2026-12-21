@@ -98,7 +98,8 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_N
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, pole_groups
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (ConfluentPoles, PairedPoleSum, SGILCycle2,
-                                                                       gap_check, paired_root)
+                                                                       chunks, each_task, forking, gap_check,
+                                                                       paired_root, task_array)
 from src.SingleReference.HedinCycles.closed_forms.start import Start
 
 SVD_CHUNK = 2000            # residues of dchi factored at a time, 48 N_aux^2 bytes each
@@ -471,12 +472,16 @@ class SGGWContour:
     weights of the imaginary grid on (0, infinity)), dchi_nodes and M_nodes (n_nu, N_aux, N_aux) dchi and the
     re-screening at the nodes i nu, and evaluations (the re-screenings at points off the grid so far, one per group
     of coinciding subtracted poles). The coupling
-    must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu)."""
+    must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu).
+
+    The nodes (dchi in the build, an orbital's rows in _orbital) run on il.workers processes forked from this one (the
+    cost note's lever L2), and the rows go in chunks of the Coulomb ends t and of the poles m of about il.chunk_mb MB
+    (lever L3)."""
 
     RESCREENINGS = ('resummed', 'linear', 'none')
 
-    def __init__(self, start, coupling=1.0, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None):
-        self._build(SGILCycle2(start, coupling), rescreening, near, grid)
+    def __init__(self, start, coupling=1.0, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None, workers=1):
+        self._build(SGILCycle2(start, coupling, workers), rescreening, near, grid)
 
     @classmethod
     def from_cycle(cls, il, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None, dchi_nodes=None):
@@ -499,7 +504,7 @@ class SGGWContour:
         self.nu, self.wt = grid
         naux = len(il.F)
         if dchi_nodes is None and rescreening != 'none':
-            dchi_nodes = np.array([self.dchi_at(1j * v) for v in self.nu])
+            dchi_nodes = self._dchi_nodes()
         self.dchi_nodes = dchi_nodes                # None for 'none' built on its own (dchi is not needed)
         self.M_nodes = (np.broadcast_to(np.eye(naux), (len(self.nu), naux, naux)) if rescreening == 'none'
                         else np.array([self._rescreen(d) for d in dchi_nodes]))
@@ -512,6 +517,17 @@ class SGGWContour:
         out = SGGWContour.__new__(SGGWContour)
         out._build(self.il, rescreening, self.near, (self.nu, self.wt), self.dchi_nodes)
         return out
+
+    def _dchi_nodes(self):
+        """dchi at the nodes i nu (n_nu, N_aux, N_aux), the nodes over il.workers forked processes (lever L2)."""
+        il, nu = self.il, self.nu
+        naux = len(il.F)
+        out = task_array(forking(il.workers, len(nu)), (len(nu), naux, naux))
+
+        def node(i):
+            out[i] = self.dchi_at(1j * nu[i])
+        each_task(node, len(nu), il.workers, name=lambda i: f'dchi at the node nu = {nu[i]:.6g}')
+        return np.array(out)
 
     def dchi_at(self, w):
         """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (response_change_at)."""
@@ -529,42 +545,72 @@ class SGGWContour:
             return np.eye(len(self.il.F))
         return self._rescreen(self.dchi_at(w))
 
+    def _row_pieces(self, M, w, p, ms=None):
+        """_rows in pieces (idx, part): part (len(idx), N1) is what the Coulomb ends t of one chunk give the rows idx
+        (positions in ms), so that a row is the sum of its parts over the chunks of t. The ends go in chunks of about
+        il.chunk_mb MB of blocks of H(w) and the poles m in chunks of about as much of left products (lever L3)."""
+        il = self.il
+        n, N1 = il.n, il.N1
+        ms = np.arange(N1) if ms is None else np.asarray(ms)
+        ends = np.einsum('Sab,St->tab', il.F, M @ il.F[:, p, :])
+        for ts in chunks(n, il.end_bytes(), il.chunk_mb):
+            H = il.blocks_at(ends[ts], w)
+            H.pp = H.pp - il.eri[p][ts]
+            for idx in chunks(len(ms), 32 * len(ts) * N1, il.chunk_mb):
+                m = ms[idx]
+                yield idx, np.einsum('tm,tmb->mb', il.R[np.ix_(ts, m)], H.left(il.L[:, m]), optimize=True)
+
     def _rows(self, M, w, p, ms=None):
         """P[m, b] = sum_t R_tm [L_m^T Y_t(w)]_b for the poles ms of G^(1) (all if None), (len(ms), N1), with Y_t
         the vertex H(w) of the re-screened Coulomb end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its
         PP block."""
-        il = self.il
-        n = il.n
-        ends = np.einsum('Sab,St->tab', il.F, M @ il.F[:, p, :])
-        H = il.blocks_at(ends, w)
-        H.pp = H.pp - il.eri[p]
-        L, R = (il.L, il.R[:n]) if ms is None else (il.L[:, ms], il.R[:n, ms])
-        return np.einsum('tm,tmb->mb', R, H.left(L), optimize=True)
+        P = np.zeros((self.il.N1 if ms is None else len(ms), self.il.N1), dtype=complex)
+        for idx, part in self._row_pieces(M, w, p, ms):
+            P[idx] += part
+        return P
 
     def _orbital(self, p):
         """The imaginary grid's part of orbital p as a pole sum: (poles E_m - i nu at the signed nodes, their
-        residues alpha, the residues beta at the satellites D_k), from the closure's integrand at each node."""
+        residues alpha, the residues beta at the satellites D_k), from the closure's integrand at each node, the
+        nodes over il.workers forked processes (lever L2)."""
         if p in self._orbitals:
             return self._orbitals[p]
-        il = self.il
-        n, E, D, Cp = il.n, il.E, il.D, il.C[:, p]
+        il, nu = self.il, self.nu
         ms = np.flatnonzero(il.bright)
-        poles, alpha = [], []
-        beta = np.zeros(len(D), dtype=complex)
-        least = np.inf
-        for v, wv, M in zip(self.nu, self.wt, self.M_nodes):
-            for nu, Mv in ((v, M), (-v, M.conj())):
-                P = self._rows(Mv, 1j * nu, p, ms)
-                den = D[None, :] - E[ms, None] + 1j * nu                            # [m, k]
-                least = min(least, float(np.abs(den).min()))
-                PQ = P[:, n:] * Cp[None, :] / den
-                c = wv / (2 * np.pi)
-                alpha.append(-c * (P[:, p] - PQ.sum(axis=1)))
-                beta -= c * PQ.sum(axis=0)
-                poles.append(E[ms] - 1j * nu)
-        out = (np.concatenate(poles), np.concatenate(alpha), beta, least)
+        forked = forking(il.workers, len(nu))
+        alpha = task_array(forked, (len(nu), 2, len(ms)))
+        beta = task_array(forked, (len(nu), len(il.D)))
+        least = task_array(forked, len(nu), float)
+
+        def node(i):
+            alpha[i], beta[i], least[i] = self._orbital_node(p, ms, nu[i], self.wt[i], self.M_nodes[i])
+        each_task(node, len(nu), il.workers, name=lambda i: f'orbital {p} at the node nu = {nu[i]:.6g}')
+        total = np.zeros(len(il.D), dtype=complex)
+        for row in beta:
+            total += row
+        poles = np.concatenate([il.E[ms] - 1j * sign * v for v in nu for sign in (1, -1)])
+        out = (poles, np.array(alpha).reshape(-1), total, float(least.min()))
         self._orbitals[p] = out
         return out
+
+    def _orbital_node(self, p, ms, v, wv, M):
+        """_orbital's part of the node v > 0 of weight wv and re-screening M, at i v and -i v: (alpha (2, len(ms)),
+        beta, least), the rows closed one piece of _row_pieces at a time (alpha and beta are linear in the rows)."""
+        il = self.il
+        n, E, D, Cp = il.n, il.E, il.D, il.C[:, p]
+        c = wv / (2 * np.pi)
+        alpha = np.zeros((2, len(ms)), dtype=complex)
+        beta = np.zeros(len(D), dtype=complex)
+        least = np.inf
+        for side, (nu, Mv) in enumerate(((v, M), (-v, M.conj()))):
+            for idx, P in self._row_pieces(Mv, 1j * nu, p, ms):
+                den = D[None, :] - E[ms[idx], None] + 1j * nu                       # [m, k]
+                PQ = P[:, n:] * Cp[None, :] / den
+                alpha[side, idx] -= c * (P[:, p] - PQ.sum(axis=1))
+                beta -= c * PQ.sum(axis=0)
+            for idx in chunks(len(ms), 16 * len(D), il.chunk_mb):
+                least = min(least, float(np.abs(D[None, :] - E[ms[idx], None] + 1j * nu).min()))
+        return alpha, beta, least
 
     def _quadrature_pv(self, delta):
         """The grid's value of int dnu / 2pi 1 / (delta + i nu) over the real line, whose exact (symmetric) value is
