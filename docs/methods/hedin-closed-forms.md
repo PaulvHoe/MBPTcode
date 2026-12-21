@@ -369,9 +369,11 @@ error in ∫ dν/2π (y + iν)^−1 for |Im E_m| from 0.02 to 3 Ha, while the re
 leaves 4.1e-7 at |Im E_m| = 0.04 Ha and 6.6e-3 at 0.1 Ha (the review of 2026-12-09, finding A1, which also found that
 the window had been the complex distance |ω − E_m| < CLOSED_FORMS_CD_NEAR, blind to a pole with |Im E_m| above it).
 
-Δχ at the nodes is computed once, one χ^(2)_IL by milestone 2's bubble form (`chi_at`, about 2 N_aux N1³ operations)
-and one N_aux × N_aux inverse per node. Each point ω costs one more of each per group of subtracted poles within
-CLOSED_FORMS_POLE_MERGE of each other (degenerate levels). `contour_grid` and `response_change_at` (Δχ at one
+Δχ at the nodes is computed once, one χ^(2)_IL by milestone 2's bubble form and one N_aux × N_aux inverse per node.
+Each point ω costs one more of each per group of subtracted poles within CLOSED_FORMS_POLE_MERGE of each other
+(degenerate levels). The bubble form (`chi_at`) takes only the pairs between the N1_o occupied and the N1_v empty poles
+of G^(1), in about 2 N_aux N1 N1_o N1_v operations (lever L5 in the section on the exact cost levers).
+`contour_grid` and `response_change_at` (Δχ at one
 frequency) may run outside the class, in parallel over the nodes, and pass the grid and Δχ at its nodes to
 `SGGWContour.from_cycle`. `with_rescreening` reuses Δχ at the nodes, the most of the build's cost. The coupling must
 be real and positive, since M_Δ(−iν) is taken as the complex conjugate of M_Δ(iν).
@@ -415,35 +417,46 @@ lin = c.with_rescreening('linear')           # L on the same grid, reusing dchi 
 
 ## The exact cost levers
 
-SG-I/L's pole list, χ^(2) and route C carry four levers of the Christmas sizing's cost note (2026-12-21). Each changes
-the order of the sums and nothing else.
+SG-I/L's pole list of one orbital (`sigma_c_diagonal`), its χ^(2) at one frequency (`chi_at`) and route C carry four
+levers of the Christmas sizing's cost note (2026-12-21). Each changes the order of the sums and nothing else. The whole
+pole list (`sigma`) and the whole χ^(2) (`chi`) build their arrays as before.
 
 - **L1.** `Blocks.left` takes the term of the boson block, one n_S × n_S matrix per side (occupied or virtual
   satellite orbital), as one matrix product per end and side. numpy's einsum ran it off BLAS, its index r being in both
   operands.
-- **L2.** `SGILCycle2(start, coupling, workers)` forks `workers` processes over the pole list's 2 n_S unit poles,
-  taken in CLOSED_FORMS_FORK_BLOCKS blocks, and route C (`SGGWContour(..., workers=...)`, or the cycle's `workers`)
-  over its nodes, for Δχ and for each orbital's rows (`sg_il_cycle2.each_task` over `processes.fork_ranges`). The
-  children read R and L without copying them and write their results into shared memory, each under one BLAS thread.
-  The workers give the serial numbers bitwise where the serial run has one BLAS thread too.
-- **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|..),
-  χ^(2)'s ends Q and route C's re-screened ends) and its left products L^T H taken a chunk of poles m of G^(1) at a
-  time, about `chunk_mb` MB each (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole list's part
-  Σ_tm R_tm (−f_m) [L_m^T H_∞,t]_k, with H_∞,t the vertex of the Coulomb end t at infinite frequency, sums over the
-  poles first, W = L diag(−f) R_n^T with R_n the orbital rows of R, so that each end t meets its own column of W alone
-  (`Blocks.left_sum`). Route C closes its rows a piece at a time, its residues being linear in the rows.
-- **L5.** χ^(2)(w) takes the sandwich L^T H R only between occupied and empty poles of G^(1), where the bubble factor
+- **L2.** `SGILCycle2(start, coupling, workers)` forks `workers` processes over the pole list's 2 n_S unit poles (the
+  TDHF poles w_ν = ±Ω_S, which the pole list takes one at a time), taken in CLOSED_FORMS_FORK_BLOCKS fixed blocks,
+  and route C (`SGGWContour(..., workers=...)`, or the cycle's `workers`) over its nodes, for Δχ and for each
+  orbital's rows (`sg_il_cycle2.each_task` over `processes.fork_ranges`). The children read R and L without copying
+  them and write their results into shared memory, each under one BLAS thread. The blocks fix the order of the sums
+  whatever the number of workers, so the workers give the serial numbers bitwise where the serial run has one BLAS
+  thread too.
+- **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|··),
+  χ^(2)'s ends Q and route C's re-screened ends) and its left products Lᵀ H taken a chunk of poles m of G^(1) at a
+  time, about `chunk_mb` MB each in each process (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole
+  list's part Σ_tm R_tm (−f_m) [L_mᵀ H_∞,t]_k, with H_∞,t the vertex of the Coulomb end t at infinite frequency, sums
+  over the poles first, W = L diag(−f) R_nᵀ with R_n the orbital rows of R, so that each end t meets its own column of
+  W alone (`Blocks.left_sum`). Route C closes its rows a piece at a time, its residues being linear in the rows.
+- **L5.** χ^(2)(w) takes the sandwich Lᵀ H R only between occupied and empty poles of G^(1), where the bubble factor
   fac_mn = (f_n − f_m) / (w − E_m + E_n) is nonzero, and closes each chunk at once with that factor and the orbital
-  rows of R and L into Z_Q,ab = Σ_mn R_am fac_mn (L^T H_Q R)_mn L_bn, so that χ_PQ = s Σ_ab F^P_ba Z_Q,ab, with s the
-  spin factor.
+  rows of R and L into Z_Q,ab = Σ_mn R_am fac_mn (Lᵀ H_Q R)_mn L_bn, so that χ_PQ = s Σ_ab F^P_ba Z_Q,ab, with
+  F = √λ B the Coulomb factors at the coupling λ. Cycle 1 sorts the poles of G^(1) by their real parts, so the
+  occupied come first and the two sets are slices of R and L, views rather than copies of 16 N1² bytes for each chunk
+  of ends, in each of route C's workers (the levers' review of 2026-12-21, finding A1). Poles in another order would
+  be taken as index arrays.
 
 The pairs E_m − w_ν = D_k within CLOSED_FORMS_CONFLUENT_GAP are found before the workers start, on the satellite
 levels D_k sorted by their real parts and with the dense test's own arithmetic (`near_pairs`), and closed after them.
 
 On H2O/6-31+G\* (N1 = 1449, one BLAS thread) the HOMO's pole list took 75.9 s at a peak of 773 MB before the levers,
 and with them 28.8 s at 552 MB on one worker and 18.2 s on two, with the same root to 1e-16 Ha. χ^(2) at one point
-took 27 s at a peak of 0.5 GB, where the whole sandwich needs two arrays of 3.4 GB. `test_hedin_closed_forms_levers`
-checks each lever against the path it replaces.
+took 27 s at a peak of 0.5 GB, where the whole sandwich held three arrays of 3.4 GB at once.
+
+`test_hedin_closed_forms_levers` checks L1 and L5 against the code they replace, and L2 and L3 against other settings
+of the new code: one worker, chunks of one end and one pole, and 3 fork blocks, which put several unit poles in a block
+where the default puts one on its molecules. The pole list and route C are checked against paths without the chunks
+and the forks by `test_hedin_closed_forms_cycle2` (the one-orbital path against the whole pole list's element) and
+`test_hedin_closed_forms_sggw` (route C against route A).
 
 ## The diagram sets
 
@@ -774,6 +787,18 @@ from both starts:
   backend's M^(2) is M^(1) M_Δ, not M_Δ M^(1): their antisymmetric parts differ from the backend's by 0.29 and 3.04 of
   the largest.
 
+`tests/test_hedin_closed_forms_levers.py` (fast, 23 s and 0.14 GB on one thread), the exact cost levers:
+- L1: `Blocks.left` and `left_sum` against the dense blocks to 8e-16 (H2O/STO-3G).
+- `near_pairs` against the dense test at every w_ν of H4/STO-3G: at the gap 0.02 Ha, and with the gap at its smallest
+  distance and one ulp above, where the boundary decides.
+- L5: `chi_at` against the bubble form with the whole sandwich to 3.5e-16, and with the poles as index arrays equal to
+  the slices (H2O/STO-3G).
+- L3: chunks of one end and one pole against the default ones to 5e-16, on the HOMO's pole list with its pair terms (13
+  on H4/STO-3G, 137 on LiH/STO-3G with two-boson ones), χ^(2) and route C. The pole list in 3 fork blocks, with several
+  unit poles in a block and a chunk, against the default 64 to 1.9e-16.
+- L2: two forked workers give one worker's pole list and route C bitwise, and `each_task` runs its tasks in child
+  processes.
+
 `tests/test_hedin_closed_forms_mp.py` (fast, 4 s and 0.15 GB on one thread), E0 on the Hubbard dimer and seven
 molecules at ten couplings from 0.01 to 1:
 - The backend's HF start on the System at λ ends on f's levels to 8.9e-15 Ha, from D_HF and from the aufbau density of
@@ -876,8 +901,9 @@ Checked beside the test (the project's notes of 2026-12-09):
   double pole above.
 
 `tests/test_cb_b2_cycle2.py` (fast, 55 s and 0.33 GB on one thread), CB-B2's cycle 2:
-- The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L in the full
-  list, the one-orbital path and the roots, bit for bit, on H4 and LiH/STO-3G.
+- The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L on H4 and
+  LiH/STO-3G: the full list bit for bit, the one-orbital path to 7.3e-16 and the roots and Z to 5.6e-17. The levers
+  (981f0bd) changed the order of SG-I/L's one-orbital sums, which CB-B2's own path keeps.
 - The closure is the eigen-decomposition of H̃ (H̃R = RE, LᵀR = 1, the resolvent) to 2.4e-16. Σ_A of the response L_0
   is GF2 at the levels to 2.6e-15, and P-ph equals its direct form to 6.2e-16.
 - For the ten variants on H4 and LiH/STO-3G (LiH's degenerate π levels give 144 and 96 pair terms of double poles), the
@@ -983,6 +1009,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_CD_SECANT_TOL | 1e-12 | route C's secant search stops when a step moves the root by less than this (Ha) |
 | CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
 | CLOSED_FORMS_CD_Z_STEP | 1e-3 | step (Ha) of route C's four-point difference for Z |
+| CLOSED_FORMS_CHUNK_MB | 256 | the levers' chunks (L3, L5): the blocks of the ends, the left products, the two-boson arrays, χ^(2)'s sandwich and route C's rows are taken in chunks of about this many MB in each process |
 | CLOSED_FORMS_COMPRESS_MIN | 10000 | above this many real poles `paired_root` searches a compressed list first |
 | CLOSED_FORMS_COMPRESS_NODES | 12 | nodes of the Gauss rule that replaces one bin of far poles |
 | CLOSED_FORMS_COMPRESS_RATIO | 1.5 | ratio of the geometric bins of far poles |
@@ -993,6 +1020,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
+| CLOSED_FORMS_FORK_BLOCKS | 64 | the pole list takes its unit poles in this many fixed blocks (L2), so that any number of forked workers gives the serial numbers bitwise |
 | CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles |
 | CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
 | CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, the singular values of Δχ's residues kept by SG-Γ/W, and the couplings C_b of CB-B2's closure that enter its gap check (relative to the largest) |

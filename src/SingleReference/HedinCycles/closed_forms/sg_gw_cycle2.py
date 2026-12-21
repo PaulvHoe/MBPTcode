@@ -76,7 +76,8 @@ nu = Im(E_m - z) + i Re(z - E_m), at the angle arctan(|Re(z - E_m)| / |Im(z - E_
 (pi / 2 for a real pole at a real z), which the window keeps above arctan(CLOSED_FORMS_CD_NEAR_RATIO). So the grid
 resolves no width set by z - E_m, and the result is continuous across the poles of G^(1), the complex ones
 included. The re-screening at the nodes is computed once (one
-dchi by milestone 2's bubble form, `chi_at`, about 2 N_aux N1^3 operations, and one inverse each), and each point z
+dchi by milestone 2's bubble form between the N1_o occupied and the N1_v empty poles of G^(1), `chi_at`, about
+2 N_aux N1 N1_o N1_v operations, and one inverse each), and each point z
 costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE, degenerate levels). The
 grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the class, in parallel
 over the nodes, and passed to `SGGWContour.from_cycle`. The orbital's part of the integrand needs the n re-screened
@@ -454,8 +455,8 @@ def contour_grid(il, near=CLOSED_FORMS_CD_NEAR):
 
 
 def response_change_at(il, w):
-    """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form, about
-    2 N_aux N1^3 operations."""
+    """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form between
+    the N1_o occupied and the N1_v empty poles of G^(1), about 2 N_aux N1 N1_o N1_v operations."""
     return il.chi_at(w) - il.s * np.einsum('Iab,Jab->IJ', il.F, il.drho(il.F, w))
 
 
@@ -556,7 +557,9 @@ class SGGWContour:
         for ts in chunks(n, il.end_bytes(), il.chunk_mb):
             H = il.blocks_at(ends[ts], w)
             H.pp = H.pp - il.eri[p][ts]
-            for idx in chunks(len(ms), 32 * len(ts) * N1, il.chunk_mb):
+            # per row: the left product (t, N1), a transient of the same size in Blocks.left, the copy L[:, m] and the
+            # row's part (N1)
+            for idx in chunks(len(ms), 16 * (3 * len(ts) + 2) * N1, il.chunk_mb):
                 m = ms[idx]
                 yield idx, np.einsum('tm,tmb->mb', il.R[np.ix_(ts, m)], H.left(il.L[:, m]), optimize=True)
 
