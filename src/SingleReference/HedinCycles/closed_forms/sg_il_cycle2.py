@@ -301,7 +301,14 @@ def compress_far(z, r, center, window=CLOSED_FORMS_COMPRESS_WINDOW, ratio=CLOSED
     return np.concatenate(out_z), np.concatenate(out_r)
 
 
-def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSED_FORMS_COMPRESS_WINDOW):
+def _above_one(found, z_max):
+    """Index of the root of largest Z in (1, z_max] among found [(w, Z)], the first of equal ones, or None."""
+    ok = [k for k, (_, Z) in enumerate(found) if np.isfinite(Z) and 1.0 < Z <= z_max]
+    return max(ok, key=lambda k: found[k][1]) if ok else None
+
+
+def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSED_FORMS_COMPRESS_WINDOW,
+                z_max=1.0):
     """The Root of w = e_p + sigma(w), sigma the pp element of a self-energy difference as a 1 x 1 PairedPoleSum
     (`SGILCycle2.sigma_diagonal`). out (a dict) receives the branch: 'plain', 'local' or 'scan'.
 
@@ -340,9 +347,18 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of it kept exact. Its
     root, if it lies within window / 2 of the level, is polished by Newton's method on the whole equation inside its
     interval between the whole list's real poles and singular points, and kept when the polish moves it by at most
-    CLOSED_FORMS_COMPRESS_TOL with Z in (0, 1]. Otherwise the search runs again on the whole list. out receives
+    CLOSED_FORMS_COMPRESS_TOL with Z in (0, z_max]. Otherwise the search runs again on the whole list. out receives
     'compressed' (the numbers of real poles before and after) or 'fallback' (why the whole list was searched).
-    compress=False searches the whole list at once."""
+    compress=False searches the whole list at once.
+
+    Weights above one. z_max = 1, the default, is the house rule above (`quasiparticle_weight`), which presumes a
+    self-energy with positive residues, where no root has Z > 1. A self-energy with negative residues (CB-B2's, whose
+    two ends differ) can carry its quasiparticle root at Z > 1, and that rule then rejects it and keeps a satellite
+    (NaF/6-31G's HOMO, 2026-12-21: the root at Z 1.205 left for one at Z 0.106, 20.5 eV away). With z_max > 1
+    (CLOSED_FORMS_Z_MAX for CB-B2) every branch also scans the intervals within HEDIN_QP_WINDOW of the level (`_scan`),
+    and the root of largest Z in (1, z_max] among all it found replaces the house rule's root; without one the house
+    rule's root stands, bit for bit. out['z_above_one'] tells whether the root kept has Z > 1. The cap keeps out the
+    roots of a near-tangency of F, whose Z grows without bound."""
     out = {} if out is None else out
     pa, pb, pA = sigma.pairs
     s0, z0, r0 = sigma.element(0)
@@ -377,6 +393,11 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         """(w, Z, branch) on the real poles zs with residues rs, the smooth part whole."""
         if not smooth:
             w, Z = solve_qp_equation_poles(rs, zs, level)
+            if z_max > 1.0:
+                above = _scan(_AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA)), zs, level)
+                i = _above_one(above, z_max)
+                if i is not None:
+                    return float(above[i][0]), float(above[i][1]), 'scan'
             return float(w), float(Z), 'plain'
         w0, _ = solve_qp_equation_poles(np.concatenate([rs, extra_r]), np.concatenate([zs, extra_z]), level)
         if not np.isfinite(w0):
@@ -387,8 +408,12 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         local = len(found)
         found += _scan(eq, points, w0)
         i = select_qp_root([w for w, _ in found], [Z for _, Z in found])
+        if z_max > 1.0:
+            found += _scan(eq, points, level)
+            above = _above_one(found, z_max)
+            i = i if above is None else above
         if i is None:
-            message = f'orbital {p}: no root of weight in (0, 1] of the whole equation about {w0:.6f} Ha'
+            message = f'orbital {p}: no root of weight in (0, {z_max:g}] of the whole equation about {w0:.6f} Ha'
             if len(sA):
                 raise ConfluentPoles(message + ', with pair terms of near-confluent poles in its smooth part')
             raise RuntimeError(message)
@@ -408,7 +433,7 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
                 eq = _AxisEquation(level, zr, rr, zc, rc, (sa, sb, sA))
                 polished = _local_newton(eq, wc, *_interval(np.concatenate([zr, singular]), wc))
                 if (polished is not None and abs(polished[0] - wc) <= CLOSED_FORMS_COMPRESS_TOL
-                        and 0.0 < polished[1] <= 1.0):
+                        and 0.0 < polished[1] <= z_max):
                     got = (float(polished[0]), float(polished[1]), branch)
                     out['compressed'] = (len(zr), len(zr_c))
                 else:
@@ -420,6 +445,8 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         if got is None:
             out['fallback'] = why
     w, Z, out['branch'] = got if got is not None else search(zr, rr)
+    if z_max > 1.0:
+        out['z_above_one'] = bool(np.isfinite(Z) and Z > 1.0)
     if not np.isfinite(w):
         return Root(p, float('nan'), float('nan'), level, zc)
     gap = np.abs(np.concatenate([sa, sb]) - w).min(initial=np.inf)

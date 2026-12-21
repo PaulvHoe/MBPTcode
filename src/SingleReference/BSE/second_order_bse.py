@@ -46,7 +46,11 @@ The kernel gives the form from its general seed (FirstCycleKernel.form), two
 seed evaluations per frequency and vertex slot, so a root costs six seed
 evaluations (twelve for '2sosex', which share their slot-independent part),
 each a few hundred times cheaper than the whole kernel at paper sizes. L^(1)
-takes the sequence's Tamm-Dancoff switch (qp_tda, else tda).
+is the first cycle's response, so it takes the sequence's Tamm-Dancoff
+switch (qp_tda, else tda), its W0 included: with tda=True, qp_tda=False and a
+screened rule, L^(1)'s bosons and its own kernel v - W0 are the full
+sequence's, with W0 screened in full RPA, while the vertex kernel's W0 stays
+this last cycle's (TDA-screened, as in A(2) and B(2) of the paper's kernel).
 """
 import numpy as np
 from pyscf import scf
@@ -137,9 +141,12 @@ def _second_order_bse(mf, eps, kernel, spin, tda, channels, first_order, W_aux,
         nocc, lBSE=True, W_aux=W_aux if first_order == 'screened' else None,
         triplet=spin == 'triplet')
     if l1 == 'L1':
+        l1_tda = tda if qp_tda is None else qp_tda
+        W_L = None
+        if kernel != 'v' and l1_tda != tda:                 # L^(1)'s own W0, screened as the sequence's cycles
+            W_L = static_screening_aux(eps, coeff_df, nocc, tda=l1_tda)
         second = FirstCycleKernel(eps, coeff_df, nocc, spin=spin, rule=kernel,
-                                  W_aux=None if kernel == 'v' else W_aux,
-                                  tda=tda if qp_tda is None else qp_tda)
+                                  W_aux=None if kernel == 'v' else W_aux, tda=l1_tda, W_L_aux=W_L)
         A2, B2 = (np.real(M) for M in second.blocks(0.0))
     else:
         second = SecondOrderKernel(eps, coeff_df, nocc, spin=spin, rule=kernel,
@@ -167,7 +174,9 @@ def dynamical_correction(second, omega, X, Y, count, tda=False):
 
     second: the SecondOrderKernel the static problem was built from, so that
     A(2)(0) is the static reference. A root with zeta <= 0 (the Fortran's
-    BREAKDOWN) raises the named flag 'second_order_bse_zeta_nonpositive'.
+    BREAKDOWN) raises the named flag 'second_order_bse_zeta_nonpositive',
+    which numbers the roots by their place in omega, from 1 (a caller that
+    passes a subset of the roots maps them back).
     """
     n = min(int(count), omega.size)
     out = {key: np.zeros(n) for key in ('omega', 'delta', 'slope', 'zeta', 'y_norm2')}
@@ -197,7 +206,8 @@ def dynamical_correction_l1(second, omega, X, Y, count, tda, static):
     omega-dependent B(2) of the first-cycle kernel. second: the FirstCycleKernel;
     static: its (A(0), B(0)), the static form's matrices. Each root takes the
     form z^T M(w) z from the kernel's general seed (FirstCycleKernel.form) at
-    Omega and Omega +- DYN_STEP, with Y = 0 under the TDA."""
+    Omega and Omega +- DYN_STEP, with Y = 0 under the TDA. The flag numbers the
+    roots as dynamical_correction's does, by their place in omega."""
     n = min(int(count), omega.size)
     out = {key: np.zeros(n) for key in ('omega', 'delta', 'slope', 'zeta', 'y_norm2')}
     A0, B0 = static

@@ -223,6 +223,12 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
   (0, 1]. Otherwise the search runs again on the whole list, and `out['fallback']` says why. `compress=False` searches
   the whole list at once. The short list's root of largest Z decides, so a whole list whose root of largest Z lies
   more than 1 Ha from the level is searched in full only when the short list's choice also lies there.
+- Weights above one (`z_max`, since 2026-12-21, CB-B2 only). The rule above takes Z in (0, 1], which presumes a
+  self-energy with positive residues. A self-energy with negative residues can carry its quasiparticle root at Z > 1.
+  With `z_max` > 1 every branch also scans the intervals within HEDIN_QP_WINDOW of the level, and the root of largest
+  Z in (1, z_max] among all it found replaces the rule's root. Without one the rule's root stands, bit for bit.
+  `out['z_above_one']` tells whether the root kept has Z > 1. The default `z_max` = 1 is the rule above, so SG-I/L and
+  SG-Γ/W do not change.
 
 On the panel (2026-12-07) a row took 0.1 to 114 s on one thread and at most 1.23 GB, with up to 7.5e5 poles. The root
 search sets the time, not Σ^(2)_pp: on NH3/6-31G HOMO−1 `sigma_diagonal` took 2.4 s and the real poles' search 112.5 s
@@ -585,8 +591,8 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
     with the response's three-point form) or P-ph (`'ph'`, K_eff at the vertex end on the particle–hole pairs, so that
     Σ^(2) − Σ^(0) is cycle 1's form with the response's bosons and K + K_eff in the residues).
   - `levels`: ε̃, the start's levels by default. `cycle1_levels(start)` gives cycle 1's quasiparticle energies from
-    (HF) at T = 0: for each orbital the root of largest Z in (0, 1] of w = e_p + ΔΣ^(1)_pp(w), the HF level kept
-    where there is none.
+    (HF) at T = 0: for each orbital the root of w = e_p + ΔΣ^(1)_pp(w) by `paired_root`'s rule (the root of largest
+    Z in (0, 1], or the root nearest the level where no root has one), the HF level kept where there is no real root.
 - **The closed form.** SG-I/L's, with three changes.
   - The kernel's bosons m are bare pairs (jb) at ε̃_b − ε̃_j (X = e_jb, Y = 0) for `'L0'`, or TDHF at ε̃ for `'L1'`.
     For bare pairs the ends of the boson part are γ^±_m = J_n[Γ, ρ^±_m], without [κ_m, δρ] and K𝒟^±_m (L_0 holds no
@@ -599,14 +605,25 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
     holes or two particles. So K_eff reaches Σ_B through BSE(2)'s bosons alone.
   - The closure is G̃ with the outgoing leg: the eigenpairs of H̃ = [[diag ε̃, C_b], [0, diag D]] in closed form,
     E = (ε̃_u, D_y), R_u = e_u, R_y = e_y + Σ_t C_b,ty/(D_y − ε̃_t) e_t, L_u = e_u + Σ_y C_b,uy/(ε̃_u − D_y) e_y,
-    L_y = e_y, f_y = 1 for a hole satellite. No eigenvalue problem is solved. SG-I/L's H1 has the incoming coupling C
+    L_y = e_y, f_y = 1 for a hole satellite. No eigenvalue problem is solved. A satellite within
+    CLOSED_FORMS_CONFLUENT_GAP of a level it couples to raises ConfluentPoles, and couplings below CLOSED_FORMS_RANK_TOL
+    of the largest |C_b| are rounding and are dropped. SG-I/L's H1 has the incoming coupling C
     in its lower left, and its Dyson line absorbs the outgoing satellites. `closure='dyson'` keeps H1, which with
     `kernel='L1'`, `response='TDHF'` and the start's levels is SG-I/L's cycle 2 (a check).
 - **Double poles.** Where the response's bosons are the kernel's (L_0 with `'L0'`, TDHF with `'L1'`), the closure puts
   the F1 pole ε̃_u − Ω_S exactly on the satellite D_(u,S). The strict expansion has a double pole there, from the
   diagonal of the first-order 2h1p interaction. Both paths keep such pairs whole as pair terms A/((z − a)(z − b)),
   with b set onto a where they lie within `CLOSED_FORMS_POLE_MERGE` (`snap`). The full list is a `PairedPoleMatrix`,
-  and `paired_root` takes the pairs in its smooth part.
+  and `paired_root` takes the pairs in its smooth part. A root within CLOSED_FORMS_PAIR_DISTANCE = 0.01 Ha of a pair's
+  pole raises ConfluentPoles. The IP panel's rows lie at least 0.13 Ha from them (2026-12-21), but inner-valence roots
+  come close: H2O's 2a1 at 6-31G lies 0.016 Ha from one, and in aug-cc-pVTZ most of the inner-valence window lies
+  within 0.01 Ha of one. Inner-valence rows may therefore be refused.
+- **The root.** Σ_A and Σ_B close with different ends, so the pp residues of Σ^(2) − Σ^(0) are not squares and can be
+  negative. Its quasiparticle root can then carry Z > 1. `quasiparticle` passes `z_max` = CLOSED_FORMS_Z_MAX = 2 to
+  `paired_root`: a root within HEDIN_QP_WINDOW of the level with Z in (1, 2] wins, and `out['z_above_one']` says so.
+  On the IP panel of 2026-12-21 (ADA job 1004883) the rule with Z in (0, 1] kept satellites 17 to 21 eV away, at Z
+  0.02 to 0.11, on six rows of NaF and LiF/6-31G whose quasiparticle roots have Z 1.01 to 1.21. The cap keeps out the
+  roots of a near-tangency, whose Z grows without bound. `cycle1_levels` keeps the rule with Z in (0, 1].
 - **Cost.** SG-I/L's one-orbital path without its eigenvalue problem. On H2O/6-31G (N1 = 396) a row takes 1.0 s with
   the kernel L^(1) under P-dyn, 0.5 s with L_0, and below 0.05 s under P-ph.
 
@@ -829,7 +846,7 @@ Checked beside the test (the project's notes of 2026-12-09):
   and 1.57097 Ha: the element grows as δ^−k at the distance δ, with k about 1 for SG-I/L, 0 for SG-Γ/W and 2 for L, the
   double pole above.
 
-`tests/test_cb_b2_cycle2.py` (fast, 51 s and 0.25 GB on one thread), CB-B2's cycle 2:
+`tests/test_cb_b2_cycle2.py` (fast, 55 s and 0.33 GB on one thread), CB-B2's cycle 2:
 - The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L in the full
   list, the one-orbital path and the roots, bit for bit, on H4 and LiH/STO-3G.
 - The closure is the eigen-decomposition of H̃ (H̃R = RE, LᵀR = 1, the resolvent) to 2.4e-16. Σ_A of the response L_0
@@ -842,7 +859,12 @@ Checked beside the test (the project's notes of 2026-12-09):
   couplings, equal the diagram sets of their definitions on the symbolic backend (`sigma_il(G, K L)` and
   `sigma_il(G, K_c L)` with K_c = `kernel(S_c, G)`), evaluated by time orderings, to 1e-15 on H4 (through λ^4) and
   H2O/STO-3G (through λ^3). Σ_B has no λ^4 term with L_0 in both places, and gains one when the kernel keeps L^(1).
-- BSE(2)'s Casida matrices equal MBPTcode's on the same factors and levels, and `cycle1_levels` gives `Cycle1`'s roots.
+- BSE(2)'s Casida matrices equal the static kernel assembled as `second_order_bse` adds it, its bosons equal
+  `second_order_bse`'s static roots on the same factors to 1.5e-14, and K_eff maps a random density by A_eff and
+  B_eff. `cycle1_levels` gives `Cycle1`'s roots.
+- The root rule with `z_max` on two self-energies with a negative residue, against every root of their cubic: the
+  rule with Z in (0, 1] keeps the satellite, `z_max` = 2 the quasiparticle at Z 1.027, and a near-tangency's root at
+  Z 3.81 is taken only at `z_max` = 10.
 
 ## The IP panel at cycle 1
 
@@ -944,10 +966,11 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
 | CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles |
 | CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
-| CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, and the singular values of Δχ's residues kept by SG-Γ/W (relative to the largest) |
+| CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, the singular values of Δχ's residues kept by SG-Γ/W, and the couplings C_b of CB-B2's closure that enter its gap check (relative to the largest) |
 | CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
 | CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
+| CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of CB-B2's one-orbital root: a root near the level with Z in (1, 2] replaces the rule's root with Z in (0, 1] |
 
 The tests' bars are constants of the test modules, as for milestones 1 to 2b, each with its measured value in the
 module's docstring.

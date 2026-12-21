@@ -26,11 +26,17 @@ H(lambda) = f + lambda (H - f) at fixed levels. The checks:
    the diagram sets of their definitions on the symbolic backend, Sigma_A = sigma_il(G, K L) and Sigma_B =
    sigma_il(G, K_c L) with K_c = kernel(S_c, G) and S_c[g] = sigma_il(g, K L_k[g]) (L_k = solve_l(g, 0) for 'L0',
    solve_l(g, K) for 'L1'), L = solve_l(G, 0) or solve_l(G, K), evaluated by time orderings on G~.
-8. BSE(2)'s seed: its Casida matrices against MBPTcode's (LinearResponseSolver.build_casida_matrices plus the
-   symmetrized static kernel, as second_order_bse adds them) on the same factors at the same levels.
+8. BSE(2)'s seed: at cycle 1's levels its Casida matrices against LinearResponseSolver.build_casida_matrices plus the
+   static kernel assembled here as second_order_bse adds it (SecondOrderKernel's A(2) and B(2), or
+   FirstCycleKernel.blocks(0), symmetrized); at the start's levels its bosons against second_order_bse's static roots
+   on the start's factors (the driver's density-fitting factors replaced by the start's here); and K_eff on a random
+   density against A_eff and B_eff (Eq. E7).
 9. cycle1_levels: each level solves w = e_p + Sigma^(1)_c,pp(w) and equals the root of milestone 1's Cycle1.
+10. The root rule: paired_root with z_max 1, CLOSED_FORMS_Z_MAX and 10 on two self-energies with a negative residue,
+   against every root of their cubic: the house rule's satellite at z_max 1, and above it the quasiparticle at
+   Z 1.027; a near-tangency's root at Z 3.81 only at z_max 10; out['z_above_one'] as the root kept.
 
-Measured on one thread (51 s, 0.25 GB at most, 2026-12-21), relative to the largest element compared unless said
+Measured on one thread (55 s, 0.33 GB at most, 2026-12-21), relative to the largest element compared unless said
 otherwise, on linear H4/STO-3G (1.8 Bohr apart), LiH/STO-3G (degenerate pi levels, 144 and 96 pair terms of double
 poles in two variants), H2O/STO-3G and H2O/6-31G at pyscf's exact integrals:
 | check | measured | bar |
@@ -42,8 +48,9 @@ poles in two variants), H2O/STO-3G and H2O/6-31G at pyscf's exact integrals:
 | 5. list against body form, one-orbital path against list, roots and Z | 1.5e-14, 9.8e-14, 1.9e-14 | 1e-12 |
 | 6. two-boson coefficients of bare pairs, P-dyn's blocks with and without K_eff | 0, 0 | 0, 1e-14 |
 | 7. lambda^2 .. lambda^4 (H4), lambda^3 (H2O) against the diagram sets | 8.7e-17, 1.1e-15 absolute | 1e-11 absolute |
-| 8. BSE(2)'s Casida matrices against MBPTcode's | 0 | 1e-14 |
+| 8. Casida matrices, bosons against second_order_bse, K_eff on a random density | 0, 1.5e-14, 2.5e-16 | 1e-12 |
 | 9. cycle 1's levels: residual, against Cycle1 | 5.6e-14 Ha, 2.6e-14 Ha | 1e-10 Ha |
+| 10. the root rule: roots and Z against the cubic's | 6.7e-15 absolute | 1e-12 |
 
 Run: python tests/test_cb_b2_cycle2.py, or under pytest.
 """
@@ -58,6 +65,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import numpy as np
 from test_hedin_closed_forms_cycle2 import H2O, rhf, start_from_mf
 from test_hedin_cycles_matsubara import check
+from src.Base.numerics.constants import CLOSED_FORMS_Z_MAX
 from src.SingleReference.ADC.second_order import sigma2_poles
 from src.SingleReference.HedinCycles.closed_forms import CBB2Cycle2, Cycle1, SGILCycle2
 from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import (PairedPoleSum, cycle1_levels, paired_root,
@@ -68,11 +76,18 @@ from src.SingleReference.HedinCycles.closed_forms.diagrams.evaluator import term
 from src.SingleReference.HedinCycles.closed_forms.diagrams.graph import Sum
 from src.SingleReference.HedinCycles.closed_forms.diagrams.symbolic import SymbolicBackend
 from src.SingleReference.HedinCycles.closed_forms.realaxis import qp_root
+from src.SingleReference.LinearResponse.first_cycle_kernel import FirstCycleKernel
 from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
+from src.SingleReference.LinearResponse.second_order_kernel import SecondOrderKernel
 
 ROUNDING_TOL = 1e-12
 ORDER_TOL = 1e-11
 LEVEL_TOL = 1e-10
+#: check 10's self-energies, r_1 / (w - z_1) + r_2 / (w - z_2) at e_p = 0: (poles, residues, what they hold)
+ROOT_CASES = (((-0.3, 0.5), (0.002, -0.01), 'a quasiparticle at Z 1.027 and a satellite at Z 0.019'),
+              ((-0.3, 0.2), (0.002, -0.0093), 'a near-tangency (roots at Z 3.81 and -2.83) and a satellite at Z 0.019'))
+#: the RHF of each start (check 8 runs second_order_bse on it)
+MEAN_FIELDS = {}
 #: the order of the coupling expansion per molecule and its levels (both, or cycle 1's alone)
 ORDERS = {'H4/STO-3G': (4, ('start', 'cycle 1')), 'H2O/STO-3G': (3, ('cycle 1',))}
 H4 = ('H 0 0 0; H 0 0 1.8; H 0 0 3.6; H 0 0 5.4', 'sto-3g')
@@ -97,7 +112,8 @@ def starts():
     out = {}
     for name, (atom, basis) in (('H4/STO-3G', H4), ('LiH/STO-3G', LIH), ('H2O/STO-3G', H2O),
                                 ('H2O/6-31G', (H2O[0], '6-31g'))):
-        st = start_from_mf(rhf(atom, basis), name)
+        MEAN_FIELDS[name] = mf = rhf(atom, basis)
+        st = start_from_mf(mf, name)
         out[name] = (st, cycle1_levels(st)[0])
     return out
 
@@ -292,18 +308,75 @@ def check_orders(cases):
 
 
 def check_seed(cases):
+    import src.SingleReference.BSE.second_order_bse as driver
+    rng = np.random.default_rng(5)
     ok = True
     for name in ('H4/STO-3G', 'H2O/6-31G'):
         st, lev = cases[name]
-        solver = LinearResponseSolver(lev, coeff_df=st.B)
-        A1, B1 = solver.build_casida_matrices(st.nocc, lBSE=True, W_aux=None, triplet=False)
-        err = 0.0
-        for kernel in ('L0', 'L1'):
-            sk = static_kernel_blocks(lev, st.B, st.nocc, kernel)
-            c = CBB2Cycle2(st, lev, kernel, 'L2', 'dyn', static_kernel=sk)
-            err = max(err, rel(c.A_seed, A1 + sk[0]), rel(c.B_seed, B1 + sk[1]))
-        ok &= check(err < 1e-14, f"{name}: BSE(2)'s Casida matrices = MBPTcode's on the same factors and levels",
-                    f'{err:.1e}')
+        n, no = st.N, st.nocc
+        A1, B1 = LinearResponseSolver(lev, coeff_df=st.B).build_casida_matrices(no, lBSE=True, W_aux=None,
+                                                                                triplet=False)
+        err_m, err_w, err_k = 0.0, 0.0, 0.0
+        factors = driver.get_density_fitting_coefficients
+        driver.get_density_fitting_coefficients = lambda mol, mf, B=st.B: B          # the driver on the start's factors
+        try:
+            for kernel in ('L0', 'L1'):
+                if kernel == 'L0':                    # the static kernel as second_order_bse adds it, built here
+                    k = SecondOrderKernel(lev, st.B, no, spin='singlet', rule='v')
+                    A2, B2 = k.A(), k.B()
+                else:
+                    A2, B2 = (np.real(M) for M in FirstCycleKernel(lev, st.B, no, spin='singlet',
+                                                                   rule='v').blocks(0.0))
+                c = CBB2Cycle2(st, lev, kernel, 'L2', 'dyn')
+                err_m = max(err_m, rel(c.A_seed, A1 + 0.5 * (A2 + A2.T)), rel(c.B_seed, B1 + 0.5 * (B2 + B2.T)))
+                ref = np.sort(driver.second_order_bse(MEAN_FIELDS[name], kernel='v', dynamical_roots=0,
+                                                      l1=kernel)['omega'])
+                err_w = max(err_w, rel(np.sort(CBB2Cycle2(st, None, kernel, 'L2', 'dyn').sOm), ref))
+                rho = rng.standard_normal((n, n))
+                A4, B4 = (M.reshape(no, n - no, no, n - no) for M in (c.A_eff, c.B_eff))
+                o, v = slice(0, no), slice(no, n)
+                want = np.zeros((n, n))
+                want[v, o] = np.einsum('iajb,bj->ai', A4, rho[v, o]) + np.einsum('iajb,jb->ai', B4, rho[o, v])
+                want[o, v] = np.einsum('iajb,bj->ia', B4, rho[v, o]) + np.einsum('iajb,jb->ia', A4, rho[o, v])
+                err_k = max(err_k, rel(c.K_eff(rho), want))
+        finally:
+            driver.get_density_fitting_coefficients = factors
+        ok &= check(max(err_m, err_w, err_k) < ROUNDING_TOL,
+                    f"{name}: BSE(2)'s Casida matrices = the assembly here, its bosons = second_order_bse's roots, "
+                    'K_eff = its blocks on a random density',
+                    f'{err_m:.1e}, {err_w:.1e}, {err_k:.1e}')
+    return ok
+
+
+def all_roots(z, r):
+    """(w, Z): every real root of w = r_1 / (w - z_1) + r_2 / (w - z_2), from the cubic (w - z_1)(w - z_2) F(w), and
+    its Z = 1 / (1 + sum_k r_k / (w - z_k)^2)."""
+    cubic = np.polymul([1.0, 0.0], np.poly(z)) - np.array([0.0, 0.0, r.sum(), -(r[0] * z[1] + r[1] * z[0])])
+    w = np.roots(cubic)
+    w = np.sort(w.real[np.abs(w.imag) < 1e-12])
+    return w, 1.0 / (1.0 + (r / (w[:, None] - z) ** 2).sum(1))
+
+
+def check_root_rule(cases):
+    none = np.zeros(0, dtype=complex)
+    ok = True
+    for z, r, what in ROOT_CASES:
+        z, r = np.array(z), np.array(r)
+        w, Z = all_roots(z, r)
+        sig = PairedPoleSum(np.zeros((1, 1)), z.astype(complex), r.astype(complex)[:, None, None], (none, none, none))
+        house = max((k for k in range(len(w)) if 0.0 < Z[k] <= 1.0), key=lambda k: Z[k])
+        err, flags, kept = 0.0, [], []
+        for cap in (1.0, CLOSED_FORMS_Z_MAX, 10.0):
+            above = [k for k in range(len(w)) if 1.0 < Z[k] <= cap]
+            want = max(above, key=lambda k: Z[k]) if above else house
+            out = {}
+            root = paired_root(0, 0.0, sig, out=out, z_max=cap)
+            err = max(err, abs(root.energy - w[want]), abs(root.weight - Z[want]))
+            flags.append(out.get('z_above_one') == (None if cap == 1.0 else bool(Z[want] > 1.0)))
+            kept.append(f'Z {root.weight:.3f}')
+        ok &= check(err < ROUNDING_TOL and all(flags),
+                    f"z_max 1, {CLOSED_FORMS_Z_MAX:g}, 10 on {what}: the house rule's root, then the root of largest "
+                    'Z in (1, z_max], flagged', f"{', '.join(kept)}; {err:.1e} against the cubic's roots")
     return ok
 
 
@@ -330,7 +403,7 @@ def run():
     cases = starts()
     ok = True
     for f in (check_sgil_limit, check_closure, check_gf2, check_pph, check_variants, check_structure, check_orders,
-              check_seed, check_levels):
+              check_seed, check_levels, check_root_rule):
         t1 = time.time()
         print(f.__name__)
         ok &= f(cases)

@@ -10,7 +10,14 @@
    M^-3, after the Richardson step within RICHARDSON_TOL of the largest entry. Measured at beta = 60 (H2) and 40 (H2O):
    2.2e-5 (H2 singlet), 6.5e-5 (H2 triplet) and 1.6e-6 (H2O) of the largest entry, while the kernel differs from the
    paper's by 29, 37 and 35 % of it.
-3. second_order_bse with l1='L1' on H2O/STO-3G at the HF energies: the static roots, and dBSE(2) for two roots.
+3. The driver, second_order_bse with l1='L1', on H2O/STO-3G: at the HF energies (rules 'v' and '2sosex', singlet in
+   full and triplet in the TDA) the static roots equal an assembly here (A(1) + sym A(2)(0), B(1) + sym B(2)(0) from
+   LinearResponseSolver and FirstCycleKernel.blocks(0), solved by (A - B)^1/2 (A + B) (A - B)^1/2) and dBSE(2) equals
+   dynamical_correction_l1 on a kernel built here, within DRIVER_TOL. With eps='Sigma_BSE@L_BSE', tda=True and
+   qp_tda=False the roots equal the assembly with L^(1) in full and its own W0 screened in full RPA, the vertex's W0
+   in the TDA (the driver's W_aux), and differ by more than W_L_EFFECT from L^(1) with the TDA-screened W0. The
+   driver refuses an unknown l1, l1='L1' with a subset of channels or rings=False, and FirstCycleKernel refuses
+   W_L_aux with the rule 'v'.
 4. dBSE(2) of l1='L1' (dynamical_correction_l1, the kernel's forms at Omega and Omega +- DYN_STEP, slopes by central
    differences) in the L_0 limit equals the paper's dynamical_correction for the rules 'v' and '2sosex' (H2O/STO-3G,
    HF energies, two roots), the corrected roots within DYN_TOL (the slopes' O(DYN_STEP^2) error).
@@ -45,6 +52,14 @@ LIMIT_TOL = 1e-12
 #: check 2: after the Richardson step from M = 64 and 128, relative to the largest entry (measured up to 6.5e-5)
 RICHARDSON_TOL = 3e-4
 TRANSFERS = (0, 1, 2)
+#: check 3, Ha: the driver against the assembly here (measured up to 5.7e-14 Ha, dBSE(2) 0)
+DRIVER_TOL = 1e-10
+#: check 3: the least move (Ha) of the roots that L^(1)'s own W0 must make (measured 8.3e-4 Ha, 22.5 meV)
+W_L_EFFECT = 1e-4
+#: check 3's cases: (rule, spin, tda)
+DRIVER_CASES = (('v', 'singlet', False), ('v', 'triplet', True), ('2sosex', 'singlet', False),
+                ('2sosex', 'triplet', True))
+HA_EV = 27.211386245988
 #: check 4, Ha (measured 1.1e-10)
 DYN_TOL = 1e-8
 #: checks 5 and 6, relative to the largest entry or the form
@@ -112,18 +127,67 @@ def check_backend(name, mol, ncore, beta, spin_adapted, channel):
                  f'{err / big:.1e} of the largest entry {big:.2e}; L^(1) moves it by {effect / big:.0%}')
 
 
+def own_roots(eps, coeff_df, nocc, rule, spin, tda, W_aux=None, W_L_aux=None, tda_l1=None):
+    """The static roots of BSE(2) with L^(1) kept, assembled here as the paper adds its kernel, A = A(1) + sym A(2)(0)
+    and B = B(1) + sym B(2)(0), and solved as (A - B)^1/2 (A + B) (A - B)^1/2, or A alone in the TDA. tda_l1: the
+    Tamm-Dancoff switch of L^(1), tda when None."""
+    from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
+    A1, B1 = LinearResponseSolver(eps, coeff_df=coeff_df).build_casida_matrices(
+        nocc, lBSE=True, W_aux=None, triplet=spin == 'triplet')
+    k = FirstCycleKernel(eps, coeff_df, nocc, spin=spin, rule=rule, W_aux=W_aux, W_L_aux=W_L_aux,
+                         tda=tda if tda_l1 is None else tda_l1)
+    A2, B2 = (np.real(M) for M in k.blocks(0.0))
+    A = A1 + 0.5 * (A2 + A2.T)
+    if tda:
+        return np.linalg.eigvalsh(A)
+    Bm = B1 + 0.5 * (B2 + B2.T)
+    w, U = np.linalg.eigh(A - Bm)
+    S = (U * np.sqrt(w)) @ U.T
+    return np.sqrt(np.linalg.eigvalsh(S @ (A + Bm) @ S))
+
+
 def check_driver():
-    from pyscf import gto, scf
-    from src.SingleReference.BSE.second_order_bse import second_order_bse
-    mol = gto.M(atom=H2O[0], basis='sto-3g', verbose=0)
-    mf = scf.RHF(mol).run()
-    out0 = second_order_bse(mf, kernel='v', dynamical_roots=2)
-    out1 = second_order_bse(mf, kernel='v', dynamical_roots=2, l1='L1')
-    d = out1['dynamical']
-    ok = check(np.all(np.isfinite(out1['omega'])) and np.all(np.isfinite(d['omega'])),
-               "second_order_bse with l1='L1' (H2O/STO-3G, HF energies): static roots and dBSE(2)",
-               f"lowest {out1['omega'][0] * 27.2114:.3f} eV against {out0['omega'][0] * 27.2114:.3f} with L_0; "
-               f"dBSE(2) {d['omega'][0] * 27.2114:.3f} eV (zeta {d['zeta'][0]:.3f})")
+    from src.SingleReference.BSE.second_order_bse import dynamical_correction_l1, second_order_bse
+    mf, eps, coeff_df, nocc = hf_case('sto-3g')
+    ok = True
+    for rule, spin, tda in DRIVER_CASES:
+        out = second_order_bse(mf, kernel=rule, spin=spin, tda=tda, dynamical_roots=2, l1='L1')
+        W = None if rule == 'v' else static_screening_aux(eps, coeff_df, nocc, tda=tda)
+        err = np.abs(np.sort(out['omega']) - own_roots(eps, coeff_df, nocc, rule, spin, tda, W)).max()
+        k = FirstCycleKernel(eps, coeff_df, nocc, spin=spin, rule=rule, W_aux=W, tda=tda)
+        static = tuple(np.real(M) for M in k.blocks(0.0))
+        dyn = dynamical_correction_l1(k, out['omega'], out['X'], out['Y'], 2, tda, static)
+        derr = max(np.abs(dyn[key] - out['dynamical'][key]).max() for key in ('omega', 'delta', 'slope', 'zeta'))
+        ok &= check(max(err, derr) < DRIVER_TOL,
+                    f"second_order_bse with l1='L1', rule '{rule}', {spin}{', TDA' if tda else ''} (H2O/STO-3G, HF "
+                    'energies): the static roots = the assembly here, dBSE(2) = dynamical_correction_l1 on its kernel',
+                    f'{err:.1e} Ha, dBSE(2) {derr:.1e} Ha')
+    # the sequence in full and this last cycle in the TDA: L^(1) and its own W0 are the sequence's (W0 screened in
+    # full), the vertex kernel's W0 this cycle's (screened in the TDA)
+    out = second_order_bse(mf, eps='Sigma_BSE@L_BSE', kernel='2sosex', tda=True, qp_tda=False, dynamical_roots=0,
+                           l1='L1')
+    e = out['eps']
+    Wt, Wf = (static_screening_aux(e, coeff_df, nocc, tda=t) for t in (True, False))
+    got = np.sort(out['omega'])
+    err = max(np.abs(got - own_roots(e, coeff_df, nocc, '2sosex', 'singlet', True, Wt, Wf, False)).max(),
+              np.abs(out['W_aux'] - Wt).max())
+    moved = np.abs(got - own_roots(e, coeff_df, nocc, '2sosex', 'singlet', True, Wt, None, False)).max()
+    ok &= check(err < DRIVER_TOL and moved > W_L_EFFECT,
+                "second_order_bse with l1='L1', Sigma_BSE@L_BSE, tda=True, qp_tda=False: L^(1) with its own W0 "
+                "screened in full, the vertex's W0 in the TDA",
+                f'{err:.1e} Ha; L^(1) with the TDA-screened W0 would move the roots by {moved * 1000 * HA_EV:.1f} meV')
+    refused = 0
+    for kwargs in (dict(l1='L2'), dict(l1='L1', channels=('ph',)), dict(l1='L1', rings=False)):
+        try:
+            second_order_bse(mf, kernel='v', dynamical_roots=0, **kwargs)
+        except ValueError:
+            refused += 1
+    try:
+        FirstCycleKernel(eps, coeff_df, nocc, rule='v', W_L_aux=np.eye(coeff_df.shape[0]))
+    except ValueError:
+        refused += 1
+    ok &= check(refused == 4, "refused: an unknown l1, l1='L1' with a subset of the channels or without the ring "
+                "terms, and W_L_aux with the rule 'v'", f'{refused} of 4')
     return ok
 
 

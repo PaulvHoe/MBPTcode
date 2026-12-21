@@ -107,7 +107,8 @@ Options: `tda=True` drops B and screens in the TDA; `qp_tda` sets the TDA of
 the sequence that `eps` names apart from it (`None`, the default, follows
 `tda`, as the paper's runs did), so that `tda=True, qp_tda=False` runs the
 quasiparticle cycles with full responses and keeps the TDA in the final
-BSE(2) only, its W0 included (a `W_aux` passed in replaces that W0);
+BSE(2) only, its W0 included (a `W_aux` passed in replaces that W0; with
+`l1='L1'` the first cycle's response L^(1) stays the sequence's, below);
 `channels=('ph',)` drops
 the pp and hh ladders (the paper's "pp off"); `first_order='screened'` puts W0
 in the direct term of A(1) and B(1), the double-counting "exch" variant of the
@@ -127,8 +128,14 @@ differentiating (its approximation (ii)). `l1='L1'` keeps L^(1). The kernel is t
 particle-hole projection of δΣ_c^(1)/δG with Σ_c^(1) = i v G Ξ^(1) L^(1)[G]. It is
 `FirstCycleKernel` in `src/SingleReference/LinearResponse/first_cycle_kernel.py`.
 L^(1) is TDHF for the rule 'v', or the static BSE with W0 for the screened rules,
-evaluated at the energies `eps`. Approximations (i), (iii) and (iv) stay. L^(1) takes
-the Tamm-Dancoff switch of the quasiparticle sequence (`qp_tda`, else `tda`). In the TDA
+evaluated at the energies `eps`. Approximations (i), (iii) and (iv) stay. L^(1) is the
+first cycle's response, so it takes the Tamm-Dancoff switch of the quasiparticle sequence
+(`qp_tda`, else `tda`), its own kernel's W0 included: with `tda=True, qp_tda=False` and a
+screened rule, L^(1)'s bosons and its kernel v − W0 have W0 screened in full RPA (built
+at `eps`, `FirstCycleKernel`'s `W_L_aux`), while the vertex kernel's W0 in A(2) and B(2)
+stays the TDA-screened one of the final cycle (`W_aux`). Before 2026-12-21 L^(1)'s kernel
+took the TDA-screened W0 there, which moves the roots of H2O/STO-3G by 22.5 meV; no run
+of record used that combination. In the TDA
 its bosons have Y = 0 and the rest of the kernel is unchanged. The blocks of L^(1)'s
 kernel between vo and ov pairs reach the kernel only through the bosons, so this is the
 exact derivative of the first cycle whose response drops those blocks.
@@ -165,13 +172,17 @@ O(n²(ov)²), 0.1 s for N2/aug-cc-pVDZ (214 times less than the whole kernel), a
 dBSE(2) root takes six of them (twelve for '2sosex', which share their slot-independent
 part). `l1='L1'` refuses a subset of `channels` and `rings=False`.
 
-`tests/test_first_cycle_kernel.py` checks five things:
+`tests/test_first_cycle_kernel.py` checks seven things:
 
 * the L_0 limit against `SecondOrderKernel` for the three rules;
 * the kernel against the Hedin-cycles backend's exact cycle-2 kernel from (HF), on
   H2/6-31G (singlet and triplet) and H2O/STO-3G;
+* the driver: its static roots against an assembly in the test, its dBSE(2) against
+  `dynamical_correction_l1`, L^(1)'s own W0 with `tda=True, qp_tda=False`, and its
+  refusals;
 * dBSE(2) in the L_0 limit against `dynamical_correction`;
-* the general seed (`apply`, `form`) against the four blocks it replaces, on H2O/6-31G;
+* the general seed's `apply` against the four blocks it replaces, on H2O/6-31G;
+* its `form` against the same blocks at ±w;
 * dBSE(2) through the forms against the whole-kernel route it replaced.
 
 The kernel itself, `SecondOrderKernel` in

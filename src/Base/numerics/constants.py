@@ -4705,6 +4705,15 @@ CLOSED_FORMS_PAIR_DISTANCE = 1e-2
 # thread for a list of 7.5e5 poles with 12540 of them within the window (2026-12-08).
 CLOSED_FORMS_SCAN_INTERVALS = 64
 CLOSED_FORMS_SCAN_NODES = 16
+# CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) the one-orbital root of CB-B2's cycle 2 may carry
+# (`sg_il_cycle2.paired_root` with z_max, `cb_b2_cycle2.CBB2Cycle2.quasiparticle`). CB-B2's Sigma^(2) - Sigma^(0) has
+# negative residues (Sigma_A = i v G~ K L and Sigma_B close with different ends), so its quasiparticle root can lie at
+# Z > 1, where the house rule (`quasiparticle_weight`, Z in (0, 1]) rejects it for a satellite: on the IP panel
+# (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to
+# 0.106, 17 to 21 eV away. The root of largest Z in (0, CLOSED_FORMS_Z_MAX] is kept instead. The cap keeps out the
+# two roots of a near-tangency of F, whose weights grow without bound and have opposite signs. 2 is a choice: twice
+# the largest weight of a positive self-energy, and above every quasiparticle weight on the panel.
+CLOSED_FORMS_Z_MAX = 2.0
 # CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
 # CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more
 # than CLOSED_FORMS_COMPRESS_MIN real poles searches a compressed sum. The poles within CLOSED_FORMS_COMPRESS_WINDOW

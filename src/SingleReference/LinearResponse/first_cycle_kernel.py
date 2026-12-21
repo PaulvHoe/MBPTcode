@@ -115,16 +115,21 @@ class FirstCycleKernel:
     eps: levels (nmo,), occupied first; coeff_df: (naux, nmo, nmo) factors, sum_P B_P,pq B_P,rs = (pq|rs); spin:
     'singlet' or 'triplet'; rule: one of SLOT_RULES; W_aux: the static W0 in the whitened auxiliary basis
     (second_order_kernel.static_screening_aux) for the screened rules, None for 'v'; response: 'L1' (default) or 'L0'
-    (the paper's kernel, for checks); tda: L^(1) in the Tamm-Dancoff approximation (Y = 0).
+    (the paper's kernel, for checks); tda: L^(1) in the Tamm-Dancoff approximation (Y = 0). W_L_aux: the static W0 of
+    L^(1)'s own kernel K_L = v - W0, where it is screened otherwise than the vertex kernel's (`second_order_bse` with
+    a sequence whose qp_tda differs from tda); W_aux when None, screened rules only.
     """
 
-    def __init__(self, eps, coeff_df, nocc, spin='singlet', rule='v', W_aux=None, response='L1', tda=False):
+    def __init__(self, eps, coeff_df, nocc, spin='singlet', rule='v', W_aux=None, response='L1', tda=False,
+                 W_L_aux=None):
         if spin not in SPIN_FACTOR:
             raise ValueError(f'spin {spin!r} is not one of {tuple(SPIN_FACTOR)}')
         if rule not in SLOT_RULES:
             raise ValueError(f'rule {rule!r} is not one of {SLOT_RULES}')
         if (rule == 'v') != (W_aux is None):
             raise ValueError("rule 'v' takes no W_aux and the screened rules need one")
+        if rule == 'v' and W_L_aux is not None:
+            raise ValueError("rule 'v' takes no W_L_aux: its K_L = v - v_x")
         if response not in RESPONSES:
             raise ValueError(f'response {response!r} is not one of {RESPONSES}')
         self.eps = np.asarray(eps, dtype=float)
@@ -137,26 +142,38 @@ class FirstCycleKernel:
         self._df = B
         self.eri = np.einsum('Ppq,Prs->pqrs', B, B, optimize=True)
         W0 = None if W_aux is None else np.einsum('Ppq,PQ,Qrs->pqrs', B, W_aux, B, optimize=True)
-        WL = self.eri if rule == 'v' else W0
+        if rule == 'v':
+            WL = self.eri
+        elif W_L_aux is None:
+            WL = W0
+        else:
+            WL = np.einsum('Ppq,PQ,Qrs->pqrs', B, W_L_aux, B, optimize=True)
 
         def kernel(s, W):
             return 2.0 * s * self.eri - W.transpose(0, 2, 1, 3)
 
         bare = response == 'L0'
-        self.bS = _Bosons(self.eps, nocc, None if bare else kernel(1.0, WL), tda)
-        self.bC = self.bS if self.s == 1.0 else _Bosons(self.eps, nocc, None if bare else kernel(0.0, WL), tda)
+        # each kernel built once: K_L^1, and K_L^s (the same for singlets, s = 1, and the triplet kernel, s = 0)
+        KL1 = None if bare else kernel(1.0, WL)
+        KLs = KL1 if bare or self.s == 1.0 else kernel(self.s, WL)
+        self.bS = _Bosons(self.eps, nocc, KL1, tda)
+        self.bC = self.bS if self.s == 1.0 else _Bosons(self.eps, nocc, KLs, tda)
         self.t = np.einsum('pqrs,mrs->mpq', self.eri, self.bS.rp, optimize=True)
         if bare:
             self.LS = np.zeros_like(self.t)
             self.LC = np.zeros((self.bC.Om.size, self.n, self.n))
         else:
-            self.LS = self.bS.act(kernel(1.0, WL))
-            self.LC = self.bC.act(kernel(self.s, WL))
+            self.LS = self.bS.act(KL1)
+            self.LC = self.bC.act(KLs)
+        KL1 = None
         slots = {'v': (self.eri,), 'average': (W0,), '2sosex': (W0, self.eri)}[rule]
         self._vertex = []
         for W in slots:
+            if W is WL and not bare:                                   # K_V = K_L: L^(1)'s own couplings
+                self._vertex.append((self.LS, self.LC, KLs))
+                continue
             kC = kernel(self.s, W)
-            self._vertex.append((self.bS.act(kernel(1.0, W)), self.bC.act(kC), kC))
+            self._vertex.append((self.bS.act(kC if self.s == 1.0 else kernel(1.0, W)), self.bC.act(kC), kC))
 
     # ------------------------------------------------------------------ the raw blocks
     def _jproj(self, M, r, s, b):
