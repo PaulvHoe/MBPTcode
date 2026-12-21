@@ -102,11 +102,14 @@ def mean_field(label, symmetry=True):
     return _CACHE[label, symmetry]
 
 
-def backend(label, symmetry=True, spin_adapted=True, n_workers=1, ncore=0, **hedin):
+def backend(label, symmetry=True, spin_adapted=True, n_workers=1, ncore=0, system=None, **hedin):
+    """The backend on the HF start at beta = 30 / gap (pyscf's gap of the label's mean field) and COUNTS, on `system`
+    where one is given (spin_adapted and ncore then unused), else on from_pyscf's system of that mean field."""
     mf = mean_field(label, symmetry)
     nocc = mf.mol.nelectron // 2
     beta = 30.0 / (mf.mo_energy[nocc] - mf.mo_energy[nocc - 1])
-    system = from_pyscf(mf, label, spin_adapted=spin_adapted, ncore=ncore)
+    if system is None:
+        system = from_pyscf(mf, label, spin_adapted=spin_adapted, ncore=ncore)
     return MatsubaraBackend(system, 'HF', Numerics(hedin=dict(dict(COUNTS, beta=beta), **hedin)), n_workers=n_workers)
 
 
@@ -306,12 +309,17 @@ def check_kernel_blocks():
 
 
 # ---------------------------------------------------------------------------- 4. the blocked solve
-def blocked_and_dense(label, scheme, **kw):
-    """Cycles 1 and 2 with the blocked solve and with the dense one: (history, pair_blocks_info) each."""
+def blocked_and_dense(label, scheme, symmetry=True, spin_adapted=True, ncore=0, **hedin):
+    """Cycles 1 and 2 with the blocked solve and with the dense one: (history, pair_blocks_info) each. Both runs take
+    one system, built once: with ncore > 0 from_pyscf takes the frozen core's Coulomb and exchange potential from
+    pyscf's in-core build (CVHFnrs8_incore_drv), which hands its integral pairs to the threads dynamically, so that two
+    builds on more than one thread can differ in the last bit (test_soft_mode_collisions.one_thread, ADA jobs 1000447
+    and 1000496), and the runs' Sigma^(1) are compared bitwise."""
+    system = from_pyscf(mean_field(label, symmetry), label, spin_adapted=spin_adapted, ncore=ncore)
     out = []
     for on in (True, False):
         with pair_blocks(on):
-            alg = backend(label, **kw)
+            alg = backend(label, symmetry, system=system, **hedin)
             out.append((run_cycles(alg, scheme, 'HF', 2), dict(alg.pair_blocks_info)))
     return out
 
@@ -322,13 +330,16 @@ def check_blocked_solve():
                               ('N2-sto', 'sg_il', dict(ncore=2)),
                               ('He', 'sg_gw', dict(m_boson=56, closed_boson_sums=True))):
         (hb, ib), (hd, idn) = blocked_and_dense(label, scheme, **kw)
+        s1b, s1d = hb.sigmas[1].at_grid(), hd.sigmas[1].at_grid()
+        bitwise = np.array_equal(s1b, s1d)
         err = rel(hb.sigmas[2].at_grid(), hd.sigmas[2].at_grid())
+        flags = flags_of(hb.numerical_flags)
         more = (', closed sums' if kw.get('closed_boson_sums') else '') + (f', ncore {kw["ncore"]}' if 'ncore' in kw
                                                                            else '')
-        ok &= check(np.array_equal(hb.sigmas[1].at_grid(), hd.sigmas[1].at_grid()) and err <= BLOCK_TOL
-                    and ib.get('blocked', 0) >= 1 and not idn and not flags_of(hb.numerical_flags),
+        ok &= check(bitwise and err <= BLOCK_TOL and ib.get('blocked', 0) >= 1 and not idn and not flags,
                     f'{label}, {scheme}{more}: the blocked solve gives the dense solve\'s Sigma^(2)',
-                    f'{err:.1e}, solves {ib}')
+                    f'Sigma^(1) {"bitwise" if bitwise else f"{rel(s1b, s1d):.1e} apart"}, Sigma^(2) {err:.1e}, '
+                    f'solves {ib} with the blocks and {idn} without, flags {flags}')
     return ok
 
 
