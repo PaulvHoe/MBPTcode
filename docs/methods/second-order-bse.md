@@ -201,3 +201,9 @@ It is not Max Graml's `static_second_order_kernel_df`: that is the
 Monino–Loos Θ^GW with W on both lines and Zhang static denominators. That
 routine carries only the six ring terms of each block, and none of the
 exchange-type W-slot terms.
+
+## The self-energy that follows
+
+The cycle-based scheme's cycle 2 with this kernel, Σ^(2) on cycle 1's quasiparticle line from (HF) with the kernel's
+L_0 or L^(1) and the closing response L_0 or BSE(2)'s, is a closed form of the Hedin cycles:
+[CB-B2's cycle 2](hedin-closed-forms.md#cb-b2s-cycle-2).

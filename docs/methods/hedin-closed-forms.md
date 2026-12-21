@@ -13,7 +13,9 @@ SG-Γ/W's cycle 2 from `'HF'` at T = 0 (W^(2) and Σ^(2)), as a pole list on sma
 all the IP panel's labels, with its linearized re-screening L as an option (the sections below). Milestone 3, the
 diagram sets of every scheme from both starts through cycle 3 at v⁵, with each diagram's value at the backend's
 temperature and at T = 0, checked order by order against the exact self-energy, milestones 1 to 2b and the backend
-(the section The diagram sets). The cycle-based cycle 2 as a closed expression (milestone 4) is the next stage.
+(the section The diagram sets). CB-B2's cycle 2 from `'HF'` at T = 0, the cycle-based scheme with the kernel of
+BSE(2) on cycle 1's quasiparticle line, one orbital at a time and with full residue matrices on small systems. The
+cycle-based cycle 2 as a closed expression (milestone 4) is the next stage.
 
 **Notation.** The start line has the levels e_p (sorted, in Ha), the chemical potential μ (the backend's mid-gap
 value), x_p = e_p − μ, the occupations f_p (the Fermi function at the inverse temperature β, or 1 and 0 at T = 0),
@@ -532,6 +534,60 @@ diagrams have no evaluator.
   every transfer and in the second-order map of the start line's static part. At b31f4a1 a run on H2 at the box 2 and
   m_boson 32 does not finish within 115 s on one thread.
 
+## CB-B2's cycle 2
+
+`cb_b2_cycle2.CBB2Cycle2` is the cycle-based scheme's cycle 2 from `'HF'` at T = 0 with the kernel of
+[BSE(2)](second-order-bse.md): the self-energy that follows a second-cycle BSE(2) calculation. The derivation is the
+project's comparison note of the SG and cycle-based schemes (2026-12-15).
+- **The self-energy.** Σ^(2) − Σ^(0) = Σ_A + Σ_B on the quasiparticle line G̃ of cycle 1, the BSE(2) paper's
+  approximation (i): the start's orbitals and occupations, unit weights and the levels ε̃. G̃ has the start's density,
+  so Σ_H + Σ_x do not change. Σ_A = i v G̃ K L is cycle 1's form closed with the response L. Σ_B = i v G̃ K_c L adds
+  K_c = i δΣ^(1)_c[G]/δG at G̃, the derivative of cycle 1's correlation self-energy Σ^(1)_c = i v G K L_k[G].
+- **The options.**
+  - `kernel`: L_k = L_0 (`'L0'`, the paper's approximation (ii)) or the TDHF L^(1) (`'L1'`).
+  - `response`: L = L_0 on G̃ (`'L0'`), BSE(2)'s (`'L2'`: the Casida problem at ε̃ with K + K_eff, K_eff the static
+    kernel of the same choice of kernel, `SecondOrderKernel`'s A^(2) and B^(2) or `FirstCycleKernel`'s blocks at
+    ω = 0, rule `'v'`, singlet, symmetrized as `second_order_bse` adds them, built on the start's cut factors B), or
+    TDHF at ε̃ (`'TDHF'`, a check).
+  - `vertex`: P-dyn (`'dyn'`, the dynamic K_c on every pair of the closure orbital and the external index, closed
+    with the response's three-point form) or P-ph (`'ph'`, K_eff at the vertex end on the particle–hole pairs, so that
+    Σ^(2) − Σ^(0) is cycle 1's form with the response's bosons and K + K_eff in the residues).
+  - `levels`: ε̃, the start's levels by default. `cycle1_levels(start)` gives cycle 1's quasiparticle energies from
+    (HF) at T = 0: for each orbital the root of largest Z in (0, 1] of w = e_p + ΔΣ^(1)_pp(w), the HF level kept
+    where there is none.
+- **The closed form.** SG-I/L's, with three changes.
+  - The kernel's bosons m are bare pairs (jb) at ε̃_b − ε̃_j (X = e_jb, Y = 0) for `'L0'`, or TDHF at ε̃ for `'L1'`.
+    For bare pairs the ends of the boson part are γ^±_m = J_n[Γ, ρ^±_m], without [κ_m, δρ] and K𝒟^±_m (L_0 holds no
+    kernel). Their two-boson couplings vanish, so those terms are dropped. K𝒟^±_m stays in the rows (km), q and
+    (cm), q, where K is Σ^(1)_c's own vertex end.
+  - The seed is the response's bosons S at ±Ω_S. Outside the PP block its fields are K_seed ρ^±_S (0 for L_0,
+    K + K_eff for BSE(2)), and the PP block is g + K δρ (g + (K + K_eff) δρ under P-ph). Under P-dyn the K_eff part of
+    the fields drops out of the blocks as they act. K_eff ρ_S is particle–hole, so its products with the particle–hole
+    ρ_m are hole–hole or particle–particle, which J_n removes from [Γ, ρ_m], and the line block acts only between two
+    holes or two particles. So K_eff reaches Σ_B through BSE(2)'s bosons alone.
+  - The closure is G̃ with the outgoing leg: the eigenpairs of H̃ = [[diag ε̃, C_b], [0, diag D]] in closed form,
+    E = (ε̃_u, D_y), R_u = e_u, R_y = e_y + Σ_t C_b,ty/(D_y − ε̃_t) e_t, L_u = e_u + Σ_y C_b,uy/(ε̃_u − D_y) e_y,
+    L_y = e_y, f_y = 1 for a hole satellite. No eigenvalue problem is solved. SG-I/L's H1 has the incoming coupling C
+    in its lower left, and its Dyson line absorbs the outgoing satellites. `closure='dyson'` keeps H1, which with
+    `kernel='L1'`, `response='TDHF'` and the start's levels is SG-I/L's cycle 2 (a check).
+- **Double poles.** Where the response's bosons are the kernel's (L_0 with `'L0'`, TDHF with `'L1'`), the closure puts
+  the F1 pole ε̃_u − Ω_S exactly on the satellite D_(u,S). The strict expansion has a double pole there, from the
+  diagonal of the first-order 2h1p interaction. Both paths keep such pairs whole as pair terms A/((z − a)(z − b)),
+  with b set onto a where they lie within `CLOSED_FORMS_POLE_MERGE` (`snap`). The full list is a `PairedPoleMatrix`,
+  and `paired_root` takes the pairs in its smooth part.
+- **Cost.** SG-I/L's one-orbital path without its eigenvalue problem. On H2O/6-31G (N1 = 396) a row takes 1.0 s with
+  the kernel L^(1) under P-dyn, 0.5 s with L_0, and below 0.05 s under P-ph.
+
+```python
+from src.SingleReference.HedinCycles.closed_forms import CBB2Cycle2
+from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import cycle1_levels
+
+levels, Z, kept = cycle1_levels(start)                 # cycle 1's quasiparticle energies from (HF)
+c2 = CBB2Cycle2(start, levels, kernel='L1', response='L2', vertex='dyn')
+root, sigma = c2.quasiparticle(p)                      # w = e_p + (Sigma^(2) - Sigma^(0))_pp(w), e_p the HF level
+root_a, _ = c2.quasiparticle(p, parts=('pp',))         # Sigma_A alone
+```
+
 ## Conventions against the notes
 
 | item | notes (real time, T = 0) | the backend and the closed forms | status |
@@ -740,6 +796,21 @@ Checked beside the test (the project's notes of 2026-12-09):
 - L's poles on H4, in the HOMO's element by route C at E_m − Ω_S, with E_m the HOMO's pole of G^(1) and Ω_S = 0.96259
   and 1.57097 Ha: the element grows as δ^−k at the distance δ, with k about 1 for SG-I/L, 0 for SG-Γ/W and 2 for L, the
   double pole above.
+
+`tests/test_cb_b2_cycle2.py` (fast, 51 s and 0.25 GB on one thread), CB-B2's cycle 2:
+- The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L in the full
+  list, the one-orbital path and the roots, bit for bit, on H4 and LiH/STO-3G.
+- The closure is the eigen-decomposition of H̃ (H̃R = RE, LᵀR = 1, the resolvent) to 2.4e-16. Σ_A of the response L_0
+  is GF2 at the levels to 2.6e-15, and P-ph equals its direct form to 6.2e-16.
+- For the ten variants on H4 and LiH/STO-3G (LiH's degenerate π levels give 144 and 96 pair terms of double poles), the
+  pole list against the body form, the one-orbital path against the list and their roots and Z agree to 1e-13.
+- The bare pairs' two-boson coefficients are exactly zero, and P-dyn's blocks as they act do not move when K_eff
+  leaves the seed's fields.
+- The λ^2 to λ^4 coefficients of Σ_A and Σ_B at fixed levels (the start's and cycle 1's), from a circle of complex
+  couplings, equal the diagram sets of their definitions on the symbolic backend (`sigma_il(G, K L)` and
+  `sigma_il(G, K_c L)` with K_c = `kernel(S_c, G)`), evaluated by time orderings, to 1e-15 on H4 (through λ^4) and
+  H2O/STO-3G (through λ^3). Σ_B has no λ^4 term with L_0 in both places, and gains one when the kernel keeps L^(1).
+- BSE(2)'s Casida matrices equal MBPTcode's on the same factors and levels, and `cycle1_levels` gives `Cycle1`'s roots.
 
 ## The IP panel at cycle 1
 
