@@ -50,11 +50,13 @@ and at v^5 in the slow file (62 s, 0.13 GB, most of it the 1334 diagrams' time o
 | 2. cycle 1 against Sigma^(1) - Sigma^(0) | 5.1e-15 | 5.5e-15 | 1.1e-14 | 4.1e-14 | CYCLE1_TOL 1e-12 |
 | 3. SG-I/L, static, density as it stands | 3.9e-17 abs | 1.6e-14 | 2.9e-13 | 2.4e-12 | STATIC_TOL 1e-11, 5e-11 |
 | 3. SG-I/L, symmetrized static, Hermitian | 3.9e-17 abs | 1.5e-14 | 2.9e-13 | 2.4e-12 | STATIC_TOL 1e-11, 5e-11 |
-| 3. SG-I/L, dynamic part, against Sigma^(2)_c | 2.7e-14 | 5.6e-14 | 2.7e-13 | 1.6e-12 | IL_TOL 1e-11, 5e-11 |
-| 4. SG-Gamma/W, dynamic part, against Sigma^(2)_c | 7.2e-13 | 2.7e-12 | 1.7e-11 | 4.2e-11 | GW_TOL 1e-9 |
+| 3. SG-I/L, dynamic part, against Sigma^(2)_c | 2.8e-14 | 5.6e-14 | 2.7e-13 | 1.5e-12 | IL_TOL 1e-11, 5e-11 |
+| 4. SG-Gamma/W, dynamic part, against Sigma^(2)_c | 1.5e-12 | 3.9e-12 | 1.5e-11 | 9.8e-11 | GW_TOL 1e-9 |
 
-SG-Gamma/W's static diagrams at cycle 2 are SG-I/L's (4, 8 and 24 at v^3, v^4 and v^5). The static diagrams as they
-stand miss the Hermitian density by 0.07 on H4 and 0.44 on H2/6-31G at v^4, and by 0.34 and 0.49 at v^5 (above
+The dynamic parts' rows are rounding, which moved with the changes of SG-I/L's and SG-Gamma/W's modules after step 7
+(SG-Gamma/W's row was 7.2e-13, 2.7e-12, 1.7e-11 and 4.2e-11 at 8f9f33a, and 1.3e-10 at v^5 on ADA at two threads in job
+1004873). SG-Gamma/W's static diagrams at cycle 2 are SG-I/L's (4, 8 and 24 at v^3, v^4 and v^5). The static diagrams as
+they stand miss the Hermitian density by 0.07 on H4 and 0.44 on H2/6-31G at v^4, and by 0.34 and 0.49 at v^5 (above
 HERMITIAN_SPLIT), and by 0 on H2/STO-3G, whose static part is diagonal by symmetry. H4 here has its atoms 1.4 bohr
 apart, where the step-6 note's section 1 took them 1 Angstrom apart (0.12 at v^4 there).
 """

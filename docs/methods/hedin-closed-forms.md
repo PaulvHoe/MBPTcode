@@ -561,7 +561,7 @@ evaluator.
   antisymmetrized integrals, γ(λ) its one-particle density matrix and γ_HF the HF one, to 7.1e-11 relative at most.
 - Against milestones 1 to 2b, whose λ^k coefficients come from a circle of complex couplings around 0. Cycle 1 equals
   milestone 1's Σ^(1) − Σ^(0) to 4.1e-14 through v⁵. SG-I/L's cycle 2 equals milestone 2's closed form to 2.4e-12 in
-  its static and its dynamic part, and SG-Γ/W's dynamic part equals milestone 2b's route A to 4.2e-11, which checks
+  its static and its dynamic part, and SG-Γ/W's dynamic part equals milestone 2b's route A to 9.8e-11, which checks
   SG-Γ/W at λ⁴ and λ⁵ against an independent reference. SG-Γ/W's static diagrams at cycle 2 are SG-I/L's.
 - The Hermitian density. The backend's static Σ_H and Σ_x take the Hermitian part of a line's density
   (`Line.density`), so its static part equals the symmetrized static diagrams (S + Sᵀ)/2, with S their sum. The static
@@ -845,12 +845,12 @@ of complex couplings:
 - SG-I/L's cycle 2 against milestone 2: the static diagrams as they stand against the static part with G^(1)'s
   density as it stands, the symmetrized ones against the Hermitian density, and the dynamic part (each to 2.9e-13).
   From v⁴ on the two readings of the density differ by more than 1e-2 of the largest element on H4 and H2/6-31G.
-- SG-Γ/W's dynamic part against milestone 2b's route A (to 1.7e-11, bar 1e-9), which checks SG-Γ/W's λ⁴ coefficient
+- SG-Γ/W's dynamic part against milestone 2b's route A (to 1.5e-11, bar 1e-9), which checks SG-Γ/W's λ⁴ coefficient
   in the closed forms' own coupling, and its static diagrams equal SG-I/L's as sets.
 
 `tests/test_hedin_closed_forms_orders_v5.py` (slow, 62 s and 0.13 GB on one thread), the same checks at v⁵ (1334 exact
 diagrams, 16 of cycle 1, 188 and 256 of the SG schemes' cycle 2): the exact set to 7.1e-11, cycle 1 to 4.1e-14,
-SG-I/L to 2.4e-12 and SG-Γ/W to 4.2e-11.
+SG-I/L to 2.4e-12 and SG-Γ/W to 9.8e-11.
 
 `tests/test_hedin_closed_forms_backend_orders.py` (fast, 32 s and 0.13 GB on one thread), the backend against the sets
 on H2/STO-3G (bond 1.4 Bohr), on E0's System at the couplings 0.0125, 0.025, 0.05 and 0.1, at the Matsubara points
