@@ -436,6 +436,19 @@ def chunks(items, item_bytes, mb):
     return [items[i:i + step] for i in range(0, len(items), step)]
 
 
+def selection_size(sel):
+    """The number of items that an index array, or a slice with start and stop, selects."""
+    return sel.stop - sel.start if isinstance(sel, slice) else len(sel)
+
+
+def selection_part(sel, positions):
+    """The items at the consecutive positions `positions` (a piece of chunks) of an index array or of a slice, again a
+    slice for a slice, so that arrays indexed with it stay views."""
+    if isinstance(sel, slice):
+        return slice(sel.start + int(positions[0]), sel.start + int(positions[-1]) + 1)
+    return sel[positions]
+
+
 _IN_WORKER = False                      # True in a forked worker of each_task, which never forks again
 
 
@@ -1200,8 +1213,15 @@ class SGILCycle2:
 
     def bubble_blocks(self):
         """The pairs (occupied poles, empty poles) and (empty, occupied) of G^(1), the only blocks of pole pairs (m, n)
-        where the bubble's factor f_n - f_m is nonzero."""
-        mo, mv = np.flatnonzero(self.f == 1), np.flatnonzero(self.f == 0)
+        where the bubble's factor f_n - f_m is nonzero. They are slices where the occupied poles (f = 1) come first and
+        the empty ones (f = 0) after them, as _upfold sorts them (by real part, with f = Re E < mu), so that R[:, b] and
+        L[:n, b] are views and not copies of N1 x len(b) for each chunk of ends. Otherwise they are index arrays."""
+        occupied, empty = self.f == 1, self.f == 0
+        no = int(np.count_nonzero(occupied))
+        if occupied[:no].all() and empty[no:].all():
+            mo, mv = slice(0, no), slice(no, len(occupied))
+        else:
+            mo, mv = np.flatnonzero(occupied), np.flatnonzero(empty)
         return ((mo, mv), (mv, mo))
 
     def chi_at(self, w):
@@ -1217,10 +1237,12 @@ class SGILCycle2:
         for qs in chunks(naux, self.end_bytes(), self.chunk_mb):
             H = self.blocks_at(F[qs], w)
             for a, b in self.bubble_blocks():
-                if not len(a) or not len(b):
+                na, nb = selection_size(a), selection_size(b)
+                if not na or not nb:
                     continue
                 Rb, Lb = R[:, b], L[:n, b]
-                for ms in chunks(a, 16 * len(qs) * (2 * self.N1 + 2 * len(b)), self.chunk_mb):
+                for piece in chunks(na, 16 * len(qs) * (2 * self.N1 + 2 * nb), self.chunk_mb):
+                    ms = selection_part(a, piece)
                     X = H.left(L[:, ms]) @ Rb                                           # (Q, m, len(b))
                     X *= (f[b][None, :] - f[ms][:, None]) / (w - E[ms][:, None] + E[b][None, :])
                     Z[qs] += np.einsum('am,qmn,bn->qab', R[:n, ms], X, Lb, optimize=True)

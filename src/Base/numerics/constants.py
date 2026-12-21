@@ -4722,14 +4722,24 @@ CLOSED_FORMS_COMPRESS_NODES = 12
 CLOSED_FORMS_COMPRESS_TOL = 1e-8
 
 # CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost levers L3 and L5 (CLOSED_FORMS_COST_2026-12-21.md of the
-# Christmas sizing, 2026-12-21). SG-I/L's pole list (`sg_il_cycle2.SGILCycle2.sigma_c_diagonal`) takes its unit poles'
-# left products and its two-boson arrays, and the density response (`SGILCycle2.chi_at`) its sandwich between
-# occupied and empty poles of G^(1), in chunks over the poles m of about this many MB of arrays each. Only the order of
-# the sums changes.
+# Christmas sizing, 2026-12-21), in MB per process, since each forked worker holds chunks of its own. These go in
+# chunks of about this many MB of arrays each, and only the order of the sums changes:
+# - the Coulomb ends of the cycle's blocks (`sg_il_cycle2.SGILCycle2.end_bytes`, in the pole list and in chi_at),
+# - the poles m of the unit poles' left products and of the two-boson arrays in SG-I/L's pole list
+#   (`SGILCycle2.sigma_c_diagonal`),
+# - the poles m of the density response's sandwich between occupied and empty poles of G^(1) (`SGILCycle2.chi_at`),
+# - the rows of route C (`sg_gw_cycle2.SGGWContour._row_pieces` and `_orbital_node`).
+# 256 MB keeps the chunks of 32 workers near 8 GB and still gives 150 to 360 rows of the pole list per chunk in
+# aug-cc-pVTZ (N1 = 7425 for Ne to 17476 for HF and HCl), where the matrix products run near the BLAS rate (on one
+# thread of the workstation a complex product of 150 rows or more ran within 5 % of its rate at 1000 rows in two runs,
+# 2026-12-21).
 CLOSED_FORMS_CHUNK_MB = 256
 # CLOSED_FORMS_FORK_BLOCKS: SG-I/L's pole list takes its 2 n_S unit poles in this many blocks (fewer where there are
-# fewer unit poles), each block's sums in an array of its own, so that the forked workers of lever L2
-# (SGILCycle2.workers, processes.fork_ranges over the blocks) give the serial numbers bitwise.
+# fewer unit poles), each block's sums in a row of its own (n n_S complex numbers, 18 MB for all 64 rows for HF in
+# aug-cc-pVTZ), so that the forked workers of lever L2 (SGILCycle2.workers, processes.fork_ranges over the blocks)
+# give the serial numbers bitwise. The order of the sums depends on this number and not on the workers, so it is
+# fixed. 64 blocks keep up to 64 workers busy and split evenly over 32 workers at two CPUs each, the most an ADA tc node
+# (64 CPUs) takes.
 CLOSED_FORMS_FORK_BLOCKS = 64
 # CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
 # equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels

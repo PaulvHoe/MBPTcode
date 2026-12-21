@@ -35,7 +35,7 @@ otherwise, on linear H4/STO-3G (1.8 Bohr apart), LiH/STO-3G (degenerate pi level
 poles in two variants), H2O/STO-3G and H2O/6-31G at pyscf's exact integrals:
 | check | measured | bar |
 |---|---|---|
-| 1. SG-I/L limit: list, one-orbital path, roots and Z | 0, 0, 0 | 1e-12 |
+| 1. SG-I/L limit: list, one-orbital path, roots and Z (since the levers of 981f0bd reordered SG-I/L's one-orbital sums) | 0, 7.3e-16, 5.6e-17 | 1e-12 |
 | 2. closure: H~ R = R E, L^T R = 1, resolvent | 2.5e-17, 0, 2.4e-16 | 1e-12 |
 | 3. Sigma_A of L_0 against GF2 | 2.6e-15 | 1e-12 |
 | 4. P-ph against its direct form | 6.2e-16 | 1e-12 |
