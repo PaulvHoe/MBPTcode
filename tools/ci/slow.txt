@@ -223,6 +223,10 @@ pytest test_hedin_cycles_dimer_full.py  # about 4 minutes on one thread
 pytest test_hedin_cycles_dimer_excitations_full.py  # 2019 s on one thread on ADA
 # the Hedin cycles on two-electron molecules against exact diagonalization, in spatial orbitals, the orders read from coefficients over seven couplings on a boson grid of 512 (tests/coupling_orders.py): slow by the 60 s rule (the workstation took 7 minutes at m_boson = 128 and three couplings, before the coefficient fits), so on ADA, where the whole file took 805 s on one thread (job 1274025, beside four shards of the fast tier)
 pytest test_hedin_cycles_two_electrons.py  # 805 s on one thread on ADA
+# the closed forms of the Hedin cycles, milestone 3, step 7: test_hedin_closed_forms_orders.py's checks at v^5 (1334 diagrams of the exact set from (HF), 16 of cycle 1, 188 and 256 of the SG schemes' cycle 2): slow by the 60 s rule (workstation wall time, one thread: 62 s, most of it the 1334 diagrams' time orderings on three molecules)
+pytest test_hedin_closed_forms_orders_v5.py  # 62 s on one thread
+# the closed forms of the Hedin cycles, milestone 3, step 7: test_hedin_closed_forms_backend_orders.py on linear H4/STO-3G at the boxes 48, 72 and 108 (m_boson 256) and 108/512: slow by the 60 s rule (workstation wall time, one thread: 235 s of backend runs, measured in four pieces of one coupling each)
+pytest test_hedin_closed_forms_backend_orders_h4.py  # about 240 s on one thread
 pytest test_qp_offdiagonal_window.py
 pytest test_qp_blend_pair_unit.py
 pytest test_b_vertical_at_input.py
