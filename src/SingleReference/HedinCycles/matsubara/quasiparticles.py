@@ -106,7 +106,12 @@ def _negative_weight(fit, root):
 
 
 def quasiparticle(alg, hist, n, p):
-    """The Quasiparticle of start orbital p in cycle n of the run hist on the backend alg."""
+    """The Quasiparticle of start orbital p in cycle n of the run hist on the backend alg. A run with targets
+    (run_cycles' targets) holds its last cycle's self-energy in their columns alone, and refuses any other p there."""
+    targets = getattr(hist, 'targets', None)
+    if targets is not None and n % len(hist.sigmas) == len(hist.sigmas) - 1 and p not in targets:
+        raise ValueError(f'cycle {n} of this run holds its self-energy in the target columns {list(targets)} alone, '
+                         f'not orbital {p}: run it with {p} among the targets')
     d_sigma = hist.sigmas[n] - hist.sigmas[0]
     a = float(alg.e[p] + d_sigma.static[p, p].real)
     if d_sigma.dyn is None:

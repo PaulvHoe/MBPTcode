@@ -83,6 +83,7 @@ from src.SingleReference.HedinCycles.matsubara.systems import HedinIrrepsWarning
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
 from src.Base.numerics.constants import HEDIN_PARTIAL_FRACTION_GAP, HEDIN_TILE_GB, HEDIN_TRANSFER_SYMMETRY_TOL
+from src.Base.numerics.constants import HEDIN_PAIR_WEIGHT_CUT
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 
@@ -115,6 +116,17 @@ PAIR_BLOCKS = True
 #: (the tangents of cycle 3 nest engines, whose transfers a worker would otherwise fork once more)
 _IN_WORKER = False
 
+#: The rules that an engine in target columns (Tangents with cols, a run with targets) refuses, with the reason: each
+#: needs a tangent in every orbital pair, which that engine does not make. SG-I/L's cycle 2 meets none of them.
+REFUSED_IN_TARGET_COLUMNS = {
+    'dyson': "a Dyson line's direction holds the self-energy's tangent in every pair",
+    'sigma_gw': "SG-Gamma/W's screened coupling has a tangent that sums the vertex tangent over every pair",
+    'screen': 'the screening has a tangent that sums the vertex tangent over every pair',
+    'polarizability': 'the polarizability has a tangent that sums the vertex tangent over every pair',
+    'along_map': 'the tangents of cycle 3 are not written in target columns',
+    'sg_vertex': 'the tangents of cycle 3 are not written in target columns',
+}
+
 
 def transfer_block_size(numerics, bytes_per_position):
     """The largest number of boson positions whose array of bytes_per_position fits Numerics.layout.tile_gb
@@ -130,15 +142,18 @@ def transfer_block_size(numerics, bytes_per_position):
 SIGMA_PRODUCT_ARRAYS = 8
 
 
-def sigma_working_bytes(numerics, N, naux, n_box, bosons):
+def sigma_working_bytes(numerics, N, naux, n_box, bosons, nq=None):
     """The bytes one transfer of the self-energy tangent (Tangents._sigma_terms) holds beside its tangent blocks: the
     static direction's map and one pair operator being added to it, n_box N^4 complex numbers each (n_box = 2 n_vertex
     the fermion frequencies of the vertex box, one map alone on the start line, where the map comes from the partial
     fractions of fraction_bytes), and the products of one block of boson frequencies, SIGMA_PRODUCT_ARRAYS
     arrays of n_box N_aux N^2 complex numbers per frequency in blocks that fit Numerics.layout.tile_gb (one frequency at
-    least, all `bosons` at most). The backend's memory model adds it to each transfer (MatsubaraBackend._memory_mb)."""
-    per_w = 16 * N * N * n_box * naux * SIGMA_PRODUCT_ARRAYS
-    return 2 * 16 * n_box * N ** 4 + per_w * min(bosons, transfer_block_size(numerics, per_w))
+    least, all `bosons` at most). The backend's memory model adds it to each transfer (MatsubaraBackend._memory_mb).
+    nq: the result's columns, N (None) or the n_t target columns of a run with targets, which hold N^3 n_t in place of
+    each N^4 and N n_t in place of each N^2."""
+    nq = N if nq is None else nq
+    per_w = 16 * N * nq * n_box * naux * SIGMA_PRODUCT_ARRAYS
+    return 2 * 16 * n_box * N ** 3 * nq + per_w * min(bosons, transfer_block_size(numerics, per_w))
 
 
 def fraction_gap(beta):
@@ -156,14 +171,16 @@ def fraction_pairs(x, beta):
     return np.abs(x[None, :] - x[:, None]) < fraction_gap(beta)
 
 
-def fraction_bytes(N, n_box, m_vertex, pairs, bosons):
+def fraction_bytes(N, n_box, m_vertex, pairs, bosons, nq=None):
     """The bytes the self-energy tangent's partial fractions on the start line hold for one call
     (Tangents._static_fractions), built before the transfers and read by every one of them (forked workers share
     them): J_c on the box, n_box N^4 complex numbers, J_b on the box shifted by the transfers, (n_box + 2 m_vertex) N^4
     (n_box + m_vertex where the transfers -m are mirrored, which the model does not assume), and the rows of H kept
     for the `pairs` pairs of fraction_pairs, pairs n_b N^2 for the n_b = `bosons` boson frequencies. The backend's
-    memory model adds them to the fixed part (MatsubaraBackend._memory_parts)."""
-    return 16 * ((2 * n_box + 2 * m_vertex) * N ** 4 + pairs * bosons * N ** 2)
+    memory model adds them to the fixed part (MatsubaraBackend._memory_parts). nq: their last index's columns, N (None)
+    or the n_t target columns of a run with targets (N^3 n_t in place of N^4, N n_t in place of N^2)."""
+    nq = N if nq is None else nq
+    return 16 * ((2 * n_box + 2 * m_vertex) * N ** 3 * nq + pairs * bosons * N * nq)
 
 
 #: the arrays per boson frequency, each of N^4 complex numbers, for which the static map's build on the start line
@@ -171,7 +188,7 @@ def fraction_bytes(N, n_box, m_vertex, pairs, bosons):
 FRACTION_BUILD_ARRAYS = 2
 
 
-def fraction_block_bytes(N):
+def fraction_block_bytes(N, nq=None):
     """The bytes per boson frequency of the static map's build on the start line (Tangents._static_fractions):
     FRACTION_BUILD_ARRAYS arrays of N^4 complex numbers (H_w and the bare part's product added to it) and one level's
     copy of H_w, N^3. _sigma_terms gives the build blocks of the most frequencies whose arrays fit
@@ -179,16 +196,17 @@ def fraction_block_bytes(N):
     Blocks sized by a transfer's products (SIGMA_PRODUCT_ARRAYS, until 2026-12-17) held one frequency at the IP
     panel's tier B grids, where every frequency streamed the whole of J_c and J_b through memory: 12.3 s at Ar's grid
     and 239 s at NH3's, against 1.4 s and 16.6 s at 64 frequencies per block, with J_c and J_b the same to 3e-15
-    relative."""
-    return 16 * (FRACTION_BUILD_ARRAYS * N ** 4 + N ** 3)
+    relative. nq: the columns of H_w's last index, N (None) or the n_t target columns of a run with targets."""
+    nq = N if nq is None else nq
+    return 16 * (FRACTION_BUILD_ARRAYS * N ** 3 * nq + N ** 2 * nq)
 
 
-def fraction_build_bytes(numerics, N, bosons):
+def fraction_build_bytes(numerics, N, bosons, nq=None):
     """The bytes of one block of the static map's build (Tangents._static_fractions): fraction_block_bytes(N) per
     boson frequency, for the most frequencies that fit Numerics.layout.tile_gb (one at least, all `bosons` at most).
     The block lives while J_c and J_b fill, before the transfers, and the backend's memory model counts it with them
-    (MatsubaraBackend._fraction_bytes)."""
-    per_w = fraction_block_bytes(N)
+    (MatsubaraBackend._fraction_bytes). nq as in fraction_block_bytes."""
+    per_w = fraction_block_bytes(N, nq)
     return per_w * min(bosons, transfer_block_size(numerics, per_w))
 
 
@@ -448,6 +466,41 @@ def end_tails(hi, lo, weights):
     return out
 
 
+def weighted_pairs(F):
+    """The orbital pairs that carry weight at one boson frequency: the row-major pair indices a N + b whose pair weight
+    |F_ab| (F (N, N) or (N^2,), the diagonal of the start line's pair propagator) lies above HEDIN_PAIR_WEIGHT_CUT
+    times the largest (Numerics.hedin.weighted_pairs), none where every weight is 0."""
+    a = np.abs(np.ravel(F))
+    top = a.max(initial=0.0)
+    return np.flatnonzero(a > HEDIN_PAIR_WEIGHT_CUT * top) if top > 0 else np.zeros(0, dtype=np.int64)
+
+
+def weighted_rows(K, f, rows, P):
+    """The rows `rows` of X = (1 - K diag(f))^-1 K with diag(f) kept on the pairs P alone (weighted_pairs), by the
+    Woodbury identity: X[rows] = K[rows] + Z K[P, :] with Z (1 - K_PP diag(f_P)) = K[rows, P] diag(f_P), a solve of
+    |P| unknowns with len(rows) right-hand sides in place of N^2 unknowns. K (n, n) the static kernel or one of its
+    pair blocks, f (n,) the pair weights in its order, rows an index array or a slice."""
+    Kr = K[rows]
+    if not len(P):
+        return Kr + 0j
+    fP = f[P]
+    M = -K[np.ix_(P, P)] * fP[None, :]
+    M[np.diag_indices(len(P))] += 1
+    Z = np.linalg.solve(M.T, (Kr[:, P] * fP[None, :]).T).T
+    return Kr + Z @ K[P]
+
+
+def weighted_solve(K, f, rhs, P):
+    """(1 - K diag(f))^-1 rhs with diag(f) kept on the pairs P alone (weighted_pairs), by the Woodbury identity:
+    rhs + K[:, P] diag(f_P) (1 - K_PP diag(f_P))^-1 rhs[P], a solve of |P| unknowns in place of N^2. rhs (n, k)."""
+    if not len(P):
+        return rhs + 0j
+    fP = f[P]
+    M = -K[np.ix_(P, P)] * fP[None, :]
+    M[np.diag_indices(len(P))] += 1
+    return rhs + (K[:, P] * fP[None, :]) @ np.linalg.solve(M, rhs[P])
+
+
 def identity_basis(line):
     """True where the eigenvectors of the line's model are exactly the identity: the start line in the start's
     orbitals, the basis the backend works in. Kept on the line once known."""
@@ -475,9 +528,18 @@ def from_eig(line, X):
 
 # ---------------------------------------------------------------------------------- engine
 class Tangents:
-    """tangent(obj) for one seed, memoized over the history."""
+    """tangent(obj) for one seed, memoized over the history.
 
-    def __init__(self, backend, seed):
+    cols: None, or the target columns of a run with targets (run_cycles' targets, the method page's section on target
+    rows): start orbitals q, as a sorted array. Every tangent with an orbital pair (a, b) is then made in the pairs
+    (p, q) of those columns alone, its last axis n_t = len(cols) long (a ThreePoint's cols, a VertexTangent's arrays):
+    the Hartree and exchange tangents, the vertex tangent (_solve_vertex_targets) and the self-energy tangent
+    (_sigma_terms). That is exact where every consumer reads those columns alone, as SG-I/L's cycle 2 does (its
+    self-energy -v G X reads the column q of X^Q, and X's tangent the column q of the vertex tangent, since its coupling
+    is bare). The rules in REFUSED_IN_TARGET_COLUMNS, a dynamic kernel and a kernel applied to L away from its fixed
+    point need a tangent in every pair, and are refused."""
+
+    def __init__(self, backend, seed, cols=None):
         self.backend, self.seed, self.ctx = backend, seed, backend.ctx
         self.g = self.ctx.grids
         self.memo = {}
@@ -486,6 +548,16 @@ class Tangents:
         self._triangle_parts = threading.local()
         self.mirrored = None
         self._seconds = {}                    # the second-order engines of the along-map results, per legs
+        if cols is not None:
+            cols = np.asarray(cols)
+            N = self.ctx.N
+            if (cols.ndim != 1 or not len(cols) or not np.issubdtype(cols.dtype, np.integer)
+                    or len(np.unique(cols)) != len(cols) or cols.min() < 0 or cols.max() >= N):
+                raise ValueError(f'target columns {cols.tolist()!r}: distinct start orbitals in 0 .. {N - 1}')
+            cols = np.sort(cols).astype(np.int64)
+        self.cols = cols
+        self.nq = self.ctx.N if cols is None else len(cols)      # the columns of every pair-indexed tangent
+        self._exchange_cols = None
 
     def release(self):
         """Drop what this engine keeps (its tangents, the second-order engines and the kept triangle), once its
@@ -504,6 +576,9 @@ class Tangents:
     # ---------------------------------------------------------------------- dispatch
     def _tangent(self, obj):
         op = obj.recipe[0]
+        if self.cols is not None and op in REFUSED_IN_TARGET_COLUMNS:
+            raise NotImplementedError(f'no tangent of {op!r} in target columns: {REFUSED_IN_TARGET_COLUMNS[op]} '
+                                      '(a run with targets is SG-I/L\'s cycle 2)')
         if op in ('line0', 'leaf', 'line'):
             return LineTangent(obj, self.seed.Y if obj is self.seed.leaf else None)
         if op == 'dyson':
@@ -563,14 +638,22 @@ class Tangents:
         rho = self._density(t)                                                       # (w, R, N, N)
         coeff = ctx.spin * (rho.reshape(-1, N * N) @ B.transpose(0, 2, 1).reshape(-1, N * N).T)  # both spins
         coeff = coeff.reshape(rho.shape[:2] + (-1,))                                 # (w, R, P)
-        out = ThreePoint(ctx, False, (coeff @ B.reshape(-1, N * N)).reshape(rho.shape))
+        if self.cols is None:
+            out = ThreePoint(ctx, False, (coeff @ B.reshape(-1, N * N)).reshape(rho.shape))
+        else:                                                                        # its target columns alone
+            out = ThreePoint(ctx, False, (coeff @ B[..., self.cols].reshape(len(B), -1)).reshape(
+                rho.shape[:3] + (self.nq,)), cols=self.cols)
         out.coeff = coeff
         return out
 
     def _exchange(self, t):
         if t is None or t.Y is None:
             return None
-        return ThreePoint(self.ctx, False, -apply_sandwich(self.ctx.exchange_map, self._density(t)))
+        if self.cols is None:
+            return ThreePoint(self.ctx, False, -apply_sandwich(self.ctx.exchange_map, self._density(t)))
+        if self._exchange_cols is None:          # the exchange map in the target columns, sum_P B^P (.) B^P[:, cols]
+            self._exchange_cols = sandwich(self.ctx.B, self.ctx.B[..., self.cols])
+        return ThreePoint(self.ctx, False, -apply_sandwich(self._exchange_cols, self._density(t)), cols=self.cols)
 
     # ------------------------------------------------------------------- triangles
     def _direction(self, t, m):
@@ -599,7 +682,7 @@ class Tangents:
         Y = np.broadcast_to(Ys, (len(n),) + Ys.shape) if model else self._shifted_direction(Ys, Yd, n)
         return (at(n + m)[:, None] @ Y) @ at(n)[:, None]
 
-    def triangle(self, t, vertex_static, m, pos=None):
+    def triangle(self, t, vertex_static, m, pos=None, at_pos=False):
         """_triangle, computed once for two calls in a row on this engine and thread that ask for the same line
         tangent (by identity), transfer, boson positions and static vertex (by value): SG-Gamma/W's polarizability
         and vertex tangents ask for the same triangle one after the other (_polarizability, _solve_vertex). The result
@@ -607,25 +690,32 @@ class Tangents:
         (_triangle_parts, which release() drops), with the line tangent itself, so that no later engine or tangent can
         pass for them, and it serves one more call. The static vertex is held by reference and compared by value: a
         copy would cost n_b N_aux N^2 numbers a triangle, and no caller changes it in place. Without 'shared_triangle'
-        in REORDERINGS every call computes its own."""
+        in REORDERINGS every call computes its own. at_pos: vertex_static holds the static vertex at the positions pos
+        alone, (len(pos), Q, N, N), in place of the whole boson grid (_solve_vertex_targets, a block of the factors)."""
+        def compute():
+            # at_pos only where it is set, so that _triangle's callers and wrappers without it keep their calls
+            return (self._triangle(t, vertex_static, m, pos, at_pos=True) if at_pos
+                    else self._triangle(t, vertex_static, m, pos))
+
         if 'shared_triangle' not in REORDERINGS:
-            return self._triangle(t, vertex_static, m, pos)
-        key = (int(m), np.asarray(self._positions(pos), dtype=np.int64).tobytes())
+            return compute()
+        key = (int(m), np.asarray(self._positions(pos), dtype=np.int64).tobytes(), bool(at_pos))
         parts = self._triangle_parts
         kept = getattr(parts, 'shared', None)
         parts.shared = None                   # a kept result serves one more call, a miss replaces it
         if (kept is not None and kept[0] is t and kept[1] == key and kept[2].shape == vertex_static.shape
                 and np.array_equal(kept[2], vertex_static)):
             return kept[3]
-        out = self._triangle(t, vertex_static, m, pos)
+        out = compute()
         out.flags.writeable = False
         parts.shared = (t, key, vertex_static, out)
         return out
 
-    def _triangle(self, t, vertex_static, m, pos=None):
+    def _triangle(self, t, vertex_static, m, pos=None, at_pos=False):
         """T[w, R, Q] = (1/beta) sum_nu [G(nu+w+O) Y(nu+w) G(nu+w) Gamma(w) G(nu) + G(nu+w+O) Gamma(w) G(nu+O) Y(nu) G(nu)]
         over the boson positions pos (the whole boson grid for None), for the transfer O = m: (len(pos), R, Q, N, N).
-        vertex_static holds the static vertex on the whole boson grid. The vertex Gamma(w) is static.
+        vertex_static holds the static vertex on the whole boson grid, or at the positions pos alone (at_pos). The
+        vertex Gamma(w) is static.
         With D(nu) = G(nu + O) Y(nu) G(nu) the perturbed line, the two terms are
         sum_nu' D(nu') Gamma(w) G(nu' - w) and sum_nu G(nu + w + O) Gamma(w) D(nu): the model line's exact
         sums with the static direction, plus D G - D_m G_m = (D - D_m) G + D_m (G - G_m) (and its mirror)
@@ -639,7 +729,8 @@ class Tangents:
         Ys, Yd = self._direction(t, m)
         pos = self._positions(pos)
         w = self.bosons[pos]
-        vertex_static = vertex_static[pos]
+        if not at_pos:
+            vertex_static = vertex_static[pos]
         out = self._triangle_model(line, Ys, vertex_static, w, m)
         if line.dyn is None and Yd is None:
             return out
@@ -706,10 +797,18 @@ class Tangents:
         return np.arange(len(self.bosons)) if pos is None else np.asarray(pos)
 
     def _chain_blocks(self):
-        """The boson positions in consecutive blocks whose tangent arrays, R N_aux N^2 complex numbers per position,
-        each fit the tile: a transfer builds and sums its tangents one block at a time (_sigma_terms)."""
-        per = 16 * self.seed.nsrc * self.ctx.naux * self.ctx.N ** 2
+        """The boson positions in consecutive blocks whose tangent arrays, R N_aux N^2 complex numbers per position
+        (R N_aux N n_t in n_t target columns), each fit the tile: a transfer builds and sums its tangents one block at a
+        time (_sigma_terms)."""
+        per = 16 * self.seed.nsrc * self.ctx.naux * self.ctx.N * self.nq
         return [np.arange(sl.start, sl.stop) for sl in self._wblocks(per)]
+
+    def _factor_chunks(self, count):
+        """Slices of the vertex's Coulomb factors in blocks whose triangle, count positions x R x the block x N^2 complex
+        numbers, fits Numerics.layout.tile_gb, one factor at least (_solve_vertex_targets)."""
+        naux = self.ctx.naux
+        size = min(naux, transfer_block_size(self.backend.numerics, 16 * count * self.seed.nsrc * self.ctx.N ** 2))
+        return [slice(s0, min(s0 + size, naux)) for s0 in range(0, naux, size)]
 
     def _triangle_model(self, line, Ys, vertex_static, w, m):
         """The triangle on the model line with the static direction Y_s, summed exactly (triangle_weights), at the
@@ -734,6 +833,27 @@ class Tangents:
 
     def _vertex_static_all(self, vertex):
         return np.stack([vertex.static_at(m) for m in self.bosons])                 # (w, Q, N, N)
+
+    def _vertex_static_block(self, vertex, pos, factors=slice(None)):
+        """The static vertex at the boson positions pos for the Coulomb factors `factors`, (len(pos), n_f, N, N): the
+        rows of _vertex_static_all there, to the bit (bare + static, added in static_at's order), built without the
+        whole boson grid, which a run with targets never holds (n_b N_aux N^2 complex numbers, 120 GB for CH4 in
+        aug-cc-pVTZ)."""
+        ctx = self.ctx
+        if vertex.cols is not None:
+            raise ValueError('the static vertex of a vertex in target columns has no full pairs to give')
+        rows = np.arange(ctx.naux)[factors]
+        out = np.zeros((len(pos), len(rows), ctx.N, ctx.N), dtype=complex)
+        if vertex.bare:
+            out = out + ctx.B[rows][None]
+        if vertex.static is not None:
+            out = out + vertex.static[ctx.grids.boson_index(self.bosons[pos])][:, rows]
+        return out
+
+    def _vertex_static_columns(self, vertex):
+        """The static vertex on the whole boson grid in the target columns alone, (n_b, N_aux, N, n_t): the columns
+        cols of _vertex_static_all, to the bit, one boson frequency at a time."""
+        return np.stack([vertex.static_at(m)[..., self.cols] for m in self.bosons])
 
     # ----------------------------------------------------------------------- bosons
     def _polarizability(self, G, vertex):
@@ -833,13 +953,21 @@ class Tangents:
         derivative along the map (R = N_aux). Where chi is diagonal (the start line in the start's orbitals, its pair
         sum the weights F), K chi is K's columns scaled by F, the dense product with its zeros left out (bitwise the
         dense product on H2/6-31G, test_hedin_cycles_speedups). There, on a context with the start orbitals' pair
-        irreps (PAIR_BLOCKS), the solve and the product run one pair irrep at a time (_solve_vertex_blocks)."""
+        irreps (PAIR_BLOCKS), the solve and the product run one pair irrep at a time (_solve_vertex_blocks). In target
+        columns (cols) the rows of A^-1 K that they need alone (_solve_vertex_targets)."""
         if not K.is_static:
+            if self.cols is not None:
+                raise NotImplementedError('no vertex tangent in target columns for a kernel at fixed form: its inner '
+                                          'GMRES needs the tangent in every pair')
             return self._solve_vertex_dynamic(vertex, G, K)
         tG = self(G)
         if K.coefficients == (0.0, 0.0) or tG is None or tG.Y is None:
             return None
         N, naux, R = self.ctx.N, self.ctx.naux, self.seed.nsrc
+        if self.cols is not None:
+            diagonal = G.dyn is None and identity_basis(G)
+            blocks = self.ctx.pair_blocks if PAIR_BLOCKS and diagonal else None
+            return self._solve_vertex_targets(vertex, G, tG, K, diagonal, blocks)
         first = 'solve' in REORDERINGS and R * naux > N * N
         diagonal = 'solve' in REORDERINGS and G.dyn is None and identity_basis(G)
         blocks = self.ctx.pair_blocks if PAIR_BLOCKS and first and diagonal else None
@@ -851,6 +979,7 @@ class Tangents:
         Kmat = K.static_matrix()
         gam = self._vertex_static_all(vertex)
         eye = np.eye(N * N)
+        weighted = diagonal and self.backend.numerics.hedin.weighted_pairs
 
         def at(k, pos):
             m = self.transfers[k]
@@ -860,6 +989,16 @@ class Tangents:
             F = pair_weights(G, w + m) if G.dyn is None else None                        # (w, N, N)
             out = np.empty((len(pos), R, naux, N, N), dtype=complex)
             for i, wi in enumerate(w):
+                if weighted:                   # the BSE in the pairs that carry weight (weighted_pairs)
+                    f = F[i].reshape(N * N)
+                    P = weighted_pairs(f)
+                    if first:
+                        X = weighted_rows(Kmat, f, slice(None), P)
+                        out[i] = (T[i].reshape(R * naux, N * N) @ X.T).reshape(R, naux, N, N)
+                    else:
+                        rhs = Kmat @ T[i].reshape(R * naux, N * N).T
+                        out[i] = weighted_solve(Kmat, f, rhs, P).T.reshape(R, naux, N, N)
+                    continue
                 if diagonal:
                     A = eye - Kmat * F[i].reshape(1, N * N)        # chi = diag(F) in the (a, b) pair order
                 else:
@@ -910,6 +1049,7 @@ class Tangents:
         N, naux, R = self.ctx.N, self.ctx.naux, self.seed.nsrc
         gam = self._vertex_static_all(vertex)
         eyes = [np.eye(len(p)) for p in blocks]
+        weighted = self.backend.numerics.hedin.weighted_pairs
 
         def at(k, pos):
             m = self.transfers[k]
@@ -920,8 +1060,102 @@ class Tangents:
             out = np.empty((len(pos), R, naux, N, N), dtype=complex)
             for i in range(len(pos)):
                 Ti, oi = T[i].reshape(R * naux, N * N), out[i].reshape(R * naux, N * N)
+                keep = np.zeros(N * N, dtype=bool)
+                if weighted:                   # the pairs that carry weight, against the largest weight of all blocks
+                    keep[weighted_pairs(F[i])] = True
                 for p, Kp, eye in zip(blocks, K_blocks, eyes):
+                    if weighted:
+                        X = weighted_rows(Kp, F[i, p], slice(None), np.flatnonzero(keep[p]))
+                        oi[:, p] = Ti[:, p] @ X.T
+                        continue
                     oi[:, p] = Ti[:, p] @ np.linalg.solve(eye - Kp * F[i, p][None, :], Kp).T
+            return out
+        return VertexTangent(at)
+
+    def _target_rows(self):
+        """The orbital pairs (s, q) of the target columns q as row-major pair indices s N + q: (N, n_t)."""
+        N = self.ctx.N
+        return np.arange(N)[:, None] * N + self.cols[None, :]
+
+    def _solve_vertex_targets(self, vertex, G, tG, K, diagonal, blocks):
+        """_solve_vertex in the target columns alone (cols): dGam^{RQ}_sq = sum_cd X_(s,q),(c,d) Theta^{RQ}_cd for the
+        target columns q, with X = A^-1 K and A = 1 - K chi(w + O). Since (1 - K chi)^-1 K = K (1 - chi K)^-1, the rows
+        (s, q) of X are K's rows (s, q) times (1 - chi K)^-1: one solve with N n_t right-hand sides at each boson
+        frequency, where 'first' solves N^2, and their product with the triangle forms N n_t columns where 'first' forms
+        N^2, R N_aux N^3 n_t multiply-adds per frequency in place of R N_aux N^4. The triangle is still needed in every
+        pair. It is made one block of the vertex's Coulomb factors at a time (_factor_chunks), so that a transfer holds a
+        block of it that fits Numerics.layout.tile_gb beside the result's n_t columns, from the static vertex at those
+        positions and factors alone (_vertex_static_block): the run never holds it on the whole boson grid. With
+        Numerics.hedin.weighted_pairs on a diagonal chi, the rows come from the Woodbury identity in the pairs that carry
+        weight (weighted_rows), a solve of |P| unknowns in place of N^2. Where chi is diagonal (diagonal,
+        the start line: chi K is K's rows scaled by the pair weights F) and blocks gives the context's pair blocks
+        (PAIR_BLOCKS), K and chi K are block diagonal over them, and each block's rows come from that block's own solve
+        and meet the triangle in that block's pairs alone."""
+        N, naux, R = self.ctx.N, self.ctx.naux, self.seed.nsrc
+        nq = self.nq
+        rows = self._target_rows().ravel()                       # (N n_t,) in the order (s, q)
+        K_blocks = None
+        if blocks is not None:
+            K_blocks = self._kernel_blocks(K, blocks)
+            self.backend.pair_blocks_info['blocked' if K_blocks is not None else 'dense'] += 1
+        if K_blocks is not None:
+            where = np.full(N * N, -1)
+            where[rows] = np.arange(N * nq)
+            # per block with target pairs: its pairs, the target pairs' places in it and in the result, its K block
+            parts = [(p, np.flatnonzero(where[p] >= 0), where[p][where[p] >= 0], Kp)
+                     for p, Kp in zip(blocks, K_blocks) if (where[p] >= 0).any()]
+        else:
+            Kmat = K.static_matrix()
+            K_rows = Kmat[rows]                                  # (N n_t, N^2)
+            diag = np.diag_indices(N * N)
+
+        weighted = diagonal and self.backend.numerics.hedin.weighted_pairs
+
+        def at(k, pos):
+            m = self.transfers[k]
+            pos = self._positions(pos)
+            w = self.bosons[pos]
+            F = pair_weights(G, w + m) if G.dyn is None else None                       # (w, N, N)
+            xs = []                     # the rows (s, q) of X at each position, dense or per block
+            for i, wi in enumerate(w):
+                f = None if F is None else F[i].reshape(N * N)
+                if weighted:                   # the pairs that carry weight (weighted_pairs), Woodbury
+                    keep = np.zeros(N * N, dtype=bool)
+                    keep[weighted_pairs(f)] = True
+                    if K_blocks is not None:
+                        xs.append([(p, o, weighted_rows(Kp, f[p], loc, np.flatnonzero(keep[p])))
+                                   for p, loc, o, Kp in parts])
+                    else:
+                        xs.append(weighted_rows(Kmat, f, rows, np.flatnonzero(keep)))
+                    continue
+                if K_blocks is not None:
+                    xs.append([(p, o, np.linalg.solve((np.eye(len(p)) - f[p][:, None] * Kp).T, Kp[loc].T).T)
+                               for p, loc, o, Kp in parts])
+                    continue
+                if diagonal:
+                    M = F[i].reshape(N * N, 1) * Kmat                # chi K, chi = diag(F) in the (a, b) order
+                else:
+                    chi = _pair_matrix(G, F[i]) if F is not None else G.pair_map(wi + m).reshape(N * N, N * N)
+                    M = chi @ Kmat
+                M *= -1
+                M[diag] += 1                                         # 1 - chi K, without an identity of N^4
+                xs.append(np.linalg.solve(M.T, K_rows.T).T)
+                del M
+            out = np.empty((len(pos), R, naux, N, nq), dtype=complex)
+            for qs in self._factor_chunks(len(pos)):
+                # the triangle of a block of factors, from the static vertex at these positions and factors alone
+                T = self.triangle(tG, self._vertex_static_block(vertex, pos, qs), m, pos, at_pos=True)
+                width = qs.stop - qs.start
+                for i in range(len(pos)):
+                    Ti = T[i].reshape(R * width, N * N)
+                    if K_blocks is None:
+                        res = Ti @ xs[i].T
+                    else:
+                        res = np.zeros((R * width, N * nq), dtype=complex)
+                        for p, o, Xp in xs[i]:
+                            res[:, o] = Ti[:, p] @ Xp.T
+                    out[i][:, qs] = res.reshape(R, width, N, nq)
+                del T
             return out
         return VertexTangent(at)
 
@@ -933,11 +1167,17 @@ class Tangents:
         kernel: SG-I/L's second triangle and the kernel's application drop. A kernel with no coefficients keeps the
         code below, whose zeros _solve_vertex does not give (it gives None)."""
         if not K.is_static:
+            if self.cols is not None:
+                raise NotImplementedError('no tangent of a kernel at fixed form applied to L in target columns: it '
+                                          'needs the vertex tangent in every pair')
             return self._apply_kernel_dynamic(K, L)
         v = L.vertex
         if ('fixed_point' in REORDERINGS and v.recipe[0] == 'solve_vertex' and v.recipe[1] is L.line
                 and v.recipe[2] is K and K.coefficients != (0.0, 0.0)):
             return self(v)
+        if self.cols is not None:
+            raise NotImplementedError('no tangent of K L in target columns away from the fixed point of its vertex\'s '
+                                      'BSE (\'fixed_point\' in REORDERINGS): K meets the vertex tangent in every pair')
         tL = self(L)
         tG, tV = tL.line_tangent, tL.vertex_tangent
         if (tG is None or tG.Y is None) and tV is None:
@@ -1008,14 +1248,31 @@ class Tangents:
         blocks hold the union of their nodes (SHARED_STEPB_NODES): S2's coupling computes the vertex tangent at S2's
         nodes on its way (the polarizability's tangent inside W's), and S3 reads those rows (PerTransfer.kept) and calls
         the vertex tangent at its other nodes alone, so that each node meets the vertex tangent and its triangle once
-        (He/cc-pVDZ at m_boson 56: 751 positions over the transfers in place of 1220, W's tangent at S2's 628)."""
+        (He/cc-pVDZ at m_boson 56: 751 positions over the transfers in place of 1220, W's tangent at S2's 628).
+
+        In target columns (cols) the result's last index d runs over them alone: the static vertex meets the perturbed
+        line in its columns d (gam_q, corr_q), and the vertex tangent arrives in them (_solve_vertex_targets). A
+        perturbed coupling and a vertex with a part on the box need the vertex tangent in every pair, and are refused."""
         ctx, g = self.ctx, self.g
         B, N, R = ctx.B, ctx.N, self.seed.nsrc
         n = g.vertex_n
         nn = len(n)
         tG = self(G)
-        gam = self._vertex_static_all(vertex)                                          # (w, Q, N, N)
-        corr = gam - (B[None] if vertex.bare else 0)
+        nq = self.nq                                     # the result's columns: N, or the n_t target columns
+        if self.cols is None:
+            gam = self._vertex_static_all(vertex)                                      # (w, Q, N, N)
+            corr = gam - (B[None] if vertex.bare else 0)
+            gam_q, corr_q = gam, corr
+        else:
+            if dcoupling is not None or vertex.dyn is not None or isinstance(t_vertex, BoxVertexTangent):
+                raise NotImplementedError('no self-energy tangent in target columns with a perturbed coupling or a '
+                                          'vertex with a part on the vertex box: they need the vertex tangent in every '
+                                          'pair')
+            # the static vertex in the target columns alone, never on the whole grid in every pair (the rest of this
+            # method reads it in every pair only on dcoupling's paths, refused here)
+            gam = None
+            gam_q = self._vertex_static_columns(vertex)                                # (w, Q, N, n_t)
+            corr_q = gam_q - (B[None][..., self.cols] if vertex.bare else 0)
         bare_part = bare_with_correction and (vertex.static is not None or not vertex.bare)
         C = np.stack([coupling(w) for w in self.bosons])                               # (w, Q, N, N)
         Q = C.shape[1]
@@ -1030,9 +1287,9 @@ class Tangents:
             nd = np.arange(-g.n_vertex - g.m_vertex, g.n_vertex + g.m_vertex)          # nu + w over the box
         # the result, transfer by transfer (in shared memory where the transfers run in forked processes)
         result = (shared_zeros if self._forking(len(self.transfers)) else np.zeros)(
-            (len(self.transfers), R, nn, N, N), dtype=complex)
+            (len(self.transfers), R, nn, N, nq), dtype=complex)
         mb = g.m_boson
-        per_w = 16 * N * N * nn * Q * SIGMA_PRODUCT_ARRAYS  # the products' arrays per boson frequency
+        per_w = 16 * N * nq * nn * Q * SIGMA_PRODUCT_ARRAYS  # the products' arrays per boson frequency
         blocks = self._wblocks(per_w)
         chain = self._chain_blocks() if (dcoupling is not None or t_vertex is not None) else []
         seeded = tG is not None and tG.Y is not None
@@ -1044,7 +1301,7 @@ class Tangents:
 
         def node_blocks(count):
             """Slices of count nodes in blocks whose tangent arrays fit the tile, as the chain's (_chain_blocks)."""
-            size = transfer_block_size(self.backend.numerics, 16 * R * ctx.naux * N ** 2)
+            size = transfer_block_size(self.backend.numerics, 16 * R * ctx.naux * N * nq)
             return [slice(s0, min(s0 + size, count)) for s0 in range(0, count, size)]
 
         # the start line, diagonal: its sums take the reordered forms (the docstring's last paragraph)
@@ -1058,7 +1315,7 @@ class Tangents:
             iv = 1j * g.nu(nf[None, :] + self.bosons[pos][:, None])
             return 1.0 / (iv[:, None, :] - x[None, :, None])
 
-        self.mirrored = self._mirrored(G, C, gam, tG, Xd)
+        self.mirrored = self._mirrored(G, C, gam, tG, Xd, vertex)
         ks = [k for k, m in enumerate(self.transfers) if m >= 0] if self.mirrored else list(range(len(self.transfers)))
         fractions = None
         # the closed boson sums (cost lever 2, MatsubaraBackend.closed_sums): in a run that takes them, S1's tail beyond
@@ -1086,8 +1343,8 @@ class Tangents:
             if s1_tail:
                 # the summand at the tail's nodes, Zt[(b, c), p, (a, d)] = sum_Q C^Q_ab Gam^Q_cd (+ B^Q_ab corr^Q_cd)
                 idx = np.atleast_1d(g.boson_index(closed.tail.nodes))
-                Zt = np.stack([sandwich(C[i], gam[i]) + (sandwich(B, corr[i]) if bare_part else 0) for i in idx])
-                Zt = Zt.transpose(2, 3, 0, 1, 4).reshape(N * N, len(idx), N * N)
+                Zt = np.stack([sandwich(C[i], gam_q[i]) + (sandwich(B, corr_q[i]) if bare_part else 0) for i in idx])
+                Zt = Zt.transpose(2, 3, 0, 1, 4).reshape(N * N, len(idx), N * nq)
                 chunk = min(nn, transfer_block_size(self.backend.numerics, 16 * (2 * mb + 1) * N * N))
 
                 def s1_op(m):
@@ -1095,23 +1352,24 @@ class Tangents:
                     fractions, [b, c, nu, a, d] (dlr.pair_tail: the perturbed line's sums beyond the grid at the
                     tail's nodes, met by the summand there)."""
                     W1 = dlr.pair_tail(G, n, int(m), closed.tail, chunk)                   # (p, nu, b, c)
-                    return (W1.transpose(2, 3, 1, 0).reshape(N * N, nn, -1) @ Zt).reshape(N, N, nn, N, N)
+                    return (W1.transpose(2, 3, 1, 0).reshape(N * N, nn, -1) @ Zt).reshape(N, N, nn, N, nq)
             else:
                 # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
-                edges = {e: sandwich(C[g.boson_index(e)], gam[g.boson_index(e)])
-                         + (sandwich(B, corr[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
+                edges = {e: sandwich(C[g.boson_index(e)], gam_q[g.boson_index(e)])
+                         + (sandwich(B, corr_q[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
             # for each nu of the box, the box's frequencies j = nu + w whose w lies on the boson grid
             in_box = [(n[np.abs(n - xx) <= mb], g.boson_index(n[np.abs(n - xx) <= mb] - xx)) for xx in n]
             if use_fractions:
                 # the build's own blocks (fraction_block_bytes), tens of frequencies where the products' hold one
-                fractions = self._static_fractions(G, C, gam, corr, bare_part, self._wblocks(fraction_block_bytes(N)),
+                fractions = self._static_fractions(G, C, gam_q, corr_q, bare_part,
+                                                   self._wblocks(fraction_block_bytes(N, nq)),
                                                    [int(self.transfers[k]) for k in ks], weights)
                 Jc, Jb, first, pairs, Hp = fractions
                 gap, everywhere = fraction_gap(g.beta), np.arange(len(self.bosons))
 
         def transfer(k):
             m = self.transfers[k]
-            out = np.zeros((R, nn, N, N), dtype=complex)                               # the sums
+            out = np.zeros((R, nn, N, nq), dtype=complex)                              # the sums
             tail = np.zeros_like(out)                                                   # their tails
             if seeded:
                 Ys, Yd = self._direction(tG, m)
@@ -1128,33 +1386,33 @@ class Tangents:
                         W1, W0 = weights(n + m, everywhere), weights(n, everywhere)    # (w, N, n)
                         kept = {(int(b), int(c)): j for j, (b, c) in enumerate(pairs)}
                         for b, c in np.argwhere(small):
-                            S[b, c] = ((W1[:, b] * W0[:, c]).T @ Hp[kept[(int(b), int(c))]]).reshape(nn, N, N)
+                            S[b, c] = ((W1[:, b] * W0[:, c]).T @ Hp[kept[(int(b), int(c))]]).reshape(nn, N, nq)
                     if s1_tail:
                         S += s1_op(m)
-                    out -= (Ys.reshape(R, N * N) @ S.reshape(N * N, -1)).reshape(R, nn, N, N)
+                    out -= (Ys.reshape(R, N * N) @ S.reshape(N * N, -1)).reshape(R, nn, N, nq)
                     del S
                 else:
                     # the static part of the direction: one map per nu, summed over w and Q
-                    S = np.zeros((nn, N * N, N * N), dtype=complex)
+                    S = np.zeros((nn, N * N, N * nq), dtype=complex)
                     for sl in blocks:
                         p = np.arange(sl.start, sl.stop)
                         Gw, Gwm = lines(p), lines(p, m)
-                        S += _pair_operator(C[sl, None] @ Gwm[:, :, None], Gw[:, :, None] @ gam[sl, None])
+                        S += _pair_operator(C[sl, None] @ Gwm[:, :, None], Gw[:, :, None] @ gam_q[sl, None])
                         if bare_part:
-                            S += _pair_operator(B[None, None] @ Gwm[:, :, None], Gw[:, :, None] @ corr[sl, None])
+                            S += _pair_operator(B[None, None] @ Gwm[:, :, None], Gw[:, :, None] @ corr_q[sl, None])
                     if s1_tail:
-                        S += s1_op(m).transpose(2, 3, 0, 1, 4).reshape(nn, N * N, N * N)
+                        S += s1_op(m).transpose(2, 3, 0, 1, 4).reshape(nn, N * N, N * nq)
                     out -= _apply_pair_operator(S, Ys)
                 # the part on the vertex box, where nu + w = j lies in the box: one map per j
                 if Yd is not None:
                     for i, (j, iw) in enumerate(in_box):
                         Gj, Gjm = G.at(j)[:, None], G.at(j + m)[:, None]                 # (nj, 1, N, N)
-                        U = _pair_operator((C[iw] @ Gjm)[None], (Gj @ gam[iw])[None])    # (nj, N*N, N*N)
+                        U = _pair_operator((C[iw] @ Gjm)[None], (Gj @ gam_q[iw])[None])  # (nj, N*N, N*n_q)
                         if bare_part:
-                            U += _pair_operator((B[None] @ Gjm)[None], (Gj @ corr[iw])[None])
-                        lhs = U.reshape(-1, N, N, N, N).transpose(1, 4, 0, 2, 3).reshape(N * N, -1)  # (a d, j b c)
+                            U += _pair_operator((B[None] @ Gjm)[None], (Gj @ corr_q[iw])[None])
+                        lhs = U.reshape(-1, N, N, N, nq).transpose(1, 4, 0, 2, 3).reshape(N * nq, -1)  # (a d, j b c)
                         rhs = Yd[:, j + g.n_vertex].reshape(R, -1).T                                # (j b c, R)
-                        out[:, i] -= (lhs @ rhs).reshape(N, N, R).transpose(2, 0, 1)
+                        out[:, i] -= (lhs @ rhs).reshape(N, nq, R).transpose(2, 0, 1)
                 # beyond the grid the perturbed line carries the static direction alone (today's tail, where the closed
                 # sums do not add S1's tail to the map)
                 Yt = to_eig(G, Ys)                                                     # (R, N, N)
@@ -1202,9 +1460,9 @@ class Tangents:
                         p = src[sl]
                         part = dV[sl] if rows is None else dV[rows[sl]]
                         E = np.matmul(full[p].transpose(0, 3, 2, 1),
-                                      part.transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * N))
-                        lhs = E.transpose(2, 3, 0, 1).reshape(N * R * N, -1)                      # ((a R q), (w s))
-                        out[...] -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(N, R, N, nn).transpose(1, 3, 0, 2)
+                                      part.transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * nq))
+                        lhs = E.transpose(2, 3, 0, 1).reshape(N * R * nq, -1)                     # ((a R q), (w s))
+                        out[...] -= (lhs @ Ub[sl].reshape(-1, nn)).reshape(N, R, nq, nn).transpose(1, 3, 0, 2)
 
                 if len(kinds) == 2 and SHARED_STEPB_NODES:
                     # both sums (SG-Gamma/W): blocks of the union of their nodes (sorted, as each basis's are), S2
@@ -1284,14 +1542,14 @@ class Tangents:
                             # E'[w, s, a, (R q)] = sum_Q full^Q_as(w) dGam^{RQ}_sq(w), then
                             # sum_{w, s} g_s(nu + w + O) E'
                             E = np.matmul(full[p].transpose(0, 3, 2, 1),
-                                          dV[sl].transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * N))
-                            lhs = E.transpose(2, 3, 0, 1).reshape(N * R * N, -1)                  # ((a R q), (w s))
-                            out -= (lhs @ weights(n + m, p).reshape(-1, nn)).reshape(N, R, N, nn).transpose(1, 3, 0, 2)
+                                          dV[sl].transpose(0, 3, 2, 1, 4).reshape(len(p), N, Q, R * nq))
+                            lhs = E.transpose(2, 3, 0, 1).reshape(N * R * nq, -1)                 # ((a R q), (w s))
+                            out -= (lhs @ weights(n + m, p).reshape(-1, nn)).reshape(N, R, nq, nn).transpose(1, 3, 0, 2)
                             continue
                         FG = full[p][:, None] @ lines(p, m)[:, :, None]                 # (b, n, Q, N, N)
                         lhs = FG.transpose(1, 3, 0, 2, 4).reshape(nn * N, -1)          # (n a, w Q s)
-                        rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * N)       # (w Q s, R q)
-                        out -= (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
+                        rhs = dV[sl].transpose(0, 2, 3, 1, 4).reshape(-1, R * nq)      # (w Q s, R q)
+                        out -= (lhs @ rhs).reshape(nn, N, R, nq).transpose(2, 0, 1, 3)
             if dcoupling is not None and not stepb:
                 for e, T, share in end_tails(hi, lo, lambda up, down: self.backend.tail_weights(
                         G, n, hi, -lo, sides=(up, down))):
@@ -1311,8 +1569,8 @@ class Tangents:
                     i = g.boson_index(e)
                     Z = full[i][:, None] @ T[None]                                      # (Q, n, N, N): full^Q T
                     lhs = Z.transpose(1, 2, 0, 3).reshape(nn * N, -1)                   # (n p, Q s)
-                    rhs = edge_v[e].transpose(1, 2, 0, 3).reshape(-1, R * N)            # (Q s, R q)
-                    tail -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(nn, N, R, N).transpose(2, 0, 1, 3)
+                    rhs = edge_v[e].transpose(1, 2, 0, 3).reshape(-1, R * nq)           # (Q s, R q)
+                    tail -= 0.5j * g.omega(e) * (lhs @ rhs).reshape(nn, N, R, nq).transpose(2, 0, 1, 3)
                 box = t_vertex.box_at(k)
                 if box is not None:
                     # the vertex's tangent on the vertex box meets the line at nu + w + O, and its tail beyond the box
@@ -1330,7 +1588,7 @@ class Tangents:
             for k, m in enumerate(self.transfers):
                 if m < 0:
                     result[k] = result[last - k][:, ::-1].conj()
-        return ThreePoint(ctx, False, None, np.array(result))
+        return ThreePoint(ctx, False, None, np.array(result), cols=self.cols)
 
     def _static_fractions(self, G, C, gam, corr, bare_part, blocks, ms, weights):
         """The parts of the self-energy tangent's static map on the start line that do not depend on the transfer
@@ -1341,6 +1599,7 @@ class Tangents:
         S = [J_c(nu) - J_b(nu + O)] / (i Omega + x_c - x_b), with J_c[b, c, nu, a, d] =
         sum_w H_w[a, b, c, d] g_c(nu + w) on the box and J_b[b, c, nu', a, d] = sum_w H_w[a, b, c, d] g_b(nu' + w) on
         the box shifted by the transfers ms.
+        In target columns gam and corr hold them alone (Tangents with cols), and so do H, J_c and J_b in d.
         Their sums over w run here once (n_b N_aux N^4 for H and 2 n_box n_b N^4 for J_c and J_b, n_box = 2 n_vertex),
         where the direct product sums over w at every transfer (n_box n_b N_aux N^4). The pairs whose denominator can
         fall below fraction_gap(beta) (fraction_pairs: the diagonal and levels closer than the gap, at Omega = 0) keep
@@ -1359,26 +1618,27 @@ class Tangents:
         first = int(n[0] + min(ms))
         shifted = np.arange(first, int(n[-1] + max(ms)) + 1)                           # J_b's fermionic indices
         pairs = np.argwhere(fraction_pairs(G.x, g.beta))
-        Jc = np.zeros((N, N, nn, N, N), dtype=complex)                                  # [b, c, nu, a, d]
-        Jb = np.zeros((N, N, len(shifted), N, N), dtype=complex)                        # [b, c, nu', a, d]
-        Hp = np.empty((len(pairs), nb, N * N), dtype=complex)                           # [pair, w, (a, d)]
+        nq = gam.shape[-1]                             # N, or the n_t target columns
+        Jc = np.zeros((N, N, nn, N, nq), dtype=complex)                                 # [b, c, nu, a, d]
+        Jb = np.zeros((N, N, len(shifted), N, nq), dtype=complex)                       # [b, c, nu', a, d]
+        Hp = np.empty((len(pairs), nb, N * nq), dtype=complex)                          # [pair, w, (a, d)]
         for sl in blocks:
             p = np.arange(sl.start, sl.stop)
             nw = len(p)
-            H = np.matmul(C[sl].reshape(nw, -1, N * N).transpose(0, 2, 1), gam[sl].reshape(nw, -1, N * N))
+            H = np.matmul(C[sl].reshape(nw, -1, N * N).transpose(0, 2, 1), gam[sl].reshape(nw, -1, N * nq))
             if bare_part:
-                H += np.matmul(B.reshape(len(B), N * N).T[None], corr[sl].reshape(nw, -1, N * N))
-            H = H.reshape(nw, N, N, N, N)                                               # [w, a, b, c, d]
+                H += np.matmul(B.reshape(len(B), N * N).T[None], corr[sl].reshape(nw, -1, N * nq))
+            H = H.reshape(nw, N, N, N, nq)                                              # [w, a, b, c, d]
             W0, W1 = weights(n, p), weights(shifted, p)                                 # (w, N, nu), (w, N, nu')
             for c in range(N):                         # [nu, (a, b, d)] = sum_w g_c(nu + w) H[w, a, b, c, d]
-                Jc[:, c] += (W0[:, c].T @ H[:, :, :, c].reshape(nw, -1)).reshape(nn, N, N, N).transpose(2, 0, 1, 3)
+                Jc[:, c] += (W0[:, c].T @ H[:, :, :, c].reshape(nw, -1)).reshape(nn, N, N, nq).transpose(2, 0, 1, 3)
             for b in range(N):                         # [nu', (a, c, d)] = sum_w g_b(nu' + w) H[w, a, b, c, d]
-                Jb[b] += (W1[:, b].T @ H[:, :, b].reshape(nw, -1)).reshape(len(shifted), N, N, N).transpose(2, 0, 1, 3)
+                Jb[b] += (W1[:, b].T @ H[:, :, b].reshape(nw, -1)).reshape(len(shifted), N, N, nq).transpose(2, 0, 1, 3)
             for j, (b, c) in enumerate(pairs):
-                Hp[j, sl] = H[:, :, b, c].reshape(nw, N * N)
+                Hp[j, sl] = H[:, :, b, c].reshape(nw, N * nq)
         return Jc, Jb, first, pairs, Hp
 
-    def _mirrored(self, G, C, gam, tG, Xd=None):
+    def _mirrored(self, G, C, gam, tG, Xd=None, vertex=None):
         """Whether time reversal relates the transfers -m and +m: the factors and the line's one-body part real,
         and the line's self-energy, the coupling, the static vertex, the vertex's part on the vertex box (Xd) and the
         direction of the perturbed line (its static part and its part on the box) each equal to the complex conjugate
@@ -1388,7 +1648,9 @@ class Tangents:
         along the map). The tangents built from these inputs (of the vertices, the couplings and the lines) are taken
         to inherit the relation, as every operation on them commutes with time reversal, and are not checked here:
         the tests' mirror checks compare the filled transfers with those computed in full. False where
-        USE_TRANSFER_SYMMETRY is off."""
+        USE_TRANSFER_SYMMETRY is off. gam None with a `vertex` (a run with targets, which never holds the static vertex
+        on the whole grid): the static vertex is read from `vertex` one boson frequency at a time, with the same verdict.
+        gam None without one: no static vertex to check."""
         if not USE_TRANSFER_SYMMETRY or tG is None or tG.Y is None:
             return False
 
@@ -1397,6 +1659,15 @@ class Tangents:
                 return True
             top = np.abs(X).max()
             return top == 0 or np.abs(mirror(X) - X.conj()).max() <= HEDIN_TRANSFER_SYMMETRY_TOL * top
+
+        if gam is None and vertex is not None:
+            ws = self.bosons
+            top = max(float(np.abs(vertex.static_at(w)).max()) for w in ws)
+            worst = 0.0 if top == 0 else max(float(np.abs(vertex.static_at(ws[len(ws) - 1 - i])
+                                                          - vertex.static_at(ws[i]).conj()).max())
+                                             for i in range(len(ws)))
+            if not (top == 0 or worst <= HEDIN_TRANSFER_SYMMETRY_TOL * top):
+                return False
 
         Y = tG.Y
         # the factors and the one-body part are real: each its own conjugate (their mirror is the identity)
@@ -1768,26 +2039,28 @@ def _pair_matrix(line, F):
 
 
 def _pair_operator(left, right):
-    """S[n] = sum over w and Q of left[w, n, Q] (x) right[w, n, Q] for left, right (w, n, Q, N, N), as
-    (n, N*N, N*N) matrices S[n][(a, b), (c, d)] = sum left_ab right_cd: the map Y -> sum_{w, Q} left Y right at
-    each n, one matrix product over (w, Q) per n."""
+    """S[n] = sum over w and Q of left[w, n, Q] (x) right[w, n, Q] for left (w, n, Q, N, N) and right (w, n, Q, N,
+    n_q), as (n, N*N, N*n_q) matrices S[n][(a, b), (c, d)] = sum left_ab right_cd: the map Y -> sum_{w, Q} left Y right
+    at each n, one matrix product over (w, Q) per n (n_q = N, or the target columns of right's last index)."""
     w, nn, Q, N = left.shape[:4]
     lhs = left.transpose(1, 3, 4, 0, 2).reshape(nn, N * N, w * Q)
-    rhs = right.transpose(1, 0, 2, 3, 4).reshape(nn, w * Q, N * N)
+    rhs = right.transpose(1, 0, 2, 3, 4).reshape(nn, w * Q, -1)
     return lhs @ rhs
 
 
 def _apply_pair_operator(S, Y):
-    """sum_bc S[n][(a, b), (c, d)] Y[R, b, c] for S (n, N*N, N*N) and Y (R, N, N): (R, n, N, N)."""
+    """sum_bc S[n][(a, b), (c, d)] Y[R, b, c] for S (n, N*N, N*n_q) and Y (R, N, N): (R, n, N, n_q)."""
     nn, N = S.shape[0], Y.shape[-1]
-    S5 = S.reshape(nn, N, N, N, N).transpose(0, 1, 4, 2, 3).reshape(nn * N * N, N * N)      # [(n, a, d), (b, c)]
-    return (S5 @ Y.reshape(-1, N * N).T).reshape(nn, N, N, -1).transpose(3, 0, 1, 2)
+    nq = S.shape[2] // N
+    S5 = S.reshape(nn, N, N, N, nq).transpose(0, 1, 4, 2, 3).reshape(nn * N * nq, N * N)    # [(n, a, d), (b, c)]
+    return (S5 @ Y.reshape(-1, N * N).T).reshape(nn, N, nq, -1).transpose(3, 0, 1, 2)
 
 
 def _neg(t):
     if t is None:
         return None
-    out = ThreePoint(t.ctx, False, None if t.static is None else -t.static, None if t.dyn is None else -t.dyn)
+    out = ThreePoint(t.ctx, False, None if t.static is None else -t.static, None if t.dyn is None else -t.dyn,
+                     cols=t.cols)
     if hasattr(t, 'coeff'):
         out.coeff = -t.coeff
     return out
@@ -1798,9 +2071,11 @@ def _add(a, b):
         return b
     if b is None:
         return a
+    if (a.cols is None) != (b.cols is None) or (a.cols is not None and not np.array_equal(a.cols, b.cols)):
+        raise ValueError('two tangents in different columns (target columns against every column) cannot be added')
     static = a.static if b.static is None else (b.static if a.static is None else a.static + b.static)
     dyn = a.dyn if b.dyn is None else (b.dyn if a.dyn is None else a.dyn + b.dyn)
-    out = ThreePoint(a.ctx, False, static, dyn)
+    out = ThreePoint(a.ctx, False, static, dyn, cols=a.cols)
     if hasattr(a, 'coeff') and hasattr(b, 'coeff'):
         out.coeff = a.coeff + b.coeff
     return out

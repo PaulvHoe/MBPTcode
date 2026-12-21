@@ -323,12 +323,14 @@ class TailResidual:
         self.basis = basis
         self.values = {}
 
-    def add(self, m, Z):
-        """Keep the probes of the summand Z (N, N, N, N) at the transfer m, if it lies beyond the box."""
+    def add(self, m, Z, cols=None):
+        """Keep the probes of the summand Z (N, N, N, N) at the transfer m, if it lies beyond the box. cols: the target
+        columns of a summand in them alone, Z (N, N, N, n_t) (MatsubaraBackend._three_point_sigma in a run with
+        targets), probed by the last vector's entries in those columns."""
         if abs(m) > self.basis.m_vertex:
-            N = Z.shape[0]
-            self.values[int(m)] = np.array([((Z.reshape(N ** 3, N) @ d).reshape(N * N, N) @ c).reshape(N, N) @ b @ a
-                                            for a, b, c, d in self.probes])
+            N, nq = Z.shape[0], Z.shape[3]
+            self.values[int(m)] = np.array([((Z.reshape(N ** 3, nq) @ (d if cols is None else d[cols])).reshape(N * N, N)
+                                             @ c).reshape(N, N) @ b @ a for a, b, c, d in self.probes])
 
     def value(self, beta):
         b = self.basis

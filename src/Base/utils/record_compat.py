@@ -93,7 +93,8 @@ IDENTITY_AT_DEFAULT_OMITTED = (('isdf', 'test_set'), ('isdf', 'pivot_points'),
                                ('qp', 'sop_refit_z_min'),
                                ('qp', 'f_ov'), ('qp', 'static_update'),
                                ('qp', 'matrix_levels'), ('qp', 'matrix_valence'),
-                               ('hedin', 'closed_boson_sums'))
+                               ('hedin', 'closed_boson_sums'),
+                               ('hedin', 'weighted_pairs'))
 
 #: (section, field, value): left out of the identity at that value, as the
 #: field's absence was before it existed (the Duchemin-Blase fit of a named

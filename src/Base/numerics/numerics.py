@@ -95,7 +95,8 @@ from src.Base.numerics.constants import EE_ADC_CONV_TOL, LOOP_SOLVER_TOL_FRACTIO
 from src.Base.numerics.constants import (HEDIN_BETA_GAP, HEDIN_BOSON_BOX_RATIO, HEDIN_BOX_GAP, HEDIN_BSE_MAX_ITER,
                                          HEDIN_BSE_TOL, HEDIN_NU_CUTOFF, HEDIN_OMEGA_CUTOFF, HEDIN_QP_CONTINUATION,
                                          HEDIN_QP_CONTINUATIONS, HEDIN_QP_PADE_POINTS,
-                                         HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL, HEDIN_CLOSED_BOSON_SUMS)
+                                         HEDIN_SCF_MAX_ITER, HEDIN_SCF_TOL, HEDIN_CLOSED_BOSON_SUMS,
+                                         HEDIN_WEIGHTED_PAIRS)
 from src.Base.numerics.constants import (UCC_CONV_TOL, UCC_DENSE_LIMIT, UCC_DIIS_SPACE, UCC_DYSON_ROW_LIMIT,
                                          UCC_FOLD_MAX_STEPS, UCC_FOLD_ROOT_TOL, UCC_FOLD_SIGMA_TOL,
                                          UCC_FOLD_WEIGHT_MIN, UCC_LOWDIN_FLOOR, UCC_MAX_CYCLE, UCC_ROOT_EIG_TOL,
@@ -872,7 +873,11 @@ class HedinNumerics:
     self-energies keep all of them (MatsubaraBackend, leading_factors). closed_boson_sums: whether a run of up to two
     cycles sums its final self-energy sums' tail and the self-energy tangent's boson sums on the start line over every
     integer transfer (cost lever 2, matsubara/dlr.py), False by default (HEDIN_CLOSED_BOSON_SUMS): results move by
-    the part of the boson sum that the grid cuts off, and False reproduces the code before them.
+    the part of the boson sum that the grid cuts off, and False reproduces the code before them. weighted_pairs:
+    whether the static vertex BSE on the start line (cycle 1's vertex and the vertex tangent of cycle 2 on the start
+    line) is solved in the orbital pairs whose pair weight lies above HEDIN_PAIR_WEIGHT_CUT of the largest, by the
+    Woodbury identity, False by default (HEDIN_WEIGHTED_PAIRS): results move by about that cut relative, and False
+    reproduces the code before it.
     """
     beta: Optional[float] = None
     beta_gap: float = HEDIN_BETA_GAP
@@ -893,6 +898,7 @@ class HedinNumerics:
     qp_continuation: str = HEDIN_QP_CONTINUATION
     factor_cut: Optional[float] = None
     closed_boson_sums: bool = HEDIN_CLOSED_BOSON_SUMS
+    weighted_pairs: bool = HEDIN_WEIGHTED_PAIRS
 
     def __post_init__(self):
         def finite_positive(value):
@@ -926,6 +932,8 @@ class HedinNumerics:
                              f'half of them)')
         if not isinstance(self.closed_boson_sums, bool):
             raise ValueError(f'hedin.closed_boson_sums={self.closed_boson_sums!r}: True or False')
+        if not isinstance(self.weighted_pairs, bool):
+            raise ValueError(f'hedin.weighted_pairs={self.weighted_pairs!r}: True or False')
         if self.qp_continuation not in HEDIN_QP_CONTINUATIONS:
             raise ValueError(f'hedin.qp_continuation={self.qp_continuation!r} not in {HEDIN_QP_CONTINUATIONS}')
         if ((self.n_vertex is not None and self.n_fermion is not None and self.n_vertex > self.n_fermion)
@@ -1366,7 +1374,7 @@ class Numerics:
 
         def at_default(section):
             # a later section's default without its fields left out at
-            # their default (hedin.closed_boson_sums), so that a section at
+            # their default (hedin.closed_boson_sums, hedin.weighted_pairs), so that a section at
             # its default stays out of the identity as before them
             default = asdict(SECTIONS[section]())
             for omitted_section, name in IDENTITY_AT_DEFAULT_OMITTED:

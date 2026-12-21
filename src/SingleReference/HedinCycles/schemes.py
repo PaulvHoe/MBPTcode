@@ -97,7 +97,9 @@ class CycleHistory:
     of each Dyson equation, screening and Hartree-feedback factor from singular, the charge a bubble induces), a dict
     of named numbers, empty for a backend without cycle_diagnostics (the 0-D backend). hartree_lines[n] holds
     the source of cycle n's Hartree term (G^(n-1), or with hartree='linearized' its linearized density from
-    cycle 2 on, and G^(0) for n = 0). lag, hartree and screening are the run's own options.
+    cycle 2 on, and G^(0) for n = 0). lag, hartree and screening are the run's own options. targets: None, or the
+    start orbitals of a run with targets (run_cycles), whose last cycle holds its self-energy in their columns alone
+    and no Dyson line (lines[-1] None).
     """
     scheme: str
     start: str
@@ -115,6 +117,7 @@ class CycleHistory:
     lag: bool = True
     hartree: str = 'line'
     screening: str = 'line'
+    targets: object = None
 
 
 def validate(scheme, start, cycles, lag=True, hartree='line', screening='line'):
@@ -148,7 +151,7 @@ def validate(scheme, start, cycles, lag=True, hartree='line', screening='line'):
                          "never reach it)")
 
 
-def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line'):
+def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line', targets=None):
     """Cycles 1 .. cycles of one scheme (one of SCHEMES) from one start (one of STARTS) on the
     backend alg, returned as a CycleHistory.
 
@@ -182,8 +185,18 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
     Sigma^(0) is Phi-derivable in G^(0), as cycle 2 from 'H' is. The self-energy keeps the Dyson line and the
     vertex. SG-Gamma/W with lag=True only, up to cycle 2, and it needs a backend with
     linearized_polarizability.
+
+    targets: None (every column), or the start orbitals whose diagonal self-energy elements the last cycle must give
+    (the quasiparticles' orbitals, quasiparticles.quasiparticle). SG-I/L's cycle 2 then makes its along-map result and
+    its self-energy in those columns alone (the method page's Target columns under The Matsubara backend): exactly, since
+    Sigma^(2) = -v G X reads the column q of X^Q, and the tangent that makes X reads the column q of the vertex
+    tangent, its coupling being bare. Sigma^(2) holds NaN in every other column, the run builds no Dyson line G^(2)
+    (lines[2] is None, hist.targets the sorted targets), and cycle_diagnostics at cycle 2 reports what needs neither.
+    SG-I/L with cycles = 2 only, on a backend that takes them (takes_targets, the Matsubara backend): the other schemes
+    and cycles read the vertex tangent or the self-energy in every pair.
     """
     validate(scheme, start, cycles, lag, hartree, screening)
+    targets = _targets(alg, scheme, cycles, targets)
     missing = missing_operations(alg)
     if missing:
         raise TypeError(f'the backend lacks the operations {missing}')
@@ -203,15 +216,41 @@ def run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='
         check_cycles(scheme, cycles)
     check_memory = getattr(alg, 'check_memory', None)
     if check_memory is not None:
-        check_memory(cycles, scheme)
+        if targets is None:
+            check_memory(cycles, scheme)
+        else:
+            check_memory(cycles, scheme, targets=targets)
     flags = []
     with collecting(flags):
-        hist = _run(alg, scheme, start, cycles, lag, hartree, screening)
-    hist.lag, hist.hartree, hist.screening = lag, hartree, screening
+        hist = _run(alg, scheme, start, cycles, lag, hartree, screening, targets)
+    hist.lag, hist.hartree, hist.screening, hist.targets = lag, hartree, screening, targets
     hist.numerical_flags = gathered(flags + list(getattr(alg, 'numerical_flags', [])))
     report = getattr(alg, 'cycle_diagnostics', None)
     hist.diagnostics = [report(hist, n) if report else {} for n in range(len(hist.lines))]
     return hist
+
+
+def _targets(alg, scheme, cycles, targets):
+    """run_cycles' targets as a sorted tuple of start orbitals, None for None. Refused: a backend that does not take
+    them (a TypeError), a scheme other than 'sg_il' or cycles other than 2, and anything but distinct orbitals
+    0 .. N - 1 (N the backend's orbitals), at least one."""
+    if targets is None:
+        return None
+    if not getattr(alg, 'takes_targets', False):
+        raise TypeError('targets needs a backend that makes the along-map result in target columns (the Matsubara '
+                        'backend)')
+    if scheme != 'sg_il' or cycles != 2:
+        raise ValueError(f'targets restrict SG-I/L\'s cycle 2, whose self-energy reads its along-map result in the '
+                         f'target columns alone: got {scheme!r} with {cycles} cycles (the other schemes and cycles read '
+                         f'the vertex tangent or the self-energy in every pair)')
+    N = alg.ctx.N
+    # one orbital (a Python or numpy integer, a 0-d array) or a sequence of them
+    values = [targets] if getattr(targets, 'ndim', None) == 0 or not hasattr(targets, '__len__') else list(targets)
+    values = [t.tolist() if hasattr(t, 'tolist') else t for t in values]
+    if (not values or any(isinstance(t, bool) or not isinstance(t, int) for t in values)
+            or len(set(values)) != len(values) or min(values) < 0 or max(values) >= N):
+        raise ValueError(f'targets={targets!r}: distinct start orbitals in 0 .. {N - 1}, at least one')
+    return tuple(sorted(values))
 
 
 def other_hartree(alg, hist):
@@ -228,6 +267,9 @@ def other_hartree(alg, hist):
     if len(hist.sigmas) != 3:
         raise ValueError(f'other_hartree needs a run of two cycles, got {len(hist.sigmas) - 1}: from cycle 3 on the '
                          f'two Hartree terms change the lines the later cycles build on')
+    if hist.targets is not None:
+        raise ValueError(f'other_hartree needs Sigma^(2) in every column for its Dyson line, and this run kept it in '
+                         f'the target columns {list(hist.targets)} alone')
     if not hist.lag:
         raise ValueError('a run with lag=False takes its vertex with respect to the Hartree term of G^(1), so the '
                          'two runs differ beyond that term')
@@ -251,7 +293,7 @@ def other_hartree(alg, hist):
     return other
 
 
-def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
+def _run(alg, scheme, start, cycles, lag, hartree, screening='line', targets=None):
     S0 = start_level(alg, start)
     G0 = alg.line0
     hartrees = [alg.sigma_h(G0)]          # hartrees[n]: the Hartree term inside Sigma^(n)
@@ -284,8 +326,10 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
                 levels.append(level_of(alg, levels[-1]))
                 sigma = hartrees[n] + levels[-1](G)
             elif scheme == 'sg_il':
-                sigma = (hartrees[n] + alg.sigma_x(G)
-                         + alg.sigma_il(G, alg.along_map(hist.sigmas[n - 1], hist.l1)))
+                # a run with targets makes cycle 2's along-map result in the target columns alone (n == cycles == 2)
+                X = (alg.along_map(hist.sigmas[n - 1], hist.l1) if targets is None
+                     else alg.along_map(hist.sigmas[n - 1], hist.l1, targets=targets))
+                sigma = hartrees[n] + alg.sigma_x(G) + alg.sigma_il(G, X)
             else:                  # sg_gw
                 # the Hartree term inside Sigma^(n-1), built from G^(n-2) (lag=False: that of cycle n, on G^(n-1))
                 hartree_v = hartrees[n - 1] if lag else hartrees[n]
@@ -302,7 +346,8 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line'):
                 sigma = hartrees[n] + alg.sigma_gw(G, W, vertex)
         hist.sigmas.append(sigma)
         with collecting(hist.line_flags[n]):
-            hist.lines.append(alg.dyson(sigma - hist.sigmas[0]))
+            # no Dyson line on a self-energy in target columns alone (NaN in the others)
+            hist.lines.append(None if targets is not None and n == cycles else alg.dyson(sigma - hist.sigmas[0]))
         hist.vertices.append(vertex)
         hist.screened.append(W)
     return hist

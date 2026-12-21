@@ -4592,6 +4592,20 @@ HEDIN_PARTIAL_FRACTION_GAP = 0.5
 # (2026-12-17): the results and the numerics' identities of the code before them stay as they were, and a run asks for
 # them (Numerics.hedin.closed_boson_sums = True), which its identity then records.
 HEDIN_CLOSED_BOSON_SUMS = False
+# HEDIN_WEIGHTED_PAIRS, HEDIN_PAIR_WEIGHT_CUT: whether the static vertex BSE on the start line is solved in the orbital
+# pairs that carry weight alone (Numerics.hedin.weighted_pairs, the method page's Weighted pairs under The Matsubara
+# backend, a cost lever for aug-cc-pVTZ). There the pair propagator is diagonal, chi = diag(F) with F_ab(Omega) = (f_b - f_a) /
+# (i Omega + x_b - x_a), and a pair of two occupied or two empty levels has f_b - f_a of order exp(-beta |x|) (x the
+# levels from mu): 3e-7 for a level at half the gap at beta = 30 / gap, and exactly 0 in double precision for the deep
+# ones. The pairs P whose |F_ab(Omega)| lies above HEDIN_PAIR_WEIGHT_CUT times the largest at that frequency are kept,
+# the rest taken as 0, and the Woodbury identity solves the BSE in P: |P|^3 in place of N^6 per boson frequency, about
+# 2N n_occ + the pairs of a level within 28 / beta of mu, against N^2 (in aug-cc-pVTZ at tier B's grids 21 to 47 % of
+# them, 4.3e3 of 1.9e4 for CH4, whose diffuse empty levels crowd that window). A
+# pair left out has a weight below 1e-12 of the largest, so the BSE moves by about that relative, at the level of
+# HEDIN_CONFLUENT_PAIR's rounding. Off by default (2026-12-21): results and identities of the code before it stay as
+# they were, and a run asks for it (Numerics.hedin.weighted_pairs = True), which its identity then records.
+HEDIN_WEIGHTED_PAIRS = False
+HEDIN_PAIR_WEIGHT_CUT = 1e-12
 # HEDIN_DLR_EPS, HEDIN_DLR_WINDOW, HEDIN_DLR_PANEL_POINTS, HEDIN_DLR_FINEST: the discrete Lehmann representation of the
 # closed boson sums (dlr.frequencies, dlr.candidates). Its candidates are HEDIN_DLR_PANEL_POINTS Chebyshev points on
 # each dyadic panel from w_max down to HEDIN_DLR_FINEST / beta, mirrored, with 0, w_max = HEDIN_DLR_WINDOW times the
@@ -4667,6 +4681,13 @@ HEDIN_CONFLUENT_PAIR = 1e-12
 # (MB of 1e6 bytes, the workstation's budget), the run is refused.
 HEDIN_MEMORY_ARRAYS = 10
 HEDIN_MAX_MEMORY_MB = 4000
+# HEDIN_TARGET_VERTEX_COPIES: the copies of cycle 1's static vertex, (2 m_boson + 1) N_aux N^2 complex numbers, that a
+# run with targets (run_cycles' targets, SG-I/L's cycle 2 in target columns) holds while cycle 2's engine works: the
+# start's L^(1) (CycleHistory.l1), cycle 1's own solve of the same BSE and its X^(1), both kept by Sigma^(1) as its
+# recipe, and the seed that MatsubaraBackend.along_maps stacks. Without pair maps they are a run's largest fixed arrays
+# (4 x 308 GB for CH4 in aug-cc-pVTZ at tier B's S2 grid), so MatsubaraBackend._target_memory_parts counts all four (the
+# review of 2026-12-21 found the model counting one). tests/test_hedin_cycles_targets.py counts the arrays a run holds.
+HEDIN_TARGET_VERTEX_COPIES = 4
 
 # The closed forms of the Hedin cycles (`SingleReference.HedinCycles.closed_forms`).
 # CLOSED_FORMS_CONFLUENT_PAIR: a pair of start levels whose Matsubara denominator i Omega_m + x_b - x_a is smaller than

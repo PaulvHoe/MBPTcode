@@ -465,6 +465,69 @@ irreps then differ at rounding, and at the closed sums' fit accuracy where those
 move their bases (about 1e-10 in SG-Γ/W's Σ^(2), see Reproducibility above). `cycle_diagnostics` reports
 `pair_blocks`, `pair_work_ratio` and `irreps_dropped` at n = 0 where the start carries irreps.
 
+**Target columns (2026-12-21, `run_cycles(..., targets=...)`).** An ionization energy needs the diagonal element Σ_pp of
+its orbital p alone. SG-I/L's self-energy is −(1/β) Σ_Ω Σ_Q [B^Q G(ν + Ω) X^Q(ν; Ω)], with B^Q the Coulomb factors and X
+the three-point object of the cycle, so its column q reads column q of X alone. Since SG-I/L's coupling is bare, the
+tangent of X^(1) along the map that gives cycle 2's X^(2) reads the vertex tangent dΓ in that column too.
+`run_cycles(alg, 'sg_il', start, 2, targets=(p, ...))` makes cycle 2 in the target columns alone, n_t of them
+(`Tangents(backend, seed, cols=...)`): every pair-indexed array of the engine holds N n_t entries per factor and
+frequency in place of N², with N the active orbitals. The vertex tangent is dΓ = X Θ, with X = (1 − Kχ)⁻¹K for the
+static kernel K and the start line's diagonal pair propagator χ, and Θ the triangle (the direction's change of the pair
+propagator times the static vertex). The target columns need the rows (s, q) of X alone, q a target and s any orbital,
+X[rows] = K[rows] (1 − χK)⁻¹: one solve with the transposed matrix for its N n_t right-hand sides, block by block where
+the kernel has pair blocks (`Tangents._solve_vertex_targets`). Its product with Θ costs R N_aux N³ n_t multiply-adds per
+boson frequency in place of R N_aux N⁴, with R the tangent's directions and N_aux the factors. Θ itself is still needed
+in every pair. It costs about 2 R N_aux N³ and is now the largest term. It is built one chunk of factors at a time from
+the static vertex at the chunk's own positions (`Tangents._vertex_static_block`), so the engine never copies cycle 1's
+vertex whole. The run still holds that vertex four times (`HEDIN_TARGET_VERTEX_COPIES`): the start's L^(1), cycle 1's
+own solve of the same BSE and its X^(1), which Σ^(1) keeps, and the seed that `along_maps` stacks. The self-energy
+tangent's sums, the closed boson sums' step B and S1's tail, and the final self-energy sums run in the target columns as
+well. Cycle 1 is the run's without targets, and Σ^(1) is bitwise the same.
+
+The history then holds Σ^(2) in the target columns and NaN in the others, `hist.targets` the sorted targets, and no
+Dyson line of cycle 2 (`hist.lines[2]` is None). `quasiparticles.quasiparticle` refuses an orbital outside the targets
+at the last cycle, `other_hartree` refuses the run, and `cycle_diagnostics` reports `targets`, `sigma_change` over the
+target columns and `hartree_charge` at cycle 2. `check_memory(cycles, scheme, targets=...)` models the run with targets
+(`MatsubaraBackend._target_memory_parts`): a position holds N n_t in place of N² per factor, the box result and the
+partial fractions and the closed sums' summand at the tail's nodes hold n_t columns, the triangle's chunk is counted,
+and the fixed part holds cycle 1's vertex four times, 16 n_b N_aux N² bytes each for the n_b boson frequencies.
+`along_maps` sets the model to its own targets, so a later call without them sizes its workers by the whole model.
+Targets are refused with SG-Γ/W, whose screened coupling has a tangent that sums the vertex tangent over every pair,
+with the cycle-based schemes, which read the vertex tangent in every pair, and with other than two cycles, since cycle 3
+differentiates the whole of X^(2) (`tangents.REFUSED_IN_TARGET_COLUMNS`). A run with targets needs the reordering
+`'fixed_point'` (on by default), since K L's tangent away from it meets the vertex tangent in every pair, and a dynamic
+kernel is refused.
+
+On H2O/STO-3G and N2/6-31G at β = 20 over the gap, a box of 4 and n_fermion 128, with the closed boson sums and the
+factor cut 1e-3, the target columns agree with those of the run without targets to 1.4e-16 (H2O) and 4.1e-16 (N2,
+8.2e-17 on the diagonal) of their largest element. On N2/6-31G (N = 16 with two core orbitals frozen, 52 factors) at
+n_fermion 100, n_vertex 6, m_boson 24, m_vertex 6 and β = 30 over the gap, without the closed sums and without symmetry,
+cycles 1 and 2 with the HOMO as the one target took 8.4 s where they took 24.8 s on one thread: the vertex tangent's
+solve and product fell from 14.6 to 1.5 s, the self-energy tangent's other sums from 2.8 to 0.26 s, and the triangle
+stayed at 6.0 to 6.4 s. On H2O/6-31+G* (N = 21, 71 factors) the same run took 26.7 s, 17.4 s of it in the triangle. The
+quasiparticle energies carry the continuation's amplification of rounding (see Precision under the IP benchmark): on
+H2O/STO-3G in C2v the cycle-2 HOMO of the two runs differs by 3.2e-8 Ha, where their Σ_pp differ by 1e-18 relative, and
+noise of 1e-16 relative on Σ^(2) moves that root by 4.5e-8 to 1.5e-5 Ha over four draws.
+
+**Weighted pairs (2026-12-21, `Numerics.hedin.weighted_pairs`, off by default).** On the start line the pair propagator
+is diagonal, with the pair weights F_ab(Ω) = [f(x_b) − f(x_a)]/(iΩ + x_b − x_a) (`model_pair_weights`, f the Fermi
+function and x_a the levels relative to μ, −β f(1 − f) in the confluent limit). Where both levels lie far from μ on one
+side, the difference of their occupations is exponentially small in β, and at the IP benchmark's β = 30 over the gap
+many pairs carry weights below 1e-12 of the largest. `weighted_pairs=True` keeps the pairs P whose |F_ab(Ω)| exceeds
+`HEDIN_PAIR_WEIGHT_CUT` = 1e-12 times the largest at that frequency (`tangents.weighted_pairs`) and solves the static
+vertex BSE in them by Woodbury's identity, (1 − K diag F)⁻¹ y = y + K[:, P] F_P (1 − K_PP F_P)⁻¹ y_P, with y a
+right-hand side, K_PP the kernel's block on P and F_P the kept weights (`tangents.weighted_solve`). The LU is of |P|³ in
+place of N⁶. The rows of the target columns are X[rows] = K[rows] + Z K[P, :], with Z (1 − K_PP F_P) = K[rows, P] F_P
+(`tangents.weighted_rows`). It applies to every static vertex solve on the start line: cycle 1's vertex
+(`MatsubaraBackend.solve_vertex`), the vertex tangent's targeted solves and, through the reordering `'solve'` (on by
+default), its dense and blocked solves. Without `'solve'` the vertex tangent outside the target columns takes no
+weights, and the run is then the one without them there. The dropped weights move results by about the cut times the
+kernel's scale: Σ^(1) by 8.9e-16 and 3.7e-15 and Σ^(2) by 1.8e-14 and 6.1e-14 of their largest elements on H2O/STO-3G
+and N2/6-31G at the settings above. At tier B's grids in aug-cc-pVTZ the start's levels keep 21 to 47 % of the N² pairs.
+Without it, cycle 1's vertex on the start line now takes K's columns scaled by the pair weights in place of the line's
+pair map, bitwise the same product, so a run of SG-I/L keeps no pair map but the diagnostics' at Ω = 0. Left out of the
+numerics' identity at False, so records of the code before it keep their identity.
+
 **Lines and sums.** A line is G(iν) = [iν + μ − h_G − Σ_dyn(iν)]^(−1). h_G is the static part of its
 inverse (for G^(n), the start's levels plus the static part of Σ^(n) − Σ^(0)), and Σ_dyn its
 frequency-dependent self-energy, kept on the one-particle grid. Its *model line* is the same with
@@ -737,7 +800,7 @@ there they return the inverse of a nearly singular matrix, unflagged.
 
 ## Options
 
-`run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line')`:
+`run_cycles(alg, scheme, start, cycles, lag=True, hartree='line', screening='line', targets=None)`:
 - `scheme`: `'sg_il'`, `'sg_gw'`, `'cb_gw'` or `'cb_il'`,
 - `start`: `'H'` or `'HF'`,
 - `cycles`: a positive integer,
@@ -788,6 +851,10 @@ there they return the inverse of a nearly singular matrix, unflagged.
   G^(n−1), where the response of the linearized line is not written, and a run with `lag=False` is the check
   that SG-Γ/W without its lag equals SG-I/L, which the option would break. The derivation is in the charge
   repair note of 2026-11-27.
+- `targets`: start orbitals, distinct, at least one. SG-I/L with two cycles on the Matsubara backend then makes
+  cycle 2 in these columns alone (see Target columns under The Matsubara backend): Σ^(2) holds them and NaN in the
+  other columns, `CycleHistory.targets` the sorted targets and `lines[2]` None. Refused for the other schemes and
+  cycle counts (ValueError) and on a backend without `takes_targets` (TypeError).
 
 `zero_d.ZeroDBackend(loop_weight=1, coupling=0, order=8, eps_order=1)`:
 - `loop_weight`: ℓ,
@@ -858,7 +925,10 @@ there they return the inverse of a nearly singular matrix, unflagged.
   True sums a run's final self-energy sums' tail and its self-energy tangents' boson sums on the start line over
   every integer transfer (cost lever 2, see The Matsubara backend), which wants m_boson ≥ 2 m_vertex + Λ/π (Λ =
   β times twice the span of the start's levels). Left out of the numerics' identity at False, so records of the
-  code before it keep their identity. The cutoffs aim at about 10 meV in the self-energy at full
+  code before it keep their identity. `weighted_pairs` (`HEDIN_WEIGHTED_PAIRS` = False): True solves the static
+  vertex BSE on the start line in the pairs whose weight exceeds `HEDIN_PAIR_WEIGHT_CUT` = 1e-12 of the largest
+  (see Weighted pairs under The Matsubara backend), also left out of the identity at False. The cutoffs aim at
+  about 10 meV in the self-energy at full
   coupling. Measured in milestone 3 on dΣ_pp(iν_0), the change of the HOMO's and LUMO's self-energy at the
   lowest Matsubara frequency, cycles 1 and 2 of both SG schemes, on H2/STO-3G, H2/6-31G, He/cc-pVDZ and
   H2O/STO-3G (spatial orbitals, the default β, each scan against its limit from a power-law tail):
@@ -1270,6 +1340,25 @@ space with ncore = 2 and He SG-Γ/W with the closed sums at m_boson 56: Σ^(1) b
 H2O/STO-3G in spin orbitals with twelve blocks, the opposite-spin pairs split by their order: Σ^(2) within 1.8e-17),
 two workers bitwise one, the diagnostics' keys with and without irreps, and partitions that split a pair irrep or leave
 a pair out (`'hedin_pair_blocks_broken'`, the dense solve, bitwise).
+
+`tests/test_hedin_cycles_targets.py` (fast, 25 s) holds the target columns and the weighted pairs, on H2O/STO-3G
+without symmetry (the dense solves) and N2/STO-3G in D2h (the pair blocks) at β = 30 over the gap: SG-I/L's cycles 1
+and 2 with the targets (HOMO,) and (HOMO − 1, HOMO, LUMO) against the run without targets (Σ^(1) bitwise, Σ^(2) in the
+target columns to 1e-12 of their largest element, measured 1.1e-16 to 3.4e-16, NaN elsewhere, no Dyson line of cycle
+2), through the pair blocks on N2, with the reorderings reduced to `'fixed_point'`, with the pair blocks off and with the
+closed boson sums (1.4e-16 to 3.6e-15), and the refusal without `'fixed_point'`. The HOMO's cycle-2 quasiparticle agrees
+to 1e-4 Ha (measured 1.9e-8 Ha), a bar set by the continuation's amplification of rounding, and an orbital outside the
+targets is refused, also when the cycle is given as −1. The Woodbury solves agree with dense ones where the dropped
+weights are exact zeros (1.3e-15), and SG-I/L with `weighted_pairs` agrees with the run without to 1e-10 through each
+branch that takes the weights, which the check counts by its caller: the dense and the blocked rows of A⁻¹K without
+targets, the target rows on both, and the solve with right-hand sides of a vertex tangent along one direction (measured
+4.9e-16 to 3.5e-14, 45 of 49 pairs kept on H2O and 90 of 100 on N2). Cycle 1's vertex from the pair weights is bitwise
+the product with the line's pair map. The refusals (the other schemes, one or three cycles, bad targets, the
+zero-dimensional backend, `other_hartree`, a Dyson line in the engine, tangents in different columns), one orbital
+given as a Python or numpy integer, the memory model with targets below the whole model, the four copies of cycle 1's
+vertex that a run with targets holds as cycle 2's engine is built (counted over the objects the garbage collector
+tracks, less those of the other checks' runs), `along_maps` setting the model to its own targets, the refusal naming
+its parts and `weighted_pairs`, and the diagnostics' keys with targets complete it.
 
 `tests/test_hedin_cycles_cycle3.py` (fast, 43 s, milestone 5): stages A to C of cycle 3, its refusals and its
 memory model. Stage A, the tangents of objects built on a vertex with a part on the vertex box (cycle 2's Γ^(2) and
