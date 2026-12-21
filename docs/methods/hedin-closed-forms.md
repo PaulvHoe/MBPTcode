@@ -12,10 +12,11 @@ of the backend's readings of W (`w_order`), which agree at cycle 1. Milestone 2,
 SG-Γ/W's cycle 2 from `'HF'` at T = 0 (W^(2) and Σ^(2)), as a pole list on small systems and by contour deformation on
 all the IP panel's labels, with its linearized re-screening L as an option (the sections below). Milestone 3, the
 diagram sets of every scheme from both starts through cycle 3 at v⁵, with each diagram's value at the backend's
-temperature and at T = 0, checked order by order against the exact self-energy, milestones 1 to 2b and the backend
-(the section The diagram sets). CB-B2's cycle 2 from `'HF'` at T = 0, the cycle-based scheme with the kernel of
-BSE(2) on cycle 1's quasiparticle line, one orbital at a time and with full residue matrices on small systems. The
-cycle-based cycle 2 as a closed expression (milestone 4) is the next stage.
+temperature and at T = 0, checked order by order from `'HF'` against the exact self-energy, milestones 1 to 2b and the
+backend, and from `'H'` by their counts and their place in the exact set (the section The diagram sets). CB-B2's cycle 2
+from `'HF'` at T = 0, the cycle-based scheme with the kernel of BSE(2) on cycle 1's quasiparticle line, one orbital at a
+time and with full residue matrices on small systems. The cycle-based cycle 2 as a closed expression (milestone 4) is
+the next stage.
 
 **Notation.** The start line has the levels e_p (sorted, in Ha), the chemical potential μ (the backend's mid-gap
 value), x_p = e_p − μ, the occupations f_p (the Fermi function at the inverse temperature β, or 1 and 0 at T = 0),
@@ -489,8 +490,9 @@ SG-I/L. The exact set holds 0, 2, 14, 122 and 1334 diagrams at v¹ to v⁵ from 
 `'H'`, of which 2, 10, 82 and 898 from v² on are skeletons (diagrams without a self-energy insertion) in both frames.
 The notes' ten third-order diagrams (Eqs. 182 and 184) are the ten skeletons at v³, and the exact set's other four
 from `'HF'` are the Hartree and Fock diagrams with a second-order self-energy on their line. The kernels K_1 to K_3
-through v⁴ (both routes, both starts, at the start line and at the cycle-based scheme's line) have zero_d's counts and
-lie in the exact kernels, and the SG schemes' cycle 2 applies the start line's K_2 once.
+through v⁴ (K_n = δS_(n−1)[G]/δG, the derivative of the level functional S_(n−1) of `schemes` with respect to the line
+G, with the Hartree term on the I/L route, at the start line and at the cycle-based scheme's line, from both starts)
+have zero_d's counts and lie in the exact kernels, and the SG schemes' cycle 2 applies the start line's K_2 once.
 
 **The catalogue and the loop map.** `diagrams/catalogue.py`'s `build_catalogue(order, kernel_order, cycles)` gives
 every self-energy diagram an identifier k.NNNN (k its order, `'HF'`'s exact set first and without a gap, the skeletons
@@ -519,8 +521,9 @@ and checks every drawing for overlaps and directions. What the catalogue shows:
 
 **The evaluator.** `diagrams/evaluator.py`'s `sigma(d, start, z, beta)` gives a diagram's Σ_pq(z) in the start's
 orbitals at complex energies z and the inverse temperature β. A diagram with n interaction lines has n times, one per
-interaction line. The interaction line at slot 2 sits at τ = 0 and the others in (0, β), in one of (n − 1)! orders. In
-each order the integral over the gaps between consecutive times is a divided difference of e(x) = exp(−β x) over the
+interaction line. The interaction line at slot 2 sits at the imaginary time τ = 0 and the others in (0, β), in one
+of (n − 1)! orders.
+In each order the integral over the gaps between consecutive times is a divided difference of e(x) = exp(−β x) over the
 gaps' cut energies, by the Hermite–Genocchi formula. A gap's cut energy is the sum of x_p over the lines that cross it
 forward minus the sum over those that cross it backward. e is entire, so coincident cut energies (degenerate levels, or
 one level on two lines) are its derivatives, never a 0/0. The Fourier factor of Σ's time difference turns the integral
@@ -531,13 +534,15 @@ non-negative, so that e never overflows at large β, by their recurrence where t
 CLOSED_FORMS_EXP_CLUSTER / β apart and by the cluster's Taylor series through CLOSED_FORMS_EXP_TAYLOR terms below. Every
 orbital runs over every line, so the cost grows as N^L, with N orbitals and L lines. `diagrams/orderings.py`'s `sigma(d,
 start, z)` gives the value at T = 0 by the n! orders of all the times, with each line on its occupied or empty block and
-no coincident poles. The two differ by about 2β exp(−β gap / 2) at large β, with gap the start's HOMO–LUMO gap (1.5e-10
-at the backend's β gap = 56), so the comparisons with the backend take the evaluator at the backend's own β. Kernel
-diagrams have no evaluator.
+no coincident poles. The two differ by about 2β exp(−β gap / 2) at large β, with gap the start's HOMO–LUMO gap. At the
+backend's β gap = 56 that is 1.5e-10 on step 5's H4 at β = 120, and the exact set's sums from `'HF'` differ by up to
+2.4e-10 (H2, β = 44.85) and 2.6e-10 (H4, β = 60.93) at v⁴ on the backend tests' molecules, relative to the order's
+largest element. So the comparisons with the backend take the evaluator at the backend's own β. Kernel diagrams have no
+evaluator.
 
 **Order by order.** The comparisons, with their tests in the section Checked:
 - Against the exact self-energy of `CodeGeneration.diagrammatic.exact_oracle`, which diagonalizes H(λ) in the spaces
-  of N and N ± 1 electrons, with N the System's electrons, in place of the Goldstone engine of TEST_PLAN, which is
+  of N_e and N_e ± 1 electrons, with N_e the System's electrons, in place of the Goldstone engine of TEST_PLAN, which is
   not installed. The exact set at v² to v⁵ on H2/STO-3G, linear H4/STO-3G and H2/6-31G equals the λ^k coefficients of
   the oracle's dynamic part and of its static part Σ_∞(λ) = λ Σ_rs ⟨pr‖qs⟩ (γ(λ) − γ_HF)_rs, with ⟨pr‖qs⟩ the
   antisymmetrized integrals, γ(λ) its one-particle density matrix and γ_HF the HF one, to 7.1e-11 relative at most.
@@ -558,19 +563,37 @@ diagrams have no evaluator.
   δ_k of that diagram's size, which does not fall with the grids, while the backend's own errors fall with its vertex
   box (the fermion and boson frequencies of the vertex) at about the rate 3, and with m_boson, the reach of its boson
   grid. The smallest diagram of each quantity the tests check at v² to v⁴ is at least 0.14 of the quantity's largest
-  element on H2 and 0.21 on H4, so none hides by its size. The deviations of cycle 1 at v², of both SG schemes' cycle 2
-  at v³ and v⁴ and of their difference at v⁴ fall at the backend's rate on H2 (boxes 32 to 72) and H4 (boxes 48 to 108),
-  and at the largest box every deviation of cycles 1 and 2 lies at least 25 times below the quantity's smallest diagram.
-  The backend's extrapolated deviation lies at least 20 times below every diagram in which the sets differ for the
-  cycle-based schemes' cycle 2 at v⁴ and v⁵ on H2 (ADA job 1000269), and 5 to 14 times for the SG schemes' cycle 3 at v⁵
-  on H2 (boxes 54 to 108, ADA job 1002669). 16 static diagrams per SG scheme at cycle 3 vanish on H2 by its symmetry. On
-  H4 (boxes 12 to 30, ADA job 1003229) the static part of the deviation at v⁵ falls with the box to 1.4e-5 Ha (SG-I/L)
-  and 1.3e-5 Ha (SG-Γ/W) at box 30, 9 times below the smallest of them (1.19e-4 Ha). So no diagram is added to or
-  dropped from the SG schemes' sets through v⁵, nor from the cycle-based schemes' through cycle 2. The cycle-based
-  schemes' cycle 3 is out of the backend's reach. One run of cb_gw's cycle 3 at the box 12 and m_boson 128 gave nothing
-  in 24 hours on ADA (on H2 as on H4, at 4cb9a3a), its time spent in the tangent engine's self-energy tangents along
-  every transfer and in the second-order map of the start line's static part. At b31f4a1 a run on H2 at the box 2 and
-  m_boson 32 does not finish within 115 s on one thread.
+  element on H2 and 0.21 on H4, so none hides by its size. The deviations of cycle 1 at v² fall at the boson grid's
+  rate along m_boson (128 to 1024 at the box 12), and those of both SG schemes' cycle 2 at v³ and v⁴ and of their
+  difference at v⁴ at the backend's rate along the box on H2 (boxes 32 to 72) and H4 (boxes 48 to 108). At the largest
+  grid every deviation of cycles 1 and 2 lies at least 25 times below the quantity's smallest diagram. The backend's
+  extrapolated deviation lies at least 20 times below every diagram in which the sets differ for the cycle-based
+  schemes' cycle 2 at v⁴ and v⁵ on H2 (five couplings, ADA jobs 1000269 and 1002669), and 5 to 14 times for the SG
+  schemes' cycle 3 at v⁵ on H2 (boxes 54 to 108, ADA job 1002669). 16 static diagrams per SG scheme at cycle 3 vanish
+  on H2 by its symmetry. On H4 (boxes 12 to 30, ADA job 1003229) the static part of the deviation at v⁵ falls with the
+  box to 1.4e-5 Ha (SG-I/L) and 1.3e-5 Ha (SG-Γ/W) at box 30, 9 times below the smallest of them (1.19e-4 Ha). So no
+  diagram that H2 can see is added to or dropped from the SG schemes' sets through v⁵ or the cycle-based schemes'
+  through cycle 2, and the SG schemes' cycle 3 holds the static diagrams at v⁵ that vanish on H2 as it should. The
+  cycle-based schemes' cycle 3 is out of the backend's reach. Two runs of cb_gw's cycle 3 at the box 12 and m_boson
+  128, one on H2 and one on H4, gave nothing in 24 hours on ADA (at 4cb9a3a). On the workstation, stack samples of a
+  run on H2 at the box 2 and m_boson 32 (at a597c20) put its time in the tangent engine's self-energy tangents along
+  every transfer and in the second-order map of the start line's static part, and at b31f4a1 such a run does not finish
+  within 115 s on one thread.
+- What H2 cannot see. H2's Σ is diagonal by symmetry, so a diagram and its reversal (every line turned round, which
+  transposes Σ_pq) have the same value there. The backend's static part, built from the Hermitian part of a line's
+  density, is symmetric on every molecule, so a static diagram and its reversal enter it alike. On H4 a set with one
+  dynamic diagram of cycle 1 or 2 through v⁴ in place of its reversal fails the backend test (by check 2, or by
+  check 3 for the two smallest swaps, planted in the review of 2026-12-21), and the orders test pins the SG schemes'
+  cycle 2 through v⁵, the static diagrams as they stand included, on H4 and H2/6-31G at T = 0. The nesting carries
+  that to the diagrams of the cycle-based cycle 2 whose reversal its set lacks and which SG-Γ/W's cycle 2 holds (11
+  dynamic and 4 static at v⁴, 74 and 8 at v⁵). The orientation is not checked for its other 4 and 72 such dynamic
+  diagrams, nor for the SG schemes' cycle 3 at v⁵ (181 and 161 dynamic and 38 static diagrams each whose reversal the
+  set lacks, the reversals of SG-Γ/W's 10 drops of cycle 2 among them). Nor is the absence from the cycle-based
+  cycle 2 of 8 and 56 static diagrams of the exact set at v⁴ and v⁵, which vanish on H2. A molecule without inversion
+  symmetry sees the dynamic ones: on HeH⁺/STO-3G, with H2's two orbitals, all but 5 of the 503 (15 and 146 of the
+  cycle-based cycle 2, 181 and 161 of the SG schemes' cycle 3) differ from their reversal, by 0.34 to 0.42 of the
+  diagram's largest element at the median. The 64 static ones are 8.7 to 42 times the largest element of the
+  cycle-based cycle 2's symmetrized static part at that order there.
 
 ## CB-B2's cycle 2
 
@@ -789,7 +812,7 @@ exact sets:
   6.2e-14, TEST_PLAN's bar 1e-12), a quadrature over the times at small β (to 5.9e-14), the reversal and the reality
   on H4, β gap up to 1e5 without an overflow, `sigma_sum` and the refusals.
 
-`tests/test_hedin_closed_forms_orders.py` (fast, 15 s and 0.13 GB on one thread), the sets at T = 0 at v² to v⁴, on
+`tests/test_hedin_closed_forms_orders.py` (fast, 14 s and 0.14 GB on one thread), the sets at T = 0 at v² to v⁴, on
 H2/STO-3G, linear H4/STO-3G and H2/6-31G (bond and spacing 1.4 Bohr), the closed forms' λ^k coefficients from a circle
 of complex couplings:
 - The exact set against the oracle's static and dynamic parts (to 9.8e-12 relative, bar 2e-10).
@@ -800,7 +823,7 @@ of complex couplings:
 - SG-Γ/W's dynamic part against milestone 2b's route A (to 1.7e-11, bar 1e-9), which checks SG-Γ/W's λ⁴ coefficient
   in the closed forms' own coupling, and its static diagrams equal SG-I/L's as sets.
 
-`tests/test_hedin_closed_forms_orders_v5.py` (slow, 62 s and 0.15 GB on one thread), the same checks at v⁵ (1334 exact
+`tests/test_hedin_closed_forms_orders_v5.py` (slow, 62 s and 0.13 GB on one thread), the same checks at v⁵ (1334 exact
 diagrams, 16 of cycle 1, 188 and 256 of the SG schemes' cycle 2): the exact set to 7.1e-11, cycle 1 to 4.1e-14,
 SG-I/L to 2.4e-12 and SG-Γ/W to 4.2e-11.
 
@@ -811,16 +834,21 @@ and SG-Γ/W's Σ^(2) − Σ^(1) and their difference at cycle 2 (boxes 32, 48 an
 - Below a quantity's first order the fit's coefficient vanishes (below 3.7e-8 relative to the first order's sums,
   bar 1e-6).
 - At the last grid each δ_k lies at least SET_MARGIN = 5 times below the quantity's smallest diagram at v^k (25 times
-  or more measured), so the sets neither add nor drop a diagram.
+  or more measured), and cycle 1's δ_3 below CYCLE1_V3_TOL = 1e-4 (5.4e-6 measured), each relative to the largest
+  element of its part of the sets' value (the static part or the points, the other part where its own vanishes). So
+  the sets neither add nor drop a diagram that H2 can see. H2 cannot tell a diagram from its reversal, which the H4
+  file checks (the section The diagram sets).
 - δ_k falls with the box (with m_boson for cycle 1) at a rate between 2 and 4.5 at every point (2.6 to 3.8 measured),
-  and its limit by two Richardson steps lies at least 3 times below the last grid's value.
+  and its limit by two Richardson steps lies at least 3 times below its value at the largest box (at m_boson 1024 for
+  cycle 1).
 - The m_boson step from 256 to 512 at the largest box lowers the static part of the cycle differences at v³ and v⁴,
   and the scheme difference at v³ (zero in the sets) at the points, more than 3 times.
 - No numerical flag, and one β and μ at every coupling.
 
-`tests/test_hedin_closed_forms_backend_orders_h4.py` (slow, about 240 s and 0.36 GB on one thread), the same on linear
-H4/STO-3G (spacing 1.4 Bohr), whose four orbitals see diagrams that H2's two cannot sign apart, at the boxes 48, 72 and
-108 at m_boson 256 and 108 at 512 (rates 2.4 to 3.0, the smallest diagram at least 0.21 of the largest).
+`tests/test_hedin_closed_forms_backend_orders_h4.py` (slow, about 240 s on one thread, 0.36 GB at one coupling), the
+same on linear H4/STO-3G (spacing 1.4 Bohr), whose four orbitals see diagrams that H2's two cannot sign apart, at the
+boxes 48, 72 and 108 at m_boson 256 and 108 at 512 (rates 2.4 to 3.0, the smallest diagram at least 0.21 of the
+largest).
 
 Checked beside the tests, for milestone 3 (the project's notes of 2026-12-10 to 2026-12-21):
 - The catalogue through v⁵ (27 s and 0.78 GB on one thread) with its 3911 drawings, the cycle-based I/L route and
@@ -828,9 +856,10 @@ Checked beside the tests, for milestone 3 (the project's notes of 2026-12-10 to 
   of the diagrams test's cycle 3).
 - The divided differences over 1386 sets of 1 to 7 points (to 1.3e-13), and the two paths over β gap from 20 to 1e5,
   which differ by about 2β exp(−β gap / 2) below β gap = 100.
-- The backend at larger grids on ADA: H4's SG cycle 2 at the boxes 48 to 108 and H2's cycle-based cycle 2 (job
-  1000269, 4cb9a3a), H2's cycle 3 at the boxes 54 to 108 (job 1002669, bed5746) and H4's cycle 3 at the boxes 12 to 30
-  (job 1003229, bed5746), with the results of the section The diagram sets.
+- The backend at larger grids on ADA: H4's SG cycle 2 at the boxes 48 to 108 and H2's cycle-based cycle 2 (jobs
+  1000269 at 4cb9a3a and 1002669 at bed5746, the latter for a fifth coupling), H2's cycle 3 at the boxes 54 to 108
+  (job 1002669, bed5746) and H4's cycle 3 at the boxes 12 to 30 (job 1003229, bed5746), with the results of the
+  section The diagram sets.
 
 Checked beside the test (the project's notes of 2026-12-09):
 - H2O/STO-3G (O–H 1.81 Bohr, angle 104.4°) through the derivation's checks, to 3.8e-11 at most, and route C against
@@ -997,7 +1026,15 @@ module's docstring.
   are not evaluated.
 - The backend's checks of cycle 3 are not a test: their runs take hours on ADA (TEST_PLAN's heavy tier), and they stand
   in the project's notes. The cycle-based schemes' cycle 3 is out of the backend's reach, so its 1024 diagrams at v⁵
-  are checked by their counts and by their place in the exact set alone.
+  are checked by their counts and by their place in the exact set alone. The cycle-based schemes' cycle 2 against the
+  backend is not a test either, while TEST_PLAN sections 5.3 and 11 put it in the slow tier: it ran on H2 in ADA jobs
+  1000269 and 1002669, 57 to 96 minutes a lane in the first.
+- The orientation of the diagrams that H2 cannot sign apart where no other check pins it, and the absence from the
+  cycle-based cycle 2 of the static diagrams that vanish on H2 (the section The diagram sets). HeH⁺/STO-3G, with H2's
+  two orbitals, sees them at T = 0, and the backend has not run on it.
+- The sets from `'H'` have no check of their values against an independent reference: the orders and backend tests
+  build `'HF'` starts only. TEST_PLAN section 6's reference for them, the Hubbard dimer on the Hartree line G_H, is not
+  built.
 - The evaluator runs every orbital over every line at finite β (a cost N^L for L lines), which keeps it to small
   systems.
 - The split of the backend's cycle-2 difference on the panel into the transfer box, the boson grid and the

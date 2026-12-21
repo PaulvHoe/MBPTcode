@@ -17,7 +17,13 @@ The two requirements of algebra.py beyond the operations hold by construction:
   meets a line that already holds probe lines, and there kernel takes every probe line out in turn (the derivative
   with respect to eps of S[G + eps g], which keeps the outer derivative's probe lines), so the kernel of the next
   level holds the second derivative of the level below. Diagrams with more probe lines than eps_order are dropped,
-  as the zero-dimensional backend truncates eps.
+  as the zero-dimensional backend truncates eps. A derivative nested deeper than eps_order (more kernel calls
+  inside one another than eps_order) is refused, the zero-dimensional backend's bound, since the truncation could
+  lose its diagrams without an error: the cycle-based scheme's cycle 3 at eps_order 1 lost 12 of its 122 diagrams at
+  v^4 before the review of 2026-12-21. The bound is safe by one level: the start's level functional S_0 (the
+  Hartree and exchange terms from (HF), the Hartree term from (H)) is linear in G, so the innermost kernel, its
+  derivative, holds no line and needs no probe line of its own, and eps_order = cycles - 1 gives the same sets
+  (checked through v^5).
 
 `diagram_sets` gives each scheme's Sigma^(n) - Sigma^(0), and `kernel_sets` the kernels of the level functionals of
 `schemes` (K_n = delta S_(n-1)[G] / delta G on the Gamma/W route, with the Hartree term on the I/L route) at the start
@@ -40,7 +46,8 @@ BARE_VERTEX = canonical(1, (0, 0, 0), (), ())
 class SymbolicBackend:
     """The operations of `algebra.Backend` on sums of diagrams (module docstring), kept through the order `order` in
     the interaction and with at most eps_order probe lines (at least the number of cycles of a cycle-based scheme,
-    1 for the others, as in the zero-dimensional backend)."""
+    1 for the others, as in the zero-dimensional backend). kernel refuses a derivative nested deeper than
+    eps_order."""
 
     def __init__(self, order, eps_order=1):
         if isinstance(order, bool) or not isinstance(order, int) or order < 1:
@@ -48,6 +55,7 @@ class SymbolicBackend:
         if isinstance(eps_order, bool) or not isinstance(eps_order, int) or eps_order < 1:
             raise ValueError(f'eps_order must be a positive integer, got {eps_order!r}')
         self.order, self.eps_order = order, eps_order
+        self.nested = 0  # the kernel calls running at the moment, one inside the other
         self.line0 = Sum.of(LINE0)
         self.v = Sum.of(V)
         self.probe = Sum.of(PROBE0)
@@ -151,19 +159,28 @@ class SymbolicBackend:
     def kernel(self, S, G):
         """delta S[G](1,2) / delta G(3,4) at G: at a line without probe lines, the part of S[G + g] with one probe
         line g, taken out. At a line that holds probe lines (a nested derivative), every probe line of S[G] taken out
-        in turn (module docstring)."""
+        in turn (module docstring). Refused: a derivative nested deeper than eps_order, whose diagrams the truncation
+        would lose."""
         if G.nslots != 2:
             raise ValueError(f'kernel takes a line, got {G!r}')
-        outer = not any(probes(d) for d in G.terms)
-        R = S(G + self.probe) if outer else S(G)
-        K = Sum(4)
-        for d, c in R.terms.items():
-            marked = [j for j, line in enumerate(d[2]) if line[2] == PROBE]
-            if outer and len(marked) != 1:
-                continue
-            for j in marked:
-                K = K + Sum.of(without_line(d, j), c)
-        return K
+        if self.nested >= self.eps_order:
+            raise ValueError(f'a derivative nested {self.nested + 1} deep needs eps_order >= {self.nested + 1}, got '
+                             f'{self.eps_order}: the probe lines are exhausted, raise eps_order (at least the number '
+                             f'of cycles of a cycle-based scheme, as diagram_sets chooses it)')
+        self.nested += 1
+        try:
+            outer = not any(probes(d) for d in G.terms)
+            R = S(G + self.probe) if outer else S(G)
+            K = Sum(4)
+            for d, c in R.terms.items():
+                marked = [j for j, line in enumerate(d[2]) if line[2] == PROBE]
+                if outer and len(marked) != 1:
+                    continue
+                for j in marked:
+                    K = K + Sum.of(without_line(d, j), c)
+            return K
+        finally:
+            self.nested -= 1
 
 
 def diagram_sets(scheme, start, cycles, order, lag=True):
@@ -192,7 +209,8 @@ def _check_kernels(route, start, depth, line):
 
 def kernels_of(alg, route, start, depth, line='start'):
     """The kernels of the level functionals S_0 .. S_(depth - 1) of one route on the backend alg, as the loop of
-    `schemes` builds them (`kernel_sets`): [K_1, ..., K_depth]. alg needs an eps_order of at least depth."""
+    `schemes` builds them (`kernel_sets`): [K_1, ..., K_depth]. alg needs an eps_order of at least depth (the
+    symbolic and the zero-dimensional backend refuse less)."""
     _check_kernels(route, start, depth, line)
     level = gw_level if route == 'gw' else il_level
     levels = [start_level(alg, start)]

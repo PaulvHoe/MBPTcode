@@ -41,7 +41,10 @@ term, each with its own interaction line), so the six loop weights ELLS fix it t
 7. Refusals: orders below 1, a derivative along the map of a quantity with a probe line or of more than two slots, a
    vertex term with a non-local Hartree part, sums with different numbers of slots, a kernel of a non-line, a
    diagram with a point no slot reaches or with two arriving lines at a point, the exact sets' and kernels'
-   arguments, and kernel_sets' route, line and depth.
+   arguments, kernel_sets' route, line and depth, and a derivative nested deeper than eps_order, the
+   zero-dimensional backend's bound: the cycle-based scheme's cycle 3 at eps_order 1 (which lost 12 of its 122
+   diagrams at v^4 without an error before the review of 2026-12-21) and at eps_order 2 (whose sets come out right
+   through v^5, since S_0 is linear in G, but which lies below the bound), and K_3 at eps_order 2.
 
 The kernel at a perturbed line (TEST_PLAN section 10) is checked by the cycle-based counts at cycles 2 and 3 and by
 the kernels at the cycle-based scheme's line, and the derivative along the map of earlier derivatives by SG-I/L's
@@ -315,6 +318,9 @@ def check_refusals():
         "kernel route 'gw_il'": lambda: kernel_sets('gw_il', 'HF', 2, 2),
         "kernel line 'exact'": lambda: kernel_sets('gw', 'HF', 2, 2, 'exact'),
         'kernel depth 0': lambda: kernel_sets('gw', 'HF', 0, 2),
+        'cycle-based cycle 3 at eps_order 1': lambda: run_cycles(SymbolicBackend(3, 1), 'cb_gw', 'HF', 3),
+        'cycle-based I/L cycle 3 at eps_order 2': lambda: run_cycles(SymbolicBackend(3, 2), 'cb_il', 'H', 3),
+        'K_3 at eps_order 2': lambda: kernels_of(SymbolicBackend(3, 2), 'gw', 'HF', 3),
     }
     taken = [name for name, f in cases.items() if not refused(f)]
     return check(not taken, '7. refusals', f'taken {taken}')

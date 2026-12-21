@@ -37,15 +37,25 @@ EXACT_KERNEL_LINES = ('exact', 'start')
 def first_order_of_its_own(start, cycle):
     """The order in the interaction at which cycle n of every scheme first differs from the exact self-energy: n + 2
     from (HF), n + 1 from (H)."""
-    if start not in STARTS:
-        raise ValueError(f"unknown start {start!r}: choose 'HF' or 'H'")
+    _known_start(start)
     _positive('cycle', cycle)
     return cycle + (2 if start == 'HF' else 1)
+
+
+def _known_start(start):
+    if start not in STARTS:
+        raise ValueError(f"unknown start {start!r}: choose 'HF' or 'H'")
 
 
 def _positive(name, value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f'{name} must be a positive integer, got {value!r}')
+
+
+def _within(name, value, largest):
+    _positive(name, value)
+    if value > largest:
+        raise ValueError(f'{name} = {value} lies outside the catalogue (1 .. {largest})')
 
 
 @dataclass
@@ -66,20 +76,38 @@ class Catalogue:
     kernel_sets: dict = field(default_factory=dict)
     exact_kernels: dict = field(default_factory=dict)
 
+    def _sigma_key(self, start, scheme, cycle):
+        """The key of one scheme's set at one cycle. Refused: a start, scheme or cycle outside the catalogue."""
+        _known_start(start)
+        if scheme not in SCHEMES:
+            raise ValueError(f'unknown scheme {scheme!r}: choose one of {SCHEMES} (the catalogue runs the '
+                             f"cycle-based scheme as 'cb')")
+        _within('cycle', cycle, self.cycles)
+        return start, scheme, cycle
+
     def ids(self, start, scheme, cycle, order):
-        """The identifiers of Sigma^(n) - Sigma^(0) of one scheme at one order in the interaction, a set."""
-        return {i for i in self.sigma_sets[(start, scheme, cycle)] if len(self.sigma[i][3]) == order}
+        """The identifiers of Sigma^(n) - Sigma^(0) of one scheme at one order in the interaction, a set. Refused: a
+        start, scheme or cycle outside the catalogue."""
+        return {i for i in self.sigma_sets[self._sigma_key(start, scheme, cycle)] if len(self.sigma[i][3]) == order}
 
     def exact_ids(self, start, order):
-        """The identifiers of the exact self-energy at one order in the interaction, a set."""
+        """The identifiers of the exact self-energy at one order in the interaction, a set. Refused: an unknown
+        start."""
+        _known_start(start)
         return {i for i in self.exact_sets[start] if len(self.sigma[i][3]) == order}
 
     def as_sum(self, start, scheme, cycle):
-        """Sigma^(n) - Sigma^(0) of one scheme as a graph.Sum."""
-        return Sum(2, {self.sigma[i]: c for i, c in self.sigma_sets[(start, scheme, cycle)].items()})
+        """Sigma^(n) - Sigma^(0) of one scheme as a graph.Sum. Refused as in ids."""
+        return Sum(2, {self.sigma[i]: c for i, c in self.sigma_sets[self._sigma_key(start, scheme, cycle)].items()})
 
     def kernel_sum(self, route, start, line, n):
-        """The kernel K_n of one route as a graph.Sum."""
+        """The kernel K_n of one route as a graph.Sum. Refused: a route, start, line or n outside the catalogue."""
+        _known_start(start)
+        if route not in ROUTES:
+            raise ValueError(f'unknown route {route!r}: choose one of {ROUTES}')
+        if line not in KERNEL_LINES:
+            raise ValueError(f'unknown line {line!r}: choose one of {KERNEL_LINES}')
+        _within('n', n, self.cycles)
         return Sum(4, {self.kernels[i]: c for i, c in self.kernel_sets[(route, start, line, n)].items()})
 
 

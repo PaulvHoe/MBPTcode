@@ -17,7 +17,9 @@ Sigma_H and Sigma_x take the Hermitian part of a line's density (test_hedin_clos
 residual R(lambda) = D(lambda) - sum_(k=2..4) lambda^k E_k is fitted over the four couplings as
 R(lambda) = sum_(j=0..3) delta_(K0+j) lambda^(K0+j), so that delta_k is the backend's deviation from the sets at v^k.
 A delta is given per column as its largest element relative to the largest |E_k| of its part (the static part, or the
-points together), or to the reference named below where E_k vanishes, or absolute where both vanish.
+points together), to the other part's where its own part of E_k vanishes (cycle 1's static part, the scheme
+difference's at v^4: in Ha they met a relative bar of 0.2 to 0.7 before the review of 2026-12-21), to the reference
+named below where E_k vanishes, and absolute where all vanish.
 
 The quantities, their order K0 and their grids (box/m_boson):
 - cycle 1's Sigma^(1) - Sigma^(0) (SG-I/L's run, every scheme's), K0 = 2 (exact at v^2, its first order of its own at
@@ -34,17 +36,24 @@ The checks, at v^K0 and v^(K0+1) of every quantity:
 2. The sets: every delta at the last grid (12/1024, and the boson step's grid), in every column, lies SET_MARGIN below
    the smallest diagram of the quantity at that order on the molecule (relative as the delta: at least 0.14 on H2 and
    0.21 on H4, every diagram seen on both). A missing or extra diagram would leave a delta of about its own size at
-   every grid (the step-6 note's criterion), and with check 3 the limit lies SET_MARGIN times GAIN below it.
+   every grid (the step-6 note's criterion), and with check 3 the limit lies SET_MARGIN times GAIN below it. H2 cannot
+   tell a diagram from its reversal (its Sigma is diagonal by symmetry), so a set with a dynamic diagram swapped for
+   its reversal passes on H2. On H4 each such swap in these sets moves E_k by 0.040 to 6.4 of the scale and fails
+   check 2, or check 3 where it lies below check 2's bar (planted in the review of 2026-12-21). The static part
+   enters symmetrized, so neither molecule sees a static swap, which the orders test checks. Cycle 1 at v^3, which
+   check 3 leaves out, has the bar CYCLE1_V3_TOL in place of the margin.
 3. The grids: at every point n <= 8 the delta falls along the box (m_boson for cycle 1) at a rate p in RATE, from the
    last three grids (delta = delta_inf + A g^-p, g the varied parameter), and its limit delta_inf by two Richardson
-   steps (the terms g^-3 and g^-4) lies GAIN below the last grid's, over those points. The box's error approaches its
-   rate 3 from below (H4 at v^4: 2.0 at the boxes 32 to 72, 2.4 at 48 to 108), where the two steps undercorrect and
-   the limit errs high. Not for cycle 1 at v^3, whose limit is the fit's floor (the v^6 coefficient times the third
-   elementary symmetric polynomial of the couplings, 2.3e-4), nor for the scheme difference at v^3, which the boson
-   grid sets (check 4).
+   steps (the terms g^-3 and g^-4) lies GAIN below the delta at the largest of them (72/256 on H2, 108/256 on H4,
+   12/1024 for cycle 1), over those points. The box's error approaches its rate 3 from below (H4 at v^4: 2.0 at the
+   boxes 32 to 72, 2.4 at 48 to 108), where the two steps undercorrect and the limit errs high. Not for cycle 1 at
+   v^3, whose limit is the fit's floor (the v^6 coefficient times the third elementary symmetric polynomial of the
+   couplings, 2.3e-4), nor for the scheme difference at v^3, which the boson grid sets (check 4).
 4. The boson grid: at the largest box, from m_boson 256 to 512, the static part of both cycle differences at v^3 and
-   v^4 and the scheme difference at v^3 at the points n <= 8 fall by more than BOSON_GAIN.
-5. The runs: no numerical flag, beta and mu the same in every run within SAME_BETA.
+   v^4 and the scheme difference at v^3 at the points n <= 8 fall by more than BOSON_GAIN. A part zero to rounding
+   (below VANISHING in Ha at the largest box, the scheme difference's static part at v^4) is skipped.
+5. The runs: no numerical flag, beta and mu the same in every run within SAME_BETA, beta relative to its value and
+   mu in Ha (measured: beta's spread 1.4e-14 at 44.85 on H2 and 3.6e-14 to 5.7e-14 at 60.93 on H4, mu's 3.3e-16).
 
 Measured on one thread, H2 here (32 s with the imports, 31 s of it the 48 backend runs, 0.13 GB) and H4 in the slow
 file (235 s of backend runs in four pieces of one coupling each, 0.36 GB a piece): the delta at the last grid and after
@@ -64,8 +73,8 @@ the two steps, the largest over the points n <= 8, the rates there, and the smal
 Along m_boson (check 4) the static part falls from 1.1e-5 to 1.8e-7 at v^3 and from 1.6e-5 to 2.2e-6 at v^4 on H2,
 from 1.1e-4 to 2.3e-5 and from 1.3e-4 to 2.0e-5 on H4, the scheme difference at v^3 from 1.4e-5 to 1.6e-6 (H2) and
 from 6.9e-5 to 7.0e-6 (H4). Without a deviation one order down (check 1) the fits leave at most 3.7e-8. The H4 values
-equal the step-6 note's section 8.4 at the same grids. The note goes further at cycle 3 on larger grids (ADA jobs
-1002669 and 1003229), which belongs to the heavy tier (TEST_PLAN section 11) and is not a test here.
+of cycle 2 equal the step-6 note's section 8.4 at the same grids. The note goes further at cycle 3 on larger grids
+(ADA jobs 1002669 and 1003229), which belongs to the heavy tier (TEST_PLAN section 11) and is not a test here.
 """
 import sys
 import time
@@ -102,8 +111,12 @@ SET_MARGIN = 5.0
 RATE = (2.0, 4.5)
 GAIN = 3.0
 BOSON_GAIN = 3.0
+#: beta's spread over the runs relative to beta, and mu's in Ha (check 5)
 SAME_BETA = 1e-10
-#: a scale below this counts as vanishing, and a delta against it is absolute
+#: cycle 1's delta at v^3 at its last grid, where check 3 stops at the fit's floor (measured 5.4e-6 on H2, 9.0e-6 on
+#: H4), in place of check 2's set margin of 0.66 (review M3, B3)
+CYCLE1_V3_TOL = 1e-4
+#: a scale below this counts as vanishing (Ha), and a delta against it is absolute
 VANISHING = 1e-12
 
 
@@ -160,9 +173,16 @@ def columns(a):
 
 
 def part_scale(E):
-    """Per column, the largest |E| of its part: the static part's, and for every point the largest over the points."""
+    """Per column, the largest |E| of its part: the static part's, and for every point the largest over the points. A
+    part whose E vanishes takes the other part's (cycle 1's static part, the scheme difference's at v^4), so that its
+    delta is relative as well (review M3, B3: in Ha it met a relative bar of 0.2 to 0.7)."""
     c = columns(E)
-    return np.concatenate([c[:1], np.full(len(c) - 1, c[1:].max())])
+    static, points = c[0], c[1:].max()
+    if static <= VANISHING:
+        static = points
+    elif points <= VANISHING:
+        points = static
+    return np.concatenate([[static], np.full(len(c) - 1, points)])
 
 
 def relative(values, scale):
@@ -290,14 +310,16 @@ def check_quantity(q, values):
     for j, k in enumerate((q.K0, q.K0 + 1)):
         sc, smallest = q.scale(values, k)
         last = relative(columns(deltas[q.last][j]), sc)
-        ok &= check(np.nanmax(last) < smallest / SET_MARGIN, f'2. {q.label}, v^{k}: the sets',
+        floor = q.varied == 'm_boson' and k == q.K0 + 1
+        bar = min(smallest / SET_MARGIN, CYCLE1_V3_TOL) if floor else smallest / SET_MARGIN
+        ok &= check(np.nanmax(last) < bar, f'2. {q.label}, v^{k}: the sets',
                     f'delta at {q.last[0]}/{q.last[1]} at most {np.nanmax(last):.1e}, smallest diagram '
-                    f'{smallest:.2f}, margin {SET_MARGIN:.0f}')
+                    f'{smallest:.2f}, margin {SET_MARGIN:.0f}, bar {bar:.1e}')
         g3 = q.family[-1]
         v1, v2, v3 = (g[0] if q.varied == 'box' else g[1] for g in q.family[-3:])
         d1, d2, d3 = (deltas[g][j] for g in q.family[-3:])
         boson_set = q.reference is not None and k == q.K0
-        if not boson_set and not (q.varied == 'm_boson' and k == q.K0 + 1):
+        if not boson_set and not floor:
             p = rate(d1, d2, d3, v1, v2, v3)[inside]
             limit = relative(columns(two_steps(d1, d2, d3, v1, v2, v3)), sc)[inside]
             at3 = relative(columns(d3), sc)[inside]
@@ -309,7 +331,7 @@ def check_quantity(q, values):
             cols = inside if boson_set else np.array([0])
             coarse = relative(columns(deltas[q.family[-1]][j]), sc)[cols].max()
             fine = relative(columns(deltas[q.last][j]), sc)[cols].max()
-            if coarse > VANISHING:
+            if columns(deltas[q.family[-1]][j])[cols].max() > VANISHING:  # in Ha: a part zero to rounding is skipped
                 part = 'points' if boson_set else 'static part'
                 ok &= check(fine * BOSON_GAIN < coarse, f'4. {q.label}, v^{k}: the {part} along m_boson',
                             f'{coarse:.1e} at {q.family[-1][0]}/{q.family[-1][1]}, {fine:.1e} at '

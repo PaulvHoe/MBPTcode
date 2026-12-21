@@ -31,7 +31,9 @@ catalogue is built through v^4 (cycles 1 to 3, kernels through v^3). The checks:
    and one node for each point, the same on a second call, and a document holds one picture for each item. The check
    finds a point moved onto a line, a point moved onto another and a line left out.
 7. Refusals: the catalogue's orders and cycles, differences and drops outside the catalogue, an unknown start, a
-   drawing of a vertex (three slots), the reversal of a kernel's diagram.
+   drawing of a vertex (three slots), the reversal of a kernel's diagram, and as ValueErrors (bare KeyErrors before
+   the review of 2026-12-21) the lookups of an unknown start, scheme ('cb_gw' for the catalogue's 'cb'), route or
+   line, and of a cycle outside the catalogue.
 
 The catalogue through v^5 (cycle 3 at v^5, kernels through v^4, 27 s and 0.78 GB on one thread), the cycle-based I/L
 route and SG-Gamma/W with lag=False against it at v^5, and its 3911 drawings are measured outside this test
@@ -272,6 +274,15 @@ def check_refusals(cat):
         'cycle 0': lambda: first_order_of_its_own('HF', 0),
         'drawing of a vertex': lambda: layout(vertex),
         "reversal of a kernel's diagram": lambda: reverse(cat.kernels['K2.0001']),
+        "ids of 'cb_gw'": lambda: cat.ids('HF', 'cb_gw', 1, 3),
+        "drops of 'cb_gw'": lambda: dropped(cat, 'HF', 'cb_gw', 1, 3),
+        "differences from 'X' at v^3": lambda: differences(cat, 'X', 1, 3),
+        "exact ids from 'X'": lambda: cat.exact_ids('X', 3),
+        'ids at cycle 4': lambda: cat.ids('HF', 'sg_il', 4, 3),
+        "sum from 'X'": lambda: cat.as_sum('X', 'sg_il', 1),
+        "kernel of route 'cb'": lambda: cat.kernel_sum('cb', 'HF', 'start', 1),
+        "kernel at line 'exact'": lambda: cat.kernel_sum('gw', 'HF', 'exact', 1),
+        'kernel K_4': lambda: cat.kernel_sum('gw', 'HF', 'start', 4),
     }
     taken = [name for name, f in cases.items() if not refused(f)]
     return check(not taken, '7. refusals', f'taken {taken}')
