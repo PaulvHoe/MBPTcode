@@ -14,18 +14,24 @@ couplings LAMBDAS:
    Reference density D_HF, ends on the levels eps to the SCF tolerance (HEDIN_SCF_TOL) and raises no numerical flag
    (in particular not 'hedin_start_off_reference').
 2. Cold start: the same System without its Reference, whose SCF begins from the aufbau density of h_lambda, ends on
-   eps to the same bar, without a flag.
+   eps to the same bar, without a flag. Left out (COLD_LEFT_OUT): N2/STO-3G at lambda = 1, the System itself, whose
+   SCF from the aufbau density of h (the core-Hamiltonian guess) ends on another stationary point, 0.37 Ha off eps
+   and with the point group broken, with and without symmetry. The check prints its miss.
 3. Fock: the backend's Fock matrix of the System at lambda, at D_HF, is f to rounding.
 4. Level spaces: the start's orbitals at lambda span the same spaces as at lambda = 1, level by level (a level holds
    the levels of eps within LEVEL_GROUP of each other). Within a degenerate level they rotate from one lambda to
-   the next (the 2p levels of He/cc-pVDZ and Ne/6-31G, Li's 2p pair in LiH), so a comparison over lambda (E2's
-   coefficients) must use quantities that do not depend on that rotation, or rotate back to the System's basis.
+   the next (the 2p levels of He/cc-pVDZ and Ne/6-31G, Li's 2p pair in LiH, N2's pi pairs), so a comparison over
+   lambda (E2's coefficients) must use quantities that do not depend on that rotation, or rotate back to the
+   System's basis.
 5. The factor cut: with the backend's cut of the response factors (hedin.factor_cut = CUT, relative to the largest
    eigenvalue of their Gram matrix), the start at lambda keeps as many factors as at lambda = 1, and their
    integrals, rotated back to the System's basis, are lambda times those at lambda = 1 to rounding. The cut removes
-   factors on at least one system, so the check is not empty (it removes some on five: H4, He, LiH, H2O and Ne).
+   factors on at least one system, so the check is not empty (it removes some on six: H4, He, LiH, H2O, Ne and
+   N2).
 6. lambda = 1 gives the System's h and B bit for bit, mp_system(system, lam) equals MPScaling(system).at(lam) bit for
-   bit, and a numpy float is taken as the same coupling.
+   bit, a numpy float is taken as the same coupling, and the System at every lambda carries the System's irreps
+   (on N2/STO-3G with symmetry, for the backend's cost lever 4, which MPScaling.at dropped before the review of
+   2026-12-21).
 7. The pitfall of TEST_PLAN section 10: System.scaled(lambda) (v -> lambda v), whose start reruns with lambda, misses
    eps by more than SCALED_MIN at every lambda < 1, so check 1 tells the two scalings apart.
 8. Refusals: a System in spin orbitals (spin = 1), and lambda at 0, below 0, not finite, complex, a bool or not a
@@ -34,7 +40,7 @@ couplings LAMBDAS:
 Systems: the Hubbard dimer at t = 1 and U = 2 with site energies (0, 0.3), and at U = 4 at half filling (both spin
 adapted), and on pyscf's RHF at conv_tol 1e-13 (geometries in bohr) H2/STO-3G and H2/6-31G at a bond of 1.4, linear
 H4/STO-3G at a spacing of 1.4, He/cc-pVDZ, LiH/STO-3G at 3.0, H2O/STO-3G with its O 1s frozen (from_pyscf's ncore =
-1) and Ne/6-31G.
+1), Ne/6-31G, and N2/STO-3G at a bond of 2.07 with pyscf's symmetry on (D2h's irreps).
 
 Measured on one thread (2.1 s with the imports, 0.14 GB), over all systems and couplings:
 
@@ -82,10 +88,14 @@ PROJECTOR_TOL = 1e-10
 CUT = 1e-4
 #: the least miss (Ha) of System.scaled's levels at lambda < 1 in check 7
 SCALED_MIN = 1e-2
+#: (system, lambda) left out of check 2, where the System at lambda is the System itself and the aufbau density of h
+#: (the core-Hamiltonian guess) leads the SCF to another stationary point: N2/STO-3G's ends 0.37 Ha off eps, with and
+#: without symmetry, and breaks the point group (2026-12-21)
+COLD_LEFT_OUT = (('N2/STO-3G, with symmetry', 1.0),)
 
 
-def molecule(atom, basis, ncore=0):
-    mf = scf.RHF(gto.M(atom=atom, basis=basis, unit='Bohr', verbose=0))
+def molecule(atom, basis, ncore=0, symmetry=False):
+    mf = scf.RHF(gto.M(atom=atom, basis=basis, unit='Bohr', symmetry=symmetry, verbose=0))
     mf.conv_tol, mf.conv_tol_grad = 1e-13, 1e-10
     mf.run()
     return from_pyscf(mf, name=f'{atom} {basis}', spin_adapted=True, ncore=ncore)
@@ -102,7 +112,13 @@ def systems():
         'LiH/STO-3G': molecule('Li 0 0 0; H 0 0 3.0', 'sto-3g'),
         'H2O/STO-3G, O 1s frozen': molecule('O 0 0 0; H 0 1.4305 1.1093; H 0 -1.4305 1.1093', 'sto-3g', ncore=1),
         'Ne/6-31G': molecule('Ne 0 0 0', '6-31g'),
+        'N2/STO-3G, with symmetry': molecule('N 0 0 0; N 0 0 2.07', 'sto-3g', symmetry=True),
     }
+
+
+def same_irreps(a, b):
+    """Both systems without irreps, or both with the same."""
+    return (a.irreps is None) == (b.irreps is None) and (a.irreps is None or np.array_equal(a.irreps, b.irreps))
 
 
 def hf_start(system, numerics=None):
@@ -133,21 +149,27 @@ def in_system_basis(start, line):
 
 def check_levels(cases):
     """1. and 2.: the HF start at lambda from D_HF and from the aufbau density of h_lambda ends on eps."""
-    worst, worst_cold, iters, iters_cold, flagged = 0.0, 0.0, set(), set(), []
+    worst, worst_cold, iters, iters_cold, flagged, left_out = 0.0, 0.0, set(), set(), [], []
     for name, mp in cases.items():
         for lam in LAMBDAS:
             s = mp.at(lam)
             line, flags = hf_start(s)
-            cold, flags_cold = hf_start(System(s.h, s.B, s.nelec, s.name, s.spin, None))
             worst = max(worst, np.abs(line.e - mp.levels).max())
-            worst_cold = max(worst_cold, np.abs(cold.e - mp.levels).max())
             iters.add(line.iterations)
+            flagged += [(name, lam, f) for f in flags]
+            cold, flags_cold = hf_start(System(s.h, s.B, s.nelec, s.name, s.spin, None, irreps=s.irreps))
+            miss = np.abs(cold.e - mp.levels).max()
+            if (name, lam) in COLD_LEFT_OUT:
+                left_out.append(f'{name} at lambda = {lam:g} {miss:.2f} Ha')
+                continue
+            worst_cold = max(worst_cold, miss)
             iters_cold.add(cold.iterations)
-            flagged += [(name, lam, f) for f in flags + flags_cold]
+            flagged += [(name, lam, f) for f in flags_cold]
     ok = check(worst <= LEVEL_TOL and not flagged, '1. levels of the HF start from D_HF',
                f'max |e - eps| {worst:.1e} Ha, iterations {sorted(iters)}, bar {LEVEL_TOL:g}, flags {flagged[:3]}')
     ok &= check(worst_cold <= LEVEL_TOL, '2. levels of the HF start from the aufbau density of h_lambda',
-                f'max |e - eps| {worst_cold:.1e} Ha, iterations {min(iters_cold)} to {max(iters_cold)}')
+                f'max |e - eps| {worst_cold:.1e} Ha, iterations {min(iters_cold)} to {max(iters_cold)}, left out '
+                f'(COLD_LEFT_OUT) {left_out}')
     return ok
 
 
@@ -198,15 +220,20 @@ def check_factor_cut(cases):
 
 
 def check_bits(cases):
-    """6.: lambda = 1 is the System itself, and the helper and a numpy float give the same System."""
-    ok = True
+    """6.: lambda = 1 is the System itself, the helper and a numpy float give the same System, and every System at
+    lambda keeps the System's irreps."""
+    ok, irreps = True, []
     for name, mp in cases.items():
         s1 = mp.at(1.0)
         ok &= np.array_equal(s1.h, mp.system.h) and np.array_equal(s1.B, mp.system.B)
         a, b, c = mp.at(0.35), mp_system(mp.system, 0.35), mp.at(np.float64(0.35))
         ok &= all(np.array_equal(a.h, x.h) and np.array_equal(a.B, x.B) for x in (b, c))
         ok &= a.spin == 2 and a.nelec == mp.system.nelec and a.norb == mp.system.norb
-    return check(ok, '6. lambda = 1 is the System bit for bit, mp_system and numpy floats agree')
+        ok &= all(same_irreps(mp.at(lam), mp.system) for lam in LAMBDAS)
+        if mp.system.irreps is not None:
+            irreps.append(name)
+    return check(ok and irreps, '6. lambda = 1 is the System bit for bit, mp_system and numpy floats agree, the '
+                 'irreps pass on', f'systems with irreps {irreps}')
 
 
 def check_scaled_contrast(cases):

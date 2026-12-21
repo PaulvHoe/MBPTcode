@@ -65,7 +65,9 @@ class MPScaling:
 
     def at(self, lam):
         """The System at coupling lam, a real number above 0: h_lam = h + (1 - lam) v_HF[D_HF] and B_lam =
-        sqrt(lam) B, with the Reference (D_HF, eps). At lam = 1 its h and B are the System's own, bit for bit."""
+        sqrt(lam) B, with the Reference (D_HF, eps) and the System's irreps (where pyscf ran with symmetry: h_lam and
+        B_lam keep them, since v_HF[D_HF] is built from orbitals of one irrep each). At lam = 1 its h and B are the
+        System's own, bit for bit."""
         if isinstance(lam, (bool, np.bool_)) or not isinstance(lam, numbers.Real):
             raise ValueError(f'lam = {lam!r}: the coupling must be a real number above 0 (real Coulomb factors '
                              f'sqrt(lam) B)')
@@ -75,7 +77,7 @@ class MPScaling:
                              f'sqrt(lam) B, and at lam = 0 no interaction)')
         s = self.system
         return spatial(s.h + (1.0 - lam) * self.potential, np.sqrt(lam) * s.B, s.nelec,
-                       f'{s.name}, MP lambda = {lam:.12g}', Reference(self.density, self.levels))
+                       f'{s.name}, MP lambda = {lam:.12g}', Reference(self.density, self.levels), irreps=s.irreps)
 
 
 def mp_system(system, lam, numerics=None):
