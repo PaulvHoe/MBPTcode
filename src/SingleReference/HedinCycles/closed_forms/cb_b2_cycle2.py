@@ -50,19 +50,24 @@ E -+ (Omega_V + Omega_T). Under 'ph' only A. With response 'L0' the Omega_S are 
 the quasiparticle line.
 
 Spin. Closed shells in spatial orbitals (s = 2) with singlet bosons, as `sg_il_cycle2`, and MBPTcode's singlet static
-kernel. Cost as SG-I/L's: N1 = n (1 + n_S) closure poles, n_S = n_o n_v for either kernel. The full residue matrices
-(`sigma_c`) are for small systems; the IP panel takes the one-orbital path (`sigma_c_diagonal`, `quasiparticle`).
+kernel. The closure has N1 = n (1 + n_S) poles, n_S = n_o n_v for either kernel. The full residue matrices (`sigma_c`)
+hold N1^2 numbers and are for small systems and the checks. The quasiparticles take the diagonal elements alone, which
+`cb_b2_rows` makes from the closure's structure at n^2 n_S^3 (kernel 'L1') or n^3 n_S^2 ('L0') operations for a whole
+list of orbitals (`sigma_c_diagonals`, `quasiparticles`, and for one orbital `sigma_c_diagonal`, `quasiparticle`).
 
 The root. Sigma^(2) - Sigma^(0) has negative residues: Sigma_A and Sigma_B close with different ends, so a pp residue
 is no square. Its quasiparticle root can then carry Z > 1, which the house rule (Z in (0, 1], `quasiparticle_weight`)
-rejects for a satellite. `quasiparticle` takes the root of largest Z in (1, CLOSED_FORMS_Z_MAX] within HEDIN_QP_WINDOW
-of the level where there is one, and the house rule's root otherwise (`paired_root` with z_max). Cycle 1's levels
-(`cycle1_levels`) keep the house rule, as milestone 2's roots do.
+rejects for a satellite. `quasiparticle` keeps the house rule's root where that carries at least half the weight
+(QP_WINDOW_Z_MIN), and otherwise takes the root of largest Z in (1, CLOSED_FORMS_Z_MAX] within HEDIN_QP_WINDOW of the
+level where there is one (`paired_root` with z_max). Cycle 1's levels (`cycle1_levels`) keep the house rule, as
+milestone 2's roots do.
 """
+from functools import cached_property
+
 import numpy as np
 
-from src.Base.numerics.constants import (CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_POLE_MERGE,
-                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_Z_MAX)
+from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_Z_MAX
+from src.SingleReference.HedinCycles.closed_forms.cb_b2_rows import DiagonalRows, snap
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (Blocks, PairedPoleSum, SGILCycle2,
                                                                        casida_from_matrices, gap_check, paired_root)
@@ -104,13 +109,13 @@ def cycle1_levels(start):
     problem), by `paired_root`'s house rule: the root of largest weight Z in (0, 1], or where no root has one, the
     root nearest the level (its plain branch). An orbital with no real root at all (NaN) keeps its start level (kept
     True, Z NaN), as the paper's sequence keeps the HF energy."""
-    sig = CBB2Cycle2(start, kernel='L1', response='TDHF', vertex='dyn').sigma1()
+    c = CBB2Cycle2(start, kernel='L1', response='TDHF', vertex='dyn')
     none = np.zeros(0, dtype=complex)
     levels, Z = np.array(start.e, dtype=float), np.full(start.N, np.nan)
     kept = np.zeros(start.N, dtype=bool)
     for p in range(start.N):
-        _, poles, res = sig.element(p)
-        root = paired_root(p, float(start.e[p]), PairedPoleSum(np.zeros((1, 1)), poles, res[:, None, None],
+        res = c.Cb[p] * c.C[:, p]                                           # the pp element of `sigma1`
+        root = paired_root(p, float(start.e[p]), PairedPoleSum(np.zeros((1, 1)), c.D, res[:, None, None],
                                                                (none, none, none)))
         if np.isfinite(root.energy):
             levels[p], Z[p] = root.energy, root.weight
@@ -134,14 +139,6 @@ class PairedPoleMatrix(PoleSum):
         a, b, A = self.pairs
         w = 1.0 / ((z[..., None] - a) * (z[..., None] - b))
         return super().__call__(z) + np.einsum('...j,jpq->...pq', w, A)
-
-
-def snap(a, b):
-    """b with the ends closer than CLOSED_FORMS_POLE_MERGE to a set onto a: the exact confluences of the
-    quasiparticle closure (E_m - w_nu = D_k where the response's boson is a boson of the kernel at the same level),
-    which rounding splits, as double poles."""
-    a, b = np.asarray(a, dtype=complex), np.asarray(b, dtype=complex)
-    return np.where(np.abs(a - b) <= CLOSED_FORMS_POLE_MERGE, a, b)
 
 
 class CBB2Cycle2(SGILCycle2):
@@ -345,7 +342,10 @@ class CBB2Cycle2(SGILCycle2):
     # ------------------------------------------------------------------------------------- closure
     def _upfold(self):
         """The legs' satellites (D, Cb, C) of the kernel's bosons at the levels, and the closure (E, R, L, f): the
-        eigenpairs of H~ in closed form (closure 'qp', module docstring) or of SG-I/L's H1 ('dyson')."""
+        eigenpairs of H~ in closed form (closure 'qp', module docstring) or of SG-I/L's H1 ('dyson'). For 'qp' they are
+        held as Rb (n, n, n_S), Rb_t,(rV) = Cb_t,(rV) / (D_rV - eps~_t), and R and L are built from it when first asked
+        for. A satellite within CLOSED_FORMS_CONFLUENT_GAP of a level it couples to has no such ratio: it is zero there
+        and the pair (t, r, V) goes to closure_pairs, which the one-orbital path keeps whole and R and L refuse."""
         if self.closure == 'dyson':
             super()._upfold()
             return
@@ -361,19 +361,33 @@ class CBB2Cycle2(SGILCycle2):
         gap = self.D[None, :] - e[:, None]                                          # D_y - eps~_t
         size = np.abs(self.Cb)
         coupled = size > CLOSED_FORMS_RANK_TOL * size.max(initial=0.0)              # rounding couples nothing
-        gap_check(gap[coupled], 'a satellite of the outgoing leg at a level of the closure line')
-        Rb = np.divide(self.Cb, gap, out=np.zeros(gap.shape, dtype=np.result_type(self.Cb, gap)), where=coupled)
-        dt = np.result_type(Rb, self.D, float)
-        R, L = np.eye(N1, dtype=dt), np.eye(N1, dtype=dt)
-        R[:n, n:] = Rb
-        L[n:, :n] = -Rb.T
-        self.E = np.concatenate([e, self.D]).astype(dt)
-        self.R, self.L = R, L
+        near = coupled & (np.abs(gap) < CLOSED_FORMS_CONFLUENT_GAP)
+        Rb = np.divide(self.Cb, gap, out=np.zeros(gap.shape, dtype=np.result_type(self.Cb, gap)), where=coupled & ~near)
+        self.Rb = Rb.reshape(n, n, nS)
+        self.closure_pairs = np.nonzero(near.reshape(n, n, nS))
+        self.closure_gaps = gap[near]
+        self.E = np.concatenate([e, self.D]).astype(np.result_type(Rb, self.D, float))
         self.f = np.concatenate([e < self.mu, np.repeat(hole, nS)]).astype(float)
         self.n_complex = int(np.sum(np.abs(self.E.imag) > 0))
         self.H1 = None
-        size = np.abs(R[:n]).max(axis=0)
+        size = np.concatenate([np.ones(n), np.abs(Rb).max(axis=0)])
         self.bright = size > CLOSED_FORMS_RANK_TOL * size.max()
+
+    @cached_property
+    def R(self):
+        """The closure's right eigenvectors as columns (N1, N1), for the full residue matrices and the checks."""
+        gap_check(self.closure_gaps, 'a satellite of the outgoing leg at a level of the closure line')
+        R = np.eye(self.N1, dtype=self.E.dtype)
+        R[:self.n, self.n:] = self.Rb.reshape(self.n, -1)
+        return R
+
+    @cached_property
+    def L(self):
+        """The closure's left eigenvectors as columns (N1, N1), L^T R = 1."""
+        gap_check(self.closure_gaps, 'a satellite of the outgoing leg at a level of the closure line')
+        L = np.eye(self.N1, dtype=self.E.dtype)
+        L[self.n:, :self.n] = -self.Rb.reshape(self.n, -1).T
+        return L
 
     def sigma_hf_change(self, hermitian=True):
         """Sigma_HF[G~] - Sigma_HF[G^(0)] = 0: G~ has the start's density. With closure 'dyson', SG-I/L's change on
@@ -573,128 +587,24 @@ class CBB2Cycle2(SGILCycle2):
         sc = self.sigma_c()
         return PairedPoleMatrix(self.sigma_hf_change(hermitian), sc.poles, sc.residues, sc.pairs)
 
-    def sigma_c_diagonal(self, p, return_counts=False, parts=None):
-        """The pp element of Sigma^(2) - Sigma^(0) as (poles, residues, pairs), without the full residue matrices,
-        as SGILCycle2.sigma_c_diagonal (the Coulomb ends (pt|..) for the factors, the pieces of H at +-Omega_S rank one
-        in the end, the two-boson poles summed in closed form, near-confluent pairs E_m - w_nu = D_k kept whole as
-        pair terms), with the response's poles and the kernel's bosons apart. parts as in sigma_c."""
+    def sigma_c_diagonals(self, ps, parts=None):
+        """The pp elements of Sigma^(2) - Sigma^(0) for the orbitals ps, [(poles, residues, pairs, counts)], without the
+        closure's eigenvectors or the full residue matrices (`cb_b2_rows.DiagonalRows`). They share every step but the
+        last, so a list costs about what one orbital does. pairs = (a, b, A) are the pair terms A / ((z - a)(z - b)) of
+        near-confluent poles, and counts the residues 'listed', those 'kept', the 'pairs' and their 'kinds'
+        (cb_b2_rows). parts as in sigma_c. With closure 'dyson' each element is SG-I/L's
+        (`SGILCycle2.sigma_c_diagonal`), for its response 'TDHF' alone."""
         parts = self.parts if parts is None else tuple(parts)
-        bc = self._bc(parts)
-        two = self.inner_kernel and 'c' in bc
-        n, nS, N1, E, f, R, L = self.n, self.nS, self.N1, self.E, self.f, self.R, self.L
-        o, v, Om, D = self.o, self.v, self.Om, self.D
-        sOm, nSs = self.sOm, len(self.sOm)
-        Rn = R[:n]
-        Cp = self.C.reshape(n, nS, n)[:, :, p]                                     # [r, V] = C_((rV), p)
-        ends = self.eri[p].astype(complex)                                          # [t] = (pt|..)
-        cp, cm = self.proj_seed(ends)                                               # (t, S)
-        pos, res = [], []
-        pairs = ([], [], [])                                                        # (a, b, A) of the pair terms
-        acc = np.zeros(n * nS, dtype=complex)                                       # F3 coefficients [k]
-        Pm0 = Ppt0 = None
-        if bc:
-            # H_inf: the ends with Dr = 0, its bare PP block left out (Sigma_x's)
-            lin0, Pm0, Ppt0 = self._linear(np.zeros_like(ends), ends, bc)
-            chunk = max(1, int(5e6 // (n * N1)))                                  # about 80 MB of Y
-            for first in range(0, N1, chunk):
-                ms = np.arange(first, min(N1, first + chunk))
-                Y = lin0.left(L[:, ms])                                             # (t, m, N1)
-                acc += np.einsum('tm,m,tmk->k', Rn[:, ms], -f[ms], Y[:, :, n:], optimize=True)
-        # the response's poles at +-Omega_S: unit pieces (Dr, W) = (rho+_S, field+_S) and (rho-_S, field-_S)
-        Dr_u = np.concatenate([self.s_rho_plus, self.s_rho_minus]).astype(complex)
-        W_u = np.concatenate([self.s_field_plus, self.s_field_minus]).astype(complex)
-        if bc:
-            linu, Pmu, Pptu = self._linear(Dr_u, W_u, bc)
-        else:
-            linu, Pmu, Pptu = Blocks(n, nS, self.nocc), None, None
-        if 'pp' in parts:
-            linu.pp = np.concatenate([self.s_pp_plus, self.s_pp_minus]).astype(complex)
-        a = Om[:, None] + Om[None, :]
-        if two:
-            gap_check([sOm[S] - a for S in range(nSs)], 'Omega_S of the response against Omega_V + Omega_T')
+        if self.closure == 'qp':
+            return DiagonalRows(self, ps, parts).run()
+        if self.response != 'TDHF' or parts != PARTS['dyn']:
+            raise NotImplementedError("closure 'dyson' has the one-orbital path of SG-I/L: response 'TDHF' under 'dyn'")
+        return [SGILCycle2.sigma_c_diagonal(self, p, return_counts=True) for p in ps]
 
-        def unit(j):
-            fields = {fld: getattr(linu, fld) for fld in Blocks.FIELDS}
-            return Blocks(n, nS, self.nocc, **{fld: None if a is None else a[j:j + 1] for fld, a in fields.items()})
-        nF1 = 0
-        for S in range(nSs):
-            for sign, j, coef in ((1, S, cp[:, S]), (-1, nSs + S, -cm[:, S])):
-                w_nu = sign * sOm[S]
-                c = f - float(w_nu.real < 0)
-                ms = np.flatnonzero((c != 0) & self.bright)
-                if not bc and self.closure == 'qp':
-                    ms = ms[ms < n]
-                if not len(ms):
-                    continue
-                H = unit(j)
-                if two:
-                    H = H + self._two_boson(Pmu[j:j + 1], Pptu[j:j + 1], 1.0 / (w_nu - a), 1.0 / (w_nu + a))
-                Y = H.left(L[:, ms])[0]                                             # (m, N1)
-                wt = c[ms] * (coef @ Rn[:, ms])
-                pos.append(E[ms] - w_nu)
-                nF1 += len(ms)
-                if not bc:
-                    res.append(wt * Y[:, p])
-                    continue
-                den = D[None, :] - E[ms, None] + w_nu
-                YQ = Y[:, n:]
-                near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
-                if near.any():
-                    mi, k = np.nonzero(near)
-                    pairs[0].append(E[ms[mi]] - w_nu)
-                    pairs[1].append(snap(E[ms[mi]] - w_nu, D[k]))
-                    pairs[2].append(wt[mi] * YQ[mi, k] * self.C[k, p])
-                YQd = np.divide(YQ, den, out=np.zeros_like(YQ), where=~near)
-                acc += np.einsum('m,mk->k', wt, YQd)
-                res.append(wt * (Y[:, p] - YQd @ self.C[:, p]))
-        if two:
-            # the two-boson poles at +-(Omega_V + Omega_T), V <= T: their coefficients at the pole
-            wp = 1.0 / (a[None] - sOm[:, None, None])                               # [S, V, T]
-            wm = 1.0 / (a[None] + sOm[:, None, None])
-            Pm_at = (Pm0 + np.einsum('SVT,xS,STV->xTV', wp, cp, Pmu[:nSs], optimize=True)
-                     - np.einsum('SVT,xS,STV->xTV', wm, cm, Pmu[nSs:], optimize=True))
-            Ppt_at = (Ppt0 - np.einsum('SVT,xS,STV->xTV', wm, cp, Pptu[:nSs], optimize=True)
-                      + np.einsum('SVT,xS,STV->xTV', wp, cm, Pptu[nSs:], optimize=True))
-            LQ = L[n:].reshape(n, nS, N1)
-            G = np.einsum('um,Tur->mrT', L[:n], self.tS, optimize=True)            # sum_u L_m,u (ur|T)
-            iu = np.triu_indices(nS)
-            accQ = np.zeros((n, nS), dtype=complex)
-            for sign, rows, kap, Pat in ((1, o, self.kap, Pm_at), (-1, v, self.kapt, Ppt_at)):
-                c = f - float(sign < 0)
-                ms = np.flatnonzero((c != 0) & self.bright)
-                if not len(ms):
-                    continue
-                other = v if sign > 0 else o
-                C = np.einsum('xm,xTV->mTV', Rn[:, ms], Pat, optimize=True)         # [m, T, V]
-                A = np.einsum('rTm,Vr->mVT', LQ[other][:, :, ms], kap[:, other, p], optimize=True)
-                den = E[ms, None, None] - sign * Om[None, None, :] - self.e[rows][None, :, None]   # [m, r, T]
-                Gr = G[ms][:, rows]
-                near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
-                if near.any():
-                    mi, ri, T = np.nonzero(near)
-                    pa = (E[ms[mi], None] - sign * a[:, T].T).ravel()
-                    pairs[0].append(pa)
-                    pairs[1].append(snap(pa, (self.e[rows][ri, None] - sign * Om[None, :]).ravel()))
-                    pairs[2].append((sign * c[ms[mi], None] * C[mi, T, :] * Gr[mi, ri, T][:, None]
-                                     * Cp[rows][ri, :]).ravel())
-                Gd = np.divide(Gr, den, out=np.zeros_like(Gr), where=~near)
-                B = np.einsum('mrT,rV->mTV', Gd, Cp[rows], optimize=True)
-                Q = C * (A.transpose(0, 2, 1) + B)
-                pair = Q + Q.transpose(0, 2, 1) - np.einsum('mV,VT->mVT', np.einsum('mVV->mV', Q), np.eye(nS))
-                pos.append((E[ms, None] - sign * a[iu][None, :]).ravel())
-                res.append((sign * c[ms, None] * pair[:, iu[0], iu[1]]).ravel())
-                nF1 += len(ms) * len(iu[0])
-                accQ[rows] -= sign * np.einsum('m,mTS,mrT->rS', c[ms], C, Gd, optimize=True)
-            acc += accQ.ravel()
-        if bc:
-            pos.append(D)
-            res.append(acc * self.C[:, p])
-        pos = np.concatenate(pos) if pos else np.zeros(0, dtype=complex)
-        res = np.concatenate(res) if res else np.zeros(0, dtype=complex)
-        pairs = tuple(np.concatenate(x) if x else np.zeros(0, dtype=complex) for x in pairs)
-        if return_counts:
-            return pos, res, pairs, {'F1': nF1, 'F3': len(D) if bc else 0, 'pairs': len(pairs[0])}
-        return pos, res, pairs
+    def sigma_c_diagonal(self, p, return_counts=False, parts=None):
+        """sigma_c_diagonals for one orbital p: (poles, residues, pairs), and the counts as a fourth item if asked."""
+        out = self.sigma_c_diagonals([p], parts)[0]
+        return out if return_counts else out[:3]
 
     def sigma_diagonal(self, p, hermitian=True, parts=None):
         """(Sigma^(2) - Sigma^(0))_pp as a 1 x 1 PairedPoleSum: sigma_c_diagonal plus the static HF change (zero on
@@ -703,10 +613,24 @@ class CBB2Cycle2(SGILCycle2):
         static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
         return PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
 
+    def quasiparticles(self, ps, hermitian=True, out=None, parts=None):
+        """[(Root, sigma)] of `quasiparticle` for the orbitals ps from one pass over the response's bosons
+        (`sigma_c_diagonals`). out (a list) receives one dict per orbital."""
+        found = []
+        for p, (pos, res, pairs, _) in zip(ps, self.sigma_c_diagonals(ps, parts)):
+            static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
+            sig = PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
+            note = {}
+            found.append((paired_root(p, float(self.e_hf[p]), sig, out=note, z_max=CLOSED_FORMS_Z_MAX), sig))
+            if out is not None:
+                out.append(note)
+        return found
+
     def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, parts=None):
         """(Root, sigma): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w), e_p the start's (HF) level, by
-        `paired_root` with z_max = CLOSED_FORMS_Z_MAX (module docstring: a root near the level with Z in (1, z_max]
-        wins, since a self-energy with negative residues can carry its quasiparticle at Z > 1; out['z_above_one']
-        tells), and the 1 x 1 PairedPoleSum it was taken on (SGILCycle2.quasiparticle's arguments)."""
+        `paired_root` with z_max = CLOSED_FORMS_Z_MAX (module docstring: where the house rule finds only a satellite, a
+        root near the level with Z in (1, z_max] is the quasiparticle, since a self-energy with negative residues can
+        carry it there; out['z_above_one'] tells), and the 1 x 1 PairedPoleSum it was taken on
+        (SGILCycle2.quasiparticle's arguments)."""
         sig = self.sigma_diagonal(p, hermitian, parts=parts)
         return paired_root(p, float(self.e_hf[p]), sig, scan, out, compress, z_max=CLOSED_FORMS_Z_MAX), sig

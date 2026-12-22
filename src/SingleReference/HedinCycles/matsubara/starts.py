@@ -58,11 +58,13 @@ class StartLine:
 
 
 def hartree(B, D):
-    return np.einsum('Ppq,Prs,sr->pq', B, B, D)
+    """J[D]_pq = sum_P B^P_pq tr(B^P D), the traces first (N_aux N^2 products)."""
+    return np.tensordot(np.tensordot(B, D, axes=([1, 2], [1, 0])), B, axes=1)
 
 
 def exchange(B, D):
-    return np.einsum('Ppr,rs,Psq->pq', B, D, B)
+    """K[D]_pq = sum_P,rs B^P_pr D_rs B^P_sq, B^P D first (N_aux N^3 products)."""
+    return np.tensordot(B @ D, B, axes=([0, 2], [0, 1]))
 
 
 def fock(system, D, start):

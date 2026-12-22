@@ -16,8 +16,9 @@ H(lambda) = f + lambda (H - f) at fixed levels. The checks:
    sum_S [sum_i (p i|S) ((K + K_eff) rho+_S)_iq / (z - eps~_i + Omega_S) + sum_a (p a|S) ((K + K_eff) rho-_S)_aq /
    (z - eps~_a - Omega_S)].
 5. Each of the ten variants at cycle 1's levels: the pole list (with its pair terms, double poles where the response's
-   bosons are the kernel's) against the body form, the one-orbital path against the list's pp element, and the root
-   and weight of the one-orbital path against those of the list's pp element.
+   bosons are the kernel's) against the body form, the diagonal elements of every orbital in one pass
+   (`sigma_c_diagonals`, cb_b2_rows) against the list's, for the whole vertex and for each of its blocks alone, and
+   three orbitals' roots and weights (`quasiparticles`) against those of the list's elements.
 6. Two statements of the derivation: the two-boson coefficients of bare pairs (kernel 'L0') vanish for any ends, and
    P-dyn's vertex blocks as they act (the line block on its side mask) do not change when the seed's fields
    (K + K_eff) rho become K rho.
@@ -32,25 +33,32 @@ H(lambda) = f + lambda (H - f) at fixed levels. The checks:
    on the start's factors (the driver's density-fitting factors replaced by the start's here); and K_eff on a random
    density against A_eff and B_eff (Eq. E7).
 9. cycle1_levels: each level solves w = e_p + Sigma^(1)_c,pp(w) and equals the root of milestone 1's Cycle1.
-10. The root rule: paired_root with z_max 1, CLOSED_FORMS_Z_MAX and 10 on two self-energies with a negative residue,
+10. The root rule: paired_root with z_max 1, CLOSED_FORMS_Z_MAX and 10 on three self-energies with a negative residue,
    against every root of their cubic: the house rule's satellite at z_max 1, and above it the quasiparticle at
-   Z 1.027; a near-tangency's root at Z 3.81 only at z_max 10; out['z_above_one'] as the root kept.
+   Z 1.027; a near-tangency's root at Z 3.81 only at z_max 10; a quasiparticle at Z 0.942 never given up for a
+   near-tangency's root at Z 1.48; out['z_above_one'] as the root kept.
+11. Near-coincident poles in the one-pass diagonal elements, on a bent H4/STO-3G chain without symmetry. With the gap
+   below which a pair of poles stays whole raised from 1e-6 to 0.2 Ha, the four kinds of pair terms of cb_b2_rows
+   occur together, and every element must stay the full list's at the default gap. And with a level moved onto a
+   satellite it couples to, which the full list refuses, the elements against the limit of the full list from both
+   sides, [4 (f(d) + f(-d)) - f(2 d) - f(-2 d)] / 6 with an error of order d^4 (d = 1 mHa).
 
-Measured on one thread (55 s, 0.33 GB at most, 2026-12-21), relative to the largest element compared unless said
+Measured on one thread (56 s, 0.35 GB at most, 2026-12-22), relative to the largest element compared unless said
 otherwise, on linear H4/STO-3G (1.8 Bohr apart), LiH/STO-3G (degenerate pi levels, 144 and 96 pair terms of double
 poles in two variants), H2O/STO-3G and H2O/6-31G at pyscf's exact integrals:
 | check | measured | bar |
 |---|---|---|
-| 1. SG-I/L limit: list, one-orbital path, roots and Z (since the levers of 981f0bd reordered SG-I/L's one-orbital sums) | 0, 7.3e-16, 5.6e-17 | 1e-12 |
-| 2. closure: H~ R = R E, L^T R = 1, resolvent | 2.5e-17, 0, 2.4e-16 | 1e-12 |
+| 1. SG-I/L limit: list, one-orbital path (SG-I/L's own under closure 'dyson'), roots and Z | 0, 0, 0 | 1e-12 |
+| 2. closure: H~ R = R E, L^T R = 1, resolvent | 9.5e-16, 0, 5.1e-14 | 1e-12 |
 | 3. Sigma_A of L_0 against GF2 | 2.6e-15 | 1e-12 |
 | 4. P-ph against its direct form | 6.2e-16 | 1e-12 |
-| 5. list against body form, one-orbital path against list, roots and Z | 1.5e-14, 9.8e-14, 1.9e-14 | 1e-12 |
+| 5. list against body form, one-pass elements against list, roots and Z | 1.5e-14, 5.9e-13, 1.9e-14 | 1e-12, 1e-11, 1e-12 |
 | 6. two-boson coefficients of bare pairs, P-dyn's blocks with and without K_eff | 0, 0 | 0, 1e-14 |
 | 7. lambda^2 .. lambda^4 (H4), lambda^3 (H2O) against the diagram sets | 8.7e-17, 1.1e-15 absolute | 1e-11 absolute |
 | 8. Casida matrices, bosons against second_order_bse, K_eff on a random density | 0, 1.5e-14, 2.5e-16 | 1e-12 |
 | 9. cycle 1's levels: residual, against Cycle1 | 5.6e-14 Ha, 2.6e-14 Ha | 1e-10 Ha |
 | 10. the root rule: roots and Z against the cubic's | 6.7e-15 absolute | 1e-12 |
+| 11. pairs kept whole at a gap of 0.2 Ha, a level on a satellite against its limit | 8.4e-15, 4.0e-11 | 1e-12, 2e-9 |
 
 Run: python tests/test_cb_b2_cycle2.py, or under pytest.
 """
@@ -65,9 +73,9 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import numpy as np
 from test_hedin_closed_forms_cycle2 import H2O, rhf, start_from_mf
 from test_hedin_cycles_matsubara import check
-from src.Base.numerics.constants import CLOSED_FORMS_Z_MAX
+from src.Base.numerics.constants import CLOSED_FORMS_Z_MAX, QP_WINDOW_Z_MIN
 from src.SingleReference.ADC.second_order import sigma2_poles
-from src.SingleReference.HedinCycles.closed_forms import CBB2Cycle2, Cycle1, SGILCycle2
+from src.SingleReference.HedinCycles.closed_forms import CBB2Cycle2, Cycle1, SGILCycle2, cb_b2_cycle2, cb_b2_rows
 from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import (PairedPoleSum, cycle1_levels, paired_root,
                                                                        static_kernel_blocks)
 from src.SingleReference.HedinCycles.closed_forms.compare import relative as rel
@@ -76,6 +84,7 @@ from src.SingleReference.HedinCycles.closed_forms.diagrams.evaluator import term
 from src.SingleReference.HedinCycles.closed_forms.diagrams.graph import Sum
 from src.SingleReference.HedinCycles.closed_forms.diagrams.symbolic import SymbolicBackend
 from src.SingleReference.HedinCycles.closed_forms.realaxis import qp_root
+from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import ConfluentPoles
 from src.SingleReference.LinearResponse.first_cycle_kernel import FirstCycleKernel
 from src.SingleReference.LinearResponse.linear_response import LinearResponseSolver
 from src.SingleReference.LinearResponse.second_order_kernel import SecondOrderKernel
@@ -83,14 +92,20 @@ from src.SingleReference.LinearResponse.second_order_kernel import SecondOrderKe
 ROUNDING_TOL = 1e-12
 ORDER_TOL = 1e-11
 LEVEL_TOL = 1e-10
+#: check 5's one-pass elements: on LiH's 1s the terms of Sigma_B cancel to 1/2000 of their size
+ELEMENT_TOL = 1e-11
+#: check 11: the raised gap (Ha), the step d (Ha) of the limit from both sides and its bar (relative)
+WIDE_GAP, LIMIT_STEP, LIMIT_TOL = 0.2, 1e-3, 2e-9
 #: check 10's self-energies, r_1 / (w - z_1) + r_2 / (w - z_2) at e_p = 0: (poles, residues, what they hold)
 ROOT_CASES = (((-0.3, 0.5), (0.002, -0.01), 'a quasiparticle at Z 1.027 and a satellite at Z 0.019'),
-              ((-0.3, 0.2), (0.002, -0.0093), 'a near-tangency (roots at Z 3.81 and -2.83) and a satellite at Z 0.019'))
+              ((-0.3, 0.2), (0.002, -0.0093), 'a near-tangency (roots at Z 3.81 and -2.83) and a satellite at Z 0.019'),
+              ((-1.2, -0.5), (-0.262, 0.038), 'a quasiparticle at Z 0.942 beside a near-tangency (roots at Z 1.48 and -1.43)'))
 #: the RHF of each start (check 8 runs second_order_bse on it)
 MEAN_FIELDS = {}
 #: the order of the coupling expansion per molecule and its levels (both, or cycle 1's alone)
 ORDERS = {'H4/STO-3G': (4, ('start', 'cycle 1')), 'H2O/STO-3G': (3, ('cycle 1',))}
 H4 = ('H 0 0 0; H 0 0 1.8; H 0 0 3.6; H 0 0 5.4', 'sto-3g')
+H4_BENT = ('H 0 0 0; H 0 0.41 2.25; H 0.77 0 4.17; H 0 0.52 6.3', 'sto-3g')
 LIH = ('Li 0 0 0; H 0 0 3.0', 'sto-3g')
 VARIANTS = [(k, r, 'dyn') for k in ('L0', 'L1') for r in ('L0', 'L2', 'TDHF')] + \
            [(k, r, 'ph') for k in ('L0', 'L1') for r in ('L0', 'L2')]
@@ -209,18 +224,83 @@ def check_variants(cases):
             full = c.sigma_c()
             worst['body'] = max(worst['body'], rel(full(z), c.sigma_c_at(z)))
             pairs.append(len(full.pairs[0]))
-            for p in (st.nocc - 2, st.nocc - 1, st.nocc):
-                pos, res, pp = c.sigma_c_diagonal(p)
-                worst['diag'] = max(worst['diag'], rel(diagonal_at(pos, res, pp, z), full(z)[:, p, p]))
-                mine = c.quasiparticle(p)[0]
+            for parts in (None,) + ((('pp',), ('b',), ('c',), ('b', 'c')) if vertex == 'dyn' else ()):
+                want = (full if parts is None else c.sigma_c(parts=parts))(z)
+                for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n), parts)):
+                    worst['diag'] = max(worst['diag'], rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
+            ps = (st.nocc - 2, st.nocc - 1, st.nocc)
+            for p, (mine, _) in zip(ps, c.quasiparticles(ps)):
                 keep = np.abs(full.pairs[2][:, p, p]) > 0
                 ref = paired_root(p, float(c.e_hf[p]), PairedPoleSum(
                     np.zeros((1, 1)), full.poles, full.residues[:, p, p][:, None, None],
                     (full.pairs[0][keep], full.pairs[1][keep], full.pairs[2][keep, p, p])))
                 worst['root'] = max(worst['root'], abs(mine.energy - ref.energy), abs(mine.weight - ref.weight))
-        ok &= check(max(worst.values()) < ROUNDING_TOL,
-                    f'{name}: ten variants, list = body form, one-orbital path = list, roots and Z',
+        ok &= check(max(worst['body'], worst['root']) < ROUNDING_TOL and worst['diag'] < ELEMENT_TOL,
+                    f'{name}: ten variants, list = body form, diagonal elements in one pass = list, roots and Z',
                     f"{worst['body']:.1e}, {worst['diag']:.1e}, {worst['root']:.1e} (pair terms per variant {pairs})")
+    return ok
+
+
+def check_near_poles(cases):
+    st = start_from_mf(rhf(*H4_BENT), 'bent H4/STO-3G')
+    lev = cycle1_levels(st)[0]
+    sk = {k: static_kernel_blocks(lev, st.B, st.nocc, k) for k in ('L0', 'L1')}
+    variants = [(k, r) for k in ('L0', 'L1') for r in ('L0', 'L2')]
+    largest = {}
+    pair = cb_b2_rows._Collect.pair
+
+    def recorded(self, a, b, A, kind):
+        largest[kind] = max(largest.get(kind, 0.0), np.abs(A).max(initial=0.0))
+        pair(self, a, b, A, kind)
+    wide, gap = 0.0, cb_b2_rows.CLOSED_FORMS_CONFLUENT_GAP
+    for kernel, resp in variants:
+        z = points(CBB2Cycle2(st, lev, kernel, resp, 'dyn', static_kernel=sk[kernel]))
+        full = CBB2Cycle2(st, lev, kernel, resp, 'dyn', static_kernel=sk[kernel]).sigma_c()(z)
+        cb_b2_rows._Collect.pair = recorded
+        cb_b2_rows.CLOSED_FORMS_CONFLUENT_GAP = cb_b2_cycle2.CLOSED_FORMS_CONFLUENT_GAP = WIDE_GAP
+        try:
+            c = CBB2Cycle2(st, lev, kernel, resp, 'dyn', static_kernel=sk[kernel])
+            for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n))):
+                wide = max(wide, rel(diagonal_at(pos, res, pp, z), full[:, p, p]))
+        finally:
+            cb_b2_rows._Collect.pair = pair
+            cb_b2_rows.CLOSED_FORMS_CONFLUENT_GAP = cb_b2_cycle2.CLOSED_FORMS_CONFLUENT_GAP = gap
+    ok = check(wide < ROUNDING_TOL and set(largest) == set('abcd') and min(largest.values()) > 1e-5,
+               f'bent H4/STO-3G, gap {WIDE_GAP:g} Ha: the diagonal elements = the full list at {gap:g} Ha, with pair terms '
+               'of all four kinds', f"{wide:.1e} (largest amplitude, Ha^3: "
+               + ', '.join(f'{k} {largest[k]:.0e}' for k in sorted(largest)) + ')')
+    limit, refused, kept = 0.0, 0, 0
+    top = st.N - 1
+    for kernel, resp in variants:
+        def make(x):
+            e = lev.copy()
+            e[top] += x
+            return CBB2Cycle2(st, e, kernel, resp, 'dyn', static_kernel=sk[kernel])
+        c = make(0.0)
+        y = int(np.argmin(np.where(np.abs(c.Cb[top]) > 1e-3, np.abs(c.D - c.e[top]), np.inf)))
+        x, step = 0.0, 1e-3                                    # the shift that puts the satellite y on the level
+        off = c.D[y] - c.e[top]
+        for _ in range(12):
+            new = make(x + step)
+            moved = new.D[y] - new.e[top]
+            x += step
+            if moved == off or abs(moved) < 1e-15:
+                break
+            step, off = -moved * step / (moved - off), moved
+        c = make(x)
+        z = points(c)
+        kept += len(c.closure_pairs[0])
+        try:
+            c.sigma_c()
+        except ConfluentPoles:
+            refused += 1
+        f = {j: make(x + j * LIMIT_STEP).sigma_c()(z) for j in (-2, -1, 1, 2)}
+        want = (4 * (f[1] + f[-1]) - f[2] - f[-2]) / 6
+        for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n))):
+            limit = max(limit, rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
+    ok &= check(limit < LIMIT_TOL and refused == len(variants) == kept,
+                'bent H4/STO-3G, a level on a satellite it couples to (refused by the full list): the diagonal elements '
+                '= the limit from both sides', f'{limit:.1e} at d = {LIMIT_STEP:g} Ha, {refused} of {len(variants)} refused')
     return ok
 
 
@@ -367,7 +447,7 @@ def check_root_rule(cases):
         house = max((k for k in range(len(w)) if 0.0 < Z[k] <= 1.0), key=lambda k: Z[k])
         err, flags, kept = 0.0, [], []
         for cap in (1.0, CLOSED_FORMS_Z_MAX, 10.0):
-            above = [k for k in range(len(w)) if 1.0 < Z[k] <= cap]
+            above = [k for k in range(len(w)) if 1.0 < Z[k] <= cap] if Z[house] < QP_WINDOW_Z_MIN else []
             want = max(above, key=lambda k: Z[k]) if above else house
             out = {}
             root = paired_root(0, 0.0, sig, out=out, z_max=cap)
@@ -375,8 +455,8 @@ def check_root_rule(cases):
             flags.append(out.get('z_above_one') == (None if cap == 1.0 else bool(Z[want] > 1.0)))
             kept.append(f'Z {root.weight:.3f}')
         ok &= check(err < ROUNDING_TOL and all(flags),
-                    f"z_max 1, {CLOSED_FORMS_Z_MAX:g}, 10 on {what}: the house rule's root, then the root of largest "
-                    'Z in (1, z_max], flagged', f"{', '.join(kept)}; {err:.1e} against the cubic's roots")
+                    f"z_max 1, {CLOSED_FORMS_Z_MAX:g}, 10 on {what}: the house rule's root, and where that is a "
+                    'satellite the root of largest Z in (1, z_max], flagged', f"{', '.join(kept)}; {err:.1e} against the cubic's roots")
     return ok
 
 
@@ -403,7 +483,7 @@ def run():
     cases = starts()
     ok = True
     for f in (check_sgil_limit, check_closure, check_gf2, check_pph, check_variants, check_structure, check_orders,
-              check_seed, check_levels, check_root_rule):
+              check_seed, check_levels, check_root_rule, check_near_poles):
         t1 = time.time()
         print(f.__name__)
         ok &= f(cases)

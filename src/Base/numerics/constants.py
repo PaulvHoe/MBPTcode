@@ -4731,9 +4731,12 @@ CLOSED_FORMS_SCAN_NODES = 16
 # negative residues (Sigma_A = i v G~ K L and Sigma_B close with different ends), so its quasiparticle root can lie at
 # Z > 1, where the house rule (`quasiparticle_weight`, Z in (0, 1]) rejects it for a satellite: on the IP panel
 # (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to
-# 0.106, 17 to 21 eV away. The root of largest Z in (0, CLOSED_FORMS_Z_MAX] is kept instead. The cap keeps out the
-# two roots of a near-tangency of F, whose weights grow without bound and have opposite signs. 2 is a choice: twice
-# the largest weight of a positive self-energy, and above every quasiparticle weight on the panel.
+# 0.106, 17 to 21 eV away. Where the house rule's root carries less than QP_WINDOW_Z_MIN, the root of largest Z in
+# (1, CLOSED_FORMS_Z_MAX] near the level is kept instead. The cap keeps out the two roots of a near-tangency of F, whose
+# weights grow without bound and have opposite signs. 2 is a choice: twice the largest weight of a positive self-energy,
+# and above every quasiparticle weight on the panel. The threshold keeps out the milder near-tangencies: with the root
+# above one taken wherever there was one, the panel's rerun (ADA job 1005850, 2026-12-22) gave up LiCl's quasiparticle
+# at Z 0.935 for one of two roots at Z 1.244 and -1.228, 0.46 Ha below the level.
 CLOSED_FORMS_Z_MAX = 2.0
 # CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
 # CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more
@@ -4772,6 +4775,16 @@ CLOSED_FORMS_CHUNK_MB = 256
 # fixed. 64 blocks keep up to 64 workers busy and split evenly over 32 workers at two CPUs each, the most an ADA tc node
 # (64 CPUs) takes.
 CLOSED_FORMS_FORK_BLOCKS = 64
+# CLOSED_FORMS_ROW_CUT: the pole lists of CB-B2's diagonal elements (`closed_forms.cb_b2_rows`) leave out the residues
+# below this fraction of their largest, the symmetry-forbidden ones, which are rounding.
+CLOSED_FORMS_ROW_CUT = 1e-18
+# CLOSED_FORMS_ROW_BATCH: the bosons of the response whose two-boson couplings `closed_forms.cb_b2_rows` gathers before
+# it adds them up in one matrix product, n_S (n_S + 1) / 2 numbers each.
+CLOSED_FORMS_ROW_BATCH = 16
+# CLOSED_FORMS_TRIPLE_LOSS: where a pair of poles that `closed_forms.cb_b2_rows` keeps whole meets a third one, splitting
+# the third from the pair leaves two residues of opposite sign that cancel to rounding times their size, in Ha^2. Above
+# this the element is refused (ConfluentPoles). 1e-12 Ha^2 moves the self-energy by 1e-10 Ha at 0.01 Ha from the poles.
+CLOSED_FORMS_TRIPLE_LOSS = 1e-12
 # CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
 # equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
 # and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and

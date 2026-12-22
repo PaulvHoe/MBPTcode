@@ -44,7 +44,7 @@ class Start:
         hedin = (Numerics() if numerics is None else numerics).hedin
         line = start_line(system, kind, hedin)
         C = line.C
-        B = np.einsum('ip,Pij,jq->Ppq', C, system.B, C)
+        B = C.T @ system.B @ C
         return cls(kind, line.e, line.mu, line.nocc, leading_factors(B, hedin.factor_cut), B, system.spin, system.name)
 
     @property

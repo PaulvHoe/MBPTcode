@@ -77,7 +77,7 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COM
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
                                          CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
                                          CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_INTERVALS,
-                                         CLOSED_FORMS_SCAN_NODES, HEDIN_QP_WINDOW)
+                                         CLOSED_FORMS_SCAN_NODES, HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart
@@ -355,10 +355,13 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     self-energy with positive residues, where no root has Z > 1. A self-energy with negative residues (CB-B2's, whose
     two ends differ) can carry its quasiparticle root at Z > 1, and that rule then rejects it and keeps a satellite
     (NaF/6-31G's HOMO, 2026-12-21: the root at Z 1.205 left for one at Z 0.106, 20.5 eV away). With z_max > 1
-    (CLOSED_FORMS_Z_MAX for CB-B2) every branch also scans the intervals within HEDIN_QP_WINDOW of the level (`_scan`),
-    and the root of largest Z in (1, z_max] among all it found replaces the house rule's root; without one the house
-    rule's root stands, bit for bit. out['z_above_one'] tells whether the root kept has Z > 1. The cap keeps out the
-    roots of a near-tangency of F, whose Z grows without bound."""
+    (CLOSED_FORMS_Z_MAX for CB-B2) a house rule's root with Z below QP_WINDOW_Z_MIN (or none) is taken for the satellite
+    it is, and the intervals within HEDIN_QP_WINDOW of the level are scanned too (`_scan`): the root of largest Z in
+    (1, z_max] among all found replaces it. Without one, and wherever the house rule's root carries at least that
+    weight, the house rule's root stands, bit for bit. out['z_above_one'] tells whether the root kept has Z > 1.
+    The cap keeps out the two roots of a near-tangency of F, whose weights have opposite signs and grow without bound,
+    but not a milder one: LiCl/6-31G has a pair at Z 1.244 and -1.228, 0.46 Ha below the level, beside its quasiparticle
+    at Z 0.935 (2026-12-22), which is why a good root is never given up for one above one."""
     out = {} if out is None else out
     pa, pb, pA = sigma.pairs
     s0, z0, r0 = sigma.element(0)
@@ -393,7 +396,7 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         """(w, Z, branch) on the real poles zs with residues rs, the smooth part whole."""
         if not smooth:
             w, Z = solve_qp_equation_poles(rs, zs, level)
-            if z_max > 1.0:
+            if z_max > 1.0 and not Z >= QP_WINDOW_Z_MIN:
                 above = _scan(_AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA)), zs, level)
                 i = _above_one(above, z_max)
                 if i is not None:
@@ -408,7 +411,7 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         local = len(found)
         found += _scan(eq, points, w0)
         i = select_qp_root([w for w, _ in found], [Z for _, Z in found])
-        if z_max > 1.0:
+        if z_max > 1.0 and (i is None or found[i][1] < QP_WINDOW_Z_MIN):
             found += _scan(eq, points, level)
             above = _above_one(found, z_max)
             i = i if above is None else above
