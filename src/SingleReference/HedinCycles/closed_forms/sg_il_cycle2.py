@@ -65,9 +65,15 @@ double poles they need not being carried here, whatever the weight of the pair. 
 (`sigma_c_diagonal`) keeps the pairs of E_m - w_nu = D_k whole instead.
 
 Cost. N1 = n (1 + n_S), F1 holds up to N1 (n_S + n_S (n_S + 1) / 2) poles and F3 n n_S, chi^(2) about N1^2 / 2 bubble
-poles. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH, He).
+poles. The full residue matrices are meant for small systems (tests, the dimer, H2, H4, LiH, He). Where the start
+carries the irreps of its orbitals (Start.irreps), the TDHF, H1's eigenproblem, the one-orbital pole list
+(`sigma_c_diagonal`) and chi^(2) at one frequency (`chi_at`) run on the blocks of `point_group` (the cost note's lever
+L4), which leave out what symmetry sets to zero. With g irreps of equal size the eigenproblem and chi_at cost g^2 times
+less and a pole list is g times shorter. Without irreps the same code runs on one block.
 """
 import threading
+from functools import cached_property
+from itertools import groupby
 
 import numpy as np
 from scipy.optimize import brentq, minimize_scalar
@@ -81,6 +87,8 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COM
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart
+from src.SingleReference.HedinCycles.closed_forms.point_group import (IrrepPoles, IrrepVertex, RowIrreps, VertexTables,
+                                                                      product)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, diagonal
 from src.SingleReference.HedinCycles.closed_forms.start import Start
@@ -466,19 +474,6 @@ def chunks(items, item_bytes, mb):
     return [items[i:i + step] for i in range(0, len(items), step)]
 
 
-def selection_size(sel):
-    """The number of items that an index array, or a slice with start and stop, selects."""
-    return sel.stop - sel.start if isinstance(sel, slice) else len(sel)
-
-
-def selection_part(sel, positions):
-    """The items at the consecutive positions `positions` (a piece of chunks) of an index array or of a slice, again a
-    slice for a slice, so that arrays indexed with it stay views."""
-    if isinstance(sel, slice):
-        return slice(sel.start + int(positions[0]), sel.start + int(positions[-1]) + 1)
-    return sel[positions]
-
-
 _IN_WORKER = False                      # True in a forked worker of each_task, which never forks again
 
 
@@ -632,46 +627,31 @@ class Blocks:
                     outQ[x, :, rows, :] += (X @ self.boson[x, side]).reshape(-1, a, nS).transpose(1, 0, 2)
         return out
 
-    def ends(self, sel):
-        """The blocks of the ends sel (an index array or a slice) alone."""
-        return self._new(**{name: None if getattr(self, name) is None else getattr(self, name)[sel]
-                            for name in self.FIELDS})
-
-    def left_sum(self, W):
-        """sum_x W[:, x]^T H_x (N1,) for W (N1, k), one column per end x: left's diagonal in (x, a), summed."""
-        n, nS, nocc = self.n, self.nS, self.nocc
-        WP, WQ = W[:n], W[n:].reshape(n, nS, -1)
-        out = np.zeros(self.N1, dtype=complex)
-        outP, outQ = out[:n], out[n:].reshape(n, nS)                                    # views into out
-        if self.pp is not None:
-            outP += np.einsum('px,xpq->q', WP, self.pp, optimize=True)
-        if self.qp is not None:
-            outP += np.einsum('rSx,xrSq->q', WQ, self.qp, optimize=True)
-        if self.pq is not None:
-            outQ += np.einsum('px,xprS->rS', WP, self.pq, optimize=True)
-        if self.line is not None:
-            outQ += np.einsum('rSx,xrs->sS', WQ, self.line * self._side_mask(), optimize=True)
-        if self.boson is not None:
-            for side, rows in ((0, slice(0, nocc)), (1, slice(nocc, n))):
-                outQ[rows] += np.einsum('rSx,xST->rT', WQ[rows], self.boson[:, side], optimize=True)
-        return out
-
     def sandwich(self, L, R):
         """L^T H R (k, a, b) for L (N1, a) and R (N1, b)."""
         return self.left(L) @ R
 
 
 class SGILCycle2:
-    """SG-I/L's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring)."""
+    """SG-I/L's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), on `workers` forked
+    processes.
+
+    sym holds the index sets of the irreps (point_group.RowIrreps), poles the poles of G^(1) with their eigenvectors by
+    irrep (point_group.IrrepPoles), and E, f, bright, pole_irrep and pole_col all of them in the order of Re E. The
+    whole matrices R, L and H1 are assembled from the blocks when a dense path first asks for them."""
 
     #: forked workers and the chunk size in MB (levers L2 and L3), here for a subclass that builds itself without
     #: this __init__ (CBB2Cycle2)
     workers, chunk_mb = 1, CLOSED_FORMS_CHUNK_MB
+    #: the irreps of the orbitals (Start.irreps) and of the excitations, None for one irrep, and the poles of G^(1) by
+    #: irrep, as they are for a subclass that does not set them (CBB2Cycle2)
+    irreps = exc = poles = None
 
     def __init__(self, start, coupling=1.0, workers=1):
         if start.kind != 'HF':
             raise ValueError(f"SGILCycle2 takes an (HF) start, got {start.kind!r}")
         self.start, self.coupling = start, coupling
+        self.irreps = start.irreps
         self.workers, self.chunk_mb = workers, CLOSED_FORMS_CHUNK_MB
         lam = coupling
         root = np.sqrt(complex(lam)) if (np.iscomplexobj(lam) or lam < 0) else np.sqrt(lam)
@@ -692,6 +672,10 @@ class SGILCycle2:
         """Cycle 2 on a backend's own start and factors."""
         return cls(Start.from_backend(alg), coupling)
 
+    def orbital_irreps(self):
+        """The irreps of the orbitals (n,), one irrep (0) for all of them without a point group."""
+        return np.zeros(self.n, dtype=int) if self.irreps is None else self.irreps
+
     # ------------------------------------------------------------------------------------------- TDHF
     def _tdhf(self):
         n, o, v, s, eri, e = self.n, self.o, self.v, self.s, self.eri, self.e
@@ -702,7 +686,20 @@ class SGILCycle2:
         D = (e[v][None, :] - e[o][:, None]).ravel()
         self.A = np.diag(D) + s * J - Xab
         self.Bm = s * J - Xib
-        om, XpY, XmY = casida_from_matrices(self.A, self.Bm)
+        # one Casida problem per pair irrep of the excitations (i, a), all sorted together by their energies
+        orb = self.orbital_irreps()
+        pair = (orb[o][:, None] ^ orb[v][None, :]).ravel()
+        parts = [(y, np.flatnonzero(pair == y)) for y in np.unique(pair)]
+        solved = [casida_from_matrices(self.A[np.ix_(ov, ov)], self.Bm[np.ix_(ov, ov)]) for _, ov in parts]
+        om = np.concatenate([got[0] for got in solved])
+        order = np.argsort(om.real, kind='stable')
+        XpY, XmY = np.zeros((2, no * nv, no * nv), dtype=np.result_type(*[got[1] for got in solved]))
+        at = 0
+        for (_, ov), (_, P, M) in zip(parts, solved):
+            XpY[ov, at:at + len(ov)], XmY[ov, at:at + len(ov)] = P, M
+            at += len(ov)
+        om, XpY, XmY = om[order], XpY[:, order], XmY[:, order]
+        self.exc = np.concatenate([np.full(len(ov), y) for y, ov in parts])[order]
         self.Om = om
         self.X = ((XpY + XmY) / 2).T.reshape(-1, no, nv)
         self.Y = ((XpY - XmY) / 2).T.reshape(-1, no, nv)
@@ -783,6 +780,8 @@ class SGILCycle2:
 
     # -------------------------------------------------------------------------------------- cycle 1
     def _upfold(self):
+        """Cycle 1 upfolded (module docstring): the satellites (D, Cb, C), the poles of G^(1) by irrep (_solve_irreps),
+        the vertex's arrays by irrep (point_group.VertexTables) and factors, {pair irrep: its Coulomb factors F^Q}."""
         n, nS, e, Om = self.n, self.nS, self.e, self.Om
         hole = np.arange(n) < self.nocc
         self.hole = hole
@@ -790,25 +789,96 @@ class SGILCycle2:
         self.Cb = self.tS.transpose(1, 2, 0).reshape(n, n * nS)
         self.C = np.where(hole[:, None, None], self.kap.transpose(1, 0, 2),
                           self.kapt.transpose(1, 0, 2)).reshape(n * nS, n)
-        N1 = n * (1 + nS)
-        self.N1 = N1
-        H = np.zeros((N1, N1), dtype=np.result_type(self.Cb, self.C, float))
-        H[:n, :n] = np.diag(e)
-        H[:n, n:], H[n:, :n] = self.Cb, self.C
-        H[n:, n:] = np.diag(self.D)
-        self.H1 = H
-        E, R = np.linalg.eig(H)
-        order = np.argsort(E.real)
-        E, R = E[order], R[:, order]
+        self.N1 = n * (1 + nS)
+        self.sym = RowIrreps(self.orbital_irreps(), np.zeros(nS, dtype=int) if self.exc is None else self.exc,
+                             self.nocc)
+        self._solve_irreps()
+        self.tables = VertexTables(self, self.sym)
+        self.factors = self.sym.groups(np.zeros(len(self.F), dtype=int) if self.irreps is None
+                                       else self.start.factor_irreps)
+
+    def _solve_irreps(self):
+        """The poles of G^(1) by irrep (point_group.IrrepPoles, a list over the irreps, None without orbitals), the
+        blocks of H1 diagonalized over forked workers (lever L2), and the list of all of them, E, f and bright, in the
+        order of Re E, with pole_irrep and pole_col the irrep of each and its place among that irrep's. The satellites
+        of an irrep without orbitals couple to nothing: they are poles D_k that do not reach the orbitals."""
+        sym, D = self.sym, self.D
+        sizes = [sym.rows[h].size for h in sym.coupled]
+        forked = forking(self.workers, len(sizes))
+        kind = np.result_type(self.Cb, self.C, self.D)
+        got = [[task_array(True, (m,)), task_array(True, (m, m), kind), task_array(True, (m, m), kind),
+                task_array(True, (2, m), int)] if forked else None for m in sizes]
+
+        def solve(i):
+            h = sym.coupled[i]
+            solved = IrrepPoles.solve(self._block_matrix(h), sym.rows[h].n, self.mu)
+            if not forked:
+                got[i] = solved
+                return
+            for out, x in zip(got[i], solved):
+                out[...] = x
+        each_task(solve, len(sizes), self.workers, name=lambda i: f'the poles of G^(1) of the irrep {sym.coupled[i]}')
+        self.poles = [None] * sym.g
+        for h, arrays in zip(sym.coupled, got):
+            self.poles[h] = IrrepPoles(h, *arrays, sym.rows[h].n, self.mu)
+        found = [D[sym.rows[h].sat] if x is None else x.E for h, x in enumerate(self.poles)]
+        E = np.concatenate(found)
+        order = np.argsort(E.real, kind='stable')
+        place = np.empty(len(E), dtype=int)
+        place[order] = np.arange(len(E))
+        self.E = E[order]
         # complex conjugate pairs (Sigma^(1)'s negative residues allow them) keep the T = 0 occupation of their real
         # part, the limit of the Fermi function at complex E. A pole whose real part is at mu has none
-        gap_check(E.real - self.mu, 'a pole of G^(1) at the chemical potential')
-        self.n_complex = int(np.sum(np.abs(E.imag) > CLOSED_FORMS_REAL_TOL))
-        self.E, self.R = E, R
-        self.L = np.linalg.inv(R).T
-        self.f = (E.real < self.mu).astype(float)
-        size = np.abs(R[:n]).max(axis=0)
-        self.bright = size > CLOSED_FORMS_RANK_TOL * size.max()
+        gap_check(self.E.real - self.mu, 'a pole of G^(1) at the chemical potential')
+        self.n_complex = int(np.sum(np.abs(self.E.imag) > CLOSED_FORMS_REAL_TOL))
+        self.f = (self.E.real < self.mu).astype(float)
+        self.bright = np.zeros(len(E), dtype=bool)
+        self.pole_irrep = np.repeat(np.arange(sym.g), [len(x) for x in found])[order]
+        self.pole_col = np.concatenate([np.arange(len(x)) for x in found])[order]
+        self._places = np.split(place, np.cumsum([len(x) for x in found])[:-1])
+        for x, at in zip(self.poles, self._places):
+            if x is not None:
+                x.at = at
+                self.bright[at] = x.bright
+
+    def _block_matrix(self, h):
+        """The block of H1 on the rows of the irrep h, its orbitals first."""
+        row = self.sym.rows[h]
+        n = row.n
+        H = np.diag(np.concatenate([self.e[row.orbs], self.D[row.sat]]).astype(np.result_type(self.Cb, self.C, self.D)))
+        H[:n, n:], H[n:, :n] = self.Cb[np.ix_(row.orbs, row.sat)], self.C[np.ix_(row.sat, row.orbs)]
+        return H
+
+    def _whole(self, name):
+        """The right ('R') or left ('L') eigenvectors of all irreps as columns (N1, N1), the orbitals first and the
+        satellites k = r n_S + S after them, the poles in the order of E."""
+        sym, blocks = self.sym, []
+        for row, x, at in zip(sym.rows, self.poles, self._places):
+            M = np.eye(row.size) if x is None else x.vectors()[name == 'L']
+            blocks.append((np.concatenate([row.orbs, self.n + row.sat]), at, M))
+        out = np.zeros((self.N1, self.N1), dtype=np.result_type(*[M for _, _, M in blocks]))
+        for i, at, M in blocks:
+            out[np.ix_(i, at)] = M
+        return out
+
+    @cached_property
+    def R(self):
+        """The right eigenvectors R_m of H1 as columns (N1, N1), assembled from the irreps' blocks when first asked
+        for: the dense paths take them, the one-orbital path, chi_at and route C the blocks."""
+        return self._whole('R')
+
+    @cached_property
+    def L(self):
+        """The left eigenvectors L_m of H1 as columns (N1, N1), L^T R = 1, assembled as R is."""
+        return self._whole('L')
+
+    @cached_property
+    def H1(self):
+        """Cycle 1's upfolded matrix [[diag e, Cb], [C, diag D]] (N1, N1), assembled when first asked for."""
+        n = self.n
+        H = np.diag(np.concatenate([self.e, self.D]).astype(np.result_type(self.Cb, self.C, self.D)))
+        H[:n, n:], H[n:, :n] = self.Cb, self.C
+        return H
 
     def sigma1(self):
         """Delta Sigma^(1) = Vd (z - D)^-1 V as a PoleSum, the cycle-1 self-energy of the upfolded form."""
@@ -824,8 +894,14 @@ class SGILCycle2:
         """G^(1)'s density at T = 0, rho_pq = sum_(f_m = 1) R_m,p L_m,q, its Hermitian part as the backend's
         Line.density takes it (hermitian=True), or as it stands."""
         n = self.n
-        occ = self.f.astype(bool)
-        rho = self.R[:n, occ] @ self.L[:n, occ].T
+        if self.poles is None:
+            occ = self.f.astype(bool)
+            rho = self.R[:n, occ] @ self.L[:n, occ].T
+        else:
+            parts = [(self.sym.orbs[h], self.poles[h]) for h in self.sym.coupled]
+            rho = np.zeros((n, n), dtype=np.result_type(*[x.Rn for _, x in parts]))
+            for p, x in parts:
+                rho[np.ix_(p, p)] = x.Rn[:, x.occupied] @ x.Ln[x.occupied]
         return 0.5 * (rho + rho.T) if hermitian else rho
 
     def sigma_hf_change(self, hermitian=True):
@@ -926,6 +1002,19 @@ class SGILCycle2:
             a = self.Om[:, None] + self.Om[None, :]
             out = out + self._two_boson(Pm, Ppt, 1.0 / (w - a), 1.0 / (w + a))
         return out
+
+    def irrep_vertex(self, hx, g, w, rows=None, bare=None):
+        """H(w) of blocks_at irrep by irrep, a point_group.IrrepVertex, for the ends g (k, pairs) given on the pairs of
+        their one pair irrep hx, for the row irreps `rows` (all with orbitals when None). bare (k, pairs) is taken out
+        of the PP block."""
+        sym, tab = self.sym, self.tables
+        ai, ia, Om = g[:, sym.ai[hx]], g[:, sym.ia[hx]], self.Om[sym.excs[hx]]
+        X, Y = tab.X[hx], tab.Y[hx]
+        a = (ai @ X.T + ia @ Y.T) / (w - Om)                                        # <S|g> / (w - Omega_S)
+        b = (ai @ Y.T + ia @ X.T) / (w + Om)
+        W = g + a @ tab.kap[hx] - b @ tab.kapt[hx]
+        return IrrepVertex(sym, tab, self.Om, hx, a @ X - b @ Y, a @ Y - b @ X, W, W if bare is None else W - bare, w,
+                           rows)
 
     def vertex_at(self, g, z, w, parts=('a', 'b', 'c')):
         """R^(1)[g](z, w) by parts: a dict over the parts asked, each (k, len(z), n, n), g the ends (k, n, n), z an
@@ -1070,151 +1159,216 @@ class SGILCycle2:
         w_nu and b = D_k, out of both pole families. On the panel such pairs are accidental coincidences in the
         satellite region (H2O/6-31G: 9.4e-7 Ha apart at +117 eV).
 
+        Irreps (lever L4, point_group). With h(p) the irrep of p, a pole m of the irrep h(m) meets the ends t of that
+        irrep alone, and every row L_m^T H that enters has its columns in the irrep h(p). So the pole at +-Omega_S takes
+        only the poles m with h(m) = h(p) ^ h(S), the one at +-(Omega_V + Omega_T) those with h(m) = h(p) ^ h(V) ^ h(T),
+        and the satellites D_k those of the irrep h(p). The other combinations, whose residues vanish, are not listed.
+
         Returns (poles, residues, pairs) with pairs = (a, b, A), and the counts as a fourth item if asked."""
-        n, nS, N1, E, f, R, L = self.n, self.nS, self.N1, self.E, self.f, self.R, self.L
-        o, v, Om, D = self.o, self.v, self.Om, self.D
-        Rn = R[:n]
-        Cp = self.C.reshape(n, nS, n)[:, :, p]                                     # [r, S] = V_((rS), p)
-        ends = self.eri[p].astype(complex)                                          # [t] = (pt|..)
+        sym, tab, Om, C = self.sym, self.tables, self.Om, self.C
+        hp = int(sym.orb[p])
+        dst = sym.rows[hp]                                                          # the columns of every row L^T H
+        n_p, at_p = dst.n, int(np.searchsorted(dst.orbs, p))
+        Dp, Cp = self.D[dst.sat], C[dst.sat, p]                                     # [k] over the irrep's satellites
+        ends = self.eri[p]                                                          # [t] = (pt|..)
         cp, cm = self.proj(ends)                                                    # (t, S)
         pos, res = [], []
         pairs = ([], [], [])                                                        # (a, b, A) of the pair terms
-        acc = np.zeros(n * nS, dtype=complex)                                       # F3 coefficients [k]
+        acc = np.zeros(len(dst.sat), dtype=complex)                                 # F3 coefficients [k]
         # H_inf: the ends with Dr = 0, its bare PP block left out (Sigma_x's). Its part sum_tm R_tm (-f_m) [L_m^T
-        # H_inf,t]_k takes the sum over the poles m first, W = L diag(-f) R_n^T (N1, n), one column per end t, and
-        # builds the blocks a chunk of ends at a time (the cost note's lever L3)
-        Wf = L @ (Rn.T * -f[:, None])
-        Pm0, Ppt0 = [], []
-        for ts in chunks(n, self.end_bytes(), self.chunk_mb):
-            lin0, Pm, Ppt = self._linear(np.zeros_like(ends[ts]), ends[ts], ('b', 'c'))
-            acc += lin0.left_sum(Wf[:, ts])[n:]
-            Pm0.append(Pm)
-            Ppt0.append(Ppt)
-        Pm0, Ppt0 = np.concatenate(Pm0), np.concatenate(Ppt0)
-        # the poles at +-Omega_S: unit pieces (Dr, W) = (rho+_S, kappa^S) and (rho-_S, kappa~^S), j = S and n_S + S,
-        # taken S by S, '+' before '-' (the order js), in CLOSED_FORMS_FORK_BLOCKS blocks of contiguous pieces, each
-        # block's F3 sums in a row of its own (lever L2), the blocks of the pieces built a chunk of pieces at a time and
-        # their left products taken a chunk of poles m at a time (lever L3)
-        Dr_u = np.concatenate([self.rho_plus, self.rho_minus]).astype(complex)
-        W_u = np.concatenate([self.kap, self.kapt]).astype(complex)
-        a = Om[:, None] + Om[None, :]
-        gap_check([Om[S] - a for S in range(nS)], 'Omega_S against Omega_V + Omega_T')
-        js = np.stack([np.arange(nS), nS + np.arange(nS)], axis=1).ravel()
-        w_u = np.concatenate([Om, -Om])                                             # [j] = w_nu
-        coef_u = np.concatenate([cp, -cm], axis=1)                                  # [t, j]
-        sets = {}                                                                   # [w_nu < 0] = (c, the poles m)
-        for neg in (False, True):
-            c = f - float(neg)
-            sets[neg] = (c, np.flatnonzero((c != 0) & self.bright))
-        sizes = np.array([len(sets[bool(w_u[j].real < 0)][1]) for j in js])
-        offs = np.concatenate([[0], np.cumsum(sizes)])
+        # H_inf,t]_k takes the sum over the poles m first, W_t = sum_m (-f_m) R_tm L_m^T, a row per end t, and builds
+        # the blocks a chunk of ends at a time (the cost note's lever L3)
+        P0 = {}                                                                     # {(h(t), h(T)): (Pm, Ppt)}
+        for ht in sym.coupled:
+            hx, ts, x = ht ^ hp, sym.orbs[ht], self.poles[ht]
+            W = -x.projector_rows()
+            g, got = sym.pairs(ends[ts], hx), []
+            for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]), self.chunk_mb):
+                H = IrrepVertex(sym, tab, Om, hx, None, None, g[at], rows=[ht])
+                acc += np.einsum('tkt->k', H.left(ht, W[at].T)[:, n_p:])
+                got.append(H)
+            for hT in range(sym.g):
+                P0[ht, hT] = np.concatenate([H.Pm[hT] for H in got]), np.concatenate([H.Ppt[hT] for H in got])
+        # the poles at +-Omega_S: unit pieces (Dr, W) = (rho+_S, kappa^S) and (rho-_S, kappa~^S), taken S by S, '+'
+        # before '-', in CLOSED_FORMS_FORK_BLOCKS blocks of contiguous pieces, each block's F3 sums in a row of its own
+        # (lever L2), the blocks of the pieces built a chunk of pieces at a time and their left products taken a chunk
+        # of poles m at a time (lever L3)
+        units = [(hS, i, neg) for hS in range(sym.g) if sym.rows[hS ^ hp].n
+                 for i in range(len(sym.excs[hS])) for neg in (False, True)]        # neg: w_nu = -Omega_S
+        sets = {}                                                                   # (c, the poles m) of an irrep
+        for ht in sym.coupled:
+            for neg in (False, True):
+                c = self.poles[ht].f - float(neg)
+                sets[ht, neg] = (c, np.flatnonzero((c != 0) & self.poles[ht].bright))
+
+        def unit(q):
+            """(w_nu, h(t), c, the poles m) of the unit piece q."""
+            hS, i, neg = units[q]
+            w_nu = Om[sym.excs[hS][i]]
+            return (-w_nu if neg else w_nu), hS ^ hp, *sets[hS ^ hp, neg]
+
+        def unit_vertex(qs):
+            """The vertex of the unit pieces qs, all of one irrep, each at its own pole."""
+            hS = units[qs[0]][0]
+            i, neg = (np.array(x) for x in zip(*[units[q][1:] for q in qs]))
+            X, Y, kap, kapt = tab.X[hS][i], tab.Y[hS][i], tab.kap[hS][i], tab.kapt[hS][i]
+            minus = neg[:, None]
+            W = np.where(minus, kapt, kap)
+            return IrrepVertex(sym, tab, Om, hS, np.where(minus, Y, X), np.where(minus, X, Y), W, W,
+                               np.array([unit(q)[0] for q in qs]), [hS ^ hp])
+
+        def weights(q, ht, c, ms):
+            """c_m <S|g_m> of the unit piece q (-c_m <S~|g_m> at -Omega_S) for the poles ms."""
+            hS, i, neg = units[q]
+            ts, S = sym.orbs[ht], sym.excs[hS][i]
+            return c[ms] * ((-cm[ts, S] if neg else cp[ts, S]) @ self.poles[ht].Rn[:, ms])
+
+        offs = np.concatenate([[0], np.cumsum([len(unit(q)[3]) for q in range(len(units))])]).astype(int)
         # the pairs E_m - w_nu = D_k within CLOSED_FORMS_CONFLUENT_GAP, found here and closed after the blocks
         near_at = {}
-        for q, j in enumerate(js):
-            ms = sets[bool(w_u[j].real < 0)][1]
-            i, k = near_pairs(E[ms], D, w_u[j])
+        for q in range(len(units)):
+            w_nu, ht, _, ms = unit(q)
+            i, k = near_pairs(self.poles[ht].E[ms], Dp, w_nu)
             if len(i):
                 near_at[q] = (i, k)
-        blocks = np.array_split(np.arange(len(js)), min(len(js), CLOSED_FORMS_FORK_BLOCKS))
+        blocks = np.array_split(np.arange(len(units)), max(1, min(len(units), CLOSED_FORMS_FORK_BLOCKS)))
         forked = forking(self.workers, len(blocks))
         res_u = task_array(forked, int(offs[-1]))
-        acc_b = task_array(forked, (len(blocks), n * nS))
-        Pmu = task_array(forked, (2 * nS, nS, nS))
-        Pptu = task_array(forked, (2 * nS, nS, nS))
+        acc_b = task_array(forked, (len(blocks), len(dst.sat)))
+        kind = float if tab.real else complex
+        Pu = {}                                                                     # Pm, Ppt [neg, S, T, V] by irreps
+        for hS in sorted({hS for hS, _, _ in units}):
+            for hT in range(sym.g):
+                shape = (2, len(sym.excs[hS]), len(sym.excs[hT]), len(sym.excs[hT ^ hS]))
+                Pu[hS, hT] = task_array(forked, shape, kind), task_array(forked, shape, kind)
 
         def unit_block(b):
-            for piece in chunks(blocks[b], self.end_bytes(), self.chunk_mb):      # positions q in js
-                jj = js[piece]
-                lin, Pm, Ppt = self._linear(Dr_u[jj], W_u[jj], ('pp', 'b', 'c'))
-                Pmu[jj], Pptu[jj] = Pm, Ppt
-                for i, (q, j) in enumerate(zip(piece, jj)):
-                    w_nu = w_u[j]
-                    c, ms_all = sets[bool(w_nu.real < 0)]
-                    if not len(ms_all):
-                        continue
-                    H = lin.ends(slice(i, i + 1)) + self._two_boson(Pm[i:i + 1], Ppt[i:i + 1], 1.0 / (w_nu - a),
-                                                                    1.0 / (w_nu + a))
-                    for at in chunks(len(ms_all), 96 * N1, self.chunk_mb):         # positions in ms_all
-                        ms = ms_all[at]
-                        Y = H.left(L[:, ms])[0]                                     # (m, N1)
-                        wt = c[ms] * (coef_u[:, j] @ Rn[:, ms])
-                        den = D[None, :] - E[ms, None] + w_nu
-                        YQ = Y[:, n:]
-                        far = ~(np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP)
-                        YQd = np.divide(YQ, den, out=np.zeros_like(YQ), where=far)
-                        acc_b[b] += np.einsum('m,mk->k', wt, YQd)
-                        res_u[offs[q] + at] = wt * (Y[:, p] - YQd @ self.C[:, p])
+            for hS, run in groupby(blocks[b], key=lambda q: units[q][0]):
+                ht = hS ^ hp
+                x = self.poles[ht]
+                for qs in chunks(np.array(list(run)), sym.vertex_bytes(hS, [ht]), self.chunk_mb):
+                    H = unit_vertex(qs)
+                    for j, q in enumerate(qs):
+                        _, i, neg = units[q]
+                        for hT in range(sym.g):
+                            Pu[hS, hT][0][int(neg), i], Pu[hS, hT][1][int(neg), i] = H.Pm[hT][j], H.Ppt[hT][j]
+                        w_nu, _, c, ms_all = unit(q)
+                        for at in chunks(len(ms_all), 96 * dst.size, self.chunk_mb):   # positions in ms_all
+                            ms = ms_all[at]
+                            Y = x.left(H, ms, slice(j, j + 1))[0]                   # (the columns, m)
+                            wt = weights(q, ht, c, ms)
+                            den = Dp[:, None] - x.E[ms] + w_nu
+                            YQ = Y[n_p:]
+                            far = ~(np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP)
+                            YQd = np.divide(YQ, den, out=np.zeros(YQ.shape, np.result_type(YQ, den)), where=far)
+                            acc_b[b] += YQd @ wt
+                            res_u[offs[q] + at] = wt * (Y[at_p] - Cp @ YQd)
 
         each_task(unit_block, len(blocks), self.workers, name=lambda b: f'the unit poles of block {b}')
-        for j in js:
-            ms = sets[bool(w_u[j].real < 0)][1]
+        for q in range(len(units)):
+            w_nu, ht, _, ms = unit(q)
             if len(ms):
-                pos.append(E[ms] - w_u[j])
+                pos.append(self.poles[ht].E[ms] - w_nu)
         res.append(np.array(res_u))
         for row in acc_b:
             acc += row
         nF1 = int(offs[-1])
         for q in sorted(near_at):
-            j = js[q]
             i, k = near_at[q]
-            w_nu = w_u[j]
-            c, ms_all = sets[bool(w_nu.real < 0)]
-            rows = np.unique(i)
-            lin, Pm, Ppt = self._linear(Dr_u[j:j + 1], W_u[j:j + 1], ('pp', 'b', 'c'))
-            H = lin + self._two_boson(Pm, Ppt, 1.0 / (w_nu - a), 1.0 / (w_nu + a))
-            Y = H.left(L[:, ms_all[rows]])[0]
+            w_nu, ht, c, ms_all = unit(q)
+            x, rows = self.poles[ht], np.unique(i)
+            Y = x.left(unit_vertex([q]), ms_all[rows])[0]
             ms = ms_all[i]
-            wt = c[ms] * (coef_u[:, j] @ Rn[:, ms])
-            pairs[0].append(E[ms] - w_nu)
-            pairs[1].append(D[k])
-            pairs[2].append(wt * Y[np.searchsorted(rows, i), n + k] * self.C[k, p])
-        # the two-boson poles at +-(Omega_V + Omega_T), V <= T: their coefficients at the pole (pole_blocks)
-        wp = 1.0 / (a[None] - Om[:, None, None])                                    # [S, V, T]
-        wm = 1.0 / (a[None] + Om[:, None, None])
-        Pm_at = (Pm0 + np.einsum('SVT,xS,STV->xTV', wp, cp, Pmu[:nS], optimize=True)
-                 - np.einsum('SVT,xS,STV->xTV', wm, cm, Pmu[nS:], optimize=True))
-        Ppt_at = (Ppt0 - np.einsum('SVT,xS,STV->xTV', wm, cp, Pptu[:nS], optimize=True)
-                  + np.einsum('SVT,xS,STV->xTV', wp, cm, Pptu[nS:], optimize=True))
-        LQ = L[n:].reshape(n, nS, N1)
-        iu = np.triu_indices(nS)
-        accQ = np.zeros((n, nS), dtype=complex)
-        for sign, rows, kap, Pat in ((1, o, self.kap, Pm_at), (-1, v, self.kapt, Ppt_at)):
+            pairs[0].append(x.E[ms] - w_nu)
+            pairs[1].append(Dp[k])
+            pairs[2].append(weights(q, ht, c, ms) * Y[n_p + k, np.searchsorted(rows, i)] * Cp[k])
+        # the two-boson poles at +-(Omega_V + Omega_T), V <= T: their coefficients at the pole (pole_blocks), from Pm at
+        # '+' and Ppt at '-'
+        P_at = {}
+        for (ht, hT), (Pm, Ppt) in P0.items():
+            hS = ht ^ hp
+            ts, S = sym.orbs[ht], sym.excs[hS]
+            a = Om[sym.excs[hT]][:, None] + Om[sym.excs[hT ^ hS]][None, :]          # [T, V]
+            if len(S) and a.size:
+                below, above = a[None] - Om[S][:, None, None], a[None] + Om[S][:, None, None]     # [S, T, V]
+                gap_check(below, 'Omega_S against Omega_V + Omega_T')
+                plus, minus = cp[np.ix_(ts, S)], cm[np.ix_(ts, S)]
+                (Pm_p, Pm_m), (Pt_p, Pt_m) = Pu[hS, hT]
+                Pm = Pm + np.tensordot(plus, Pm_p / below, 1) - np.tensordot(minus, Pm_m / above, 1)
+                Ppt = Ppt - np.tensordot(plus, Pt_p / above, 1) + np.tensordot(minus, Pt_m / below, 1)
+            P_at[ht, hT] = Pm, Ppt
+        for sign, kap in ((1, self.kap), (-1, self.kapt)):
             # '+' (Pm, occupied satellites, kappa of the virtual rows) and '-' (Ppt, the other sides)
-            c = f - float(sign < 0)
-            ms_all = np.flatnonzero((c != 0) & self.bright)
-            if not len(ms_all):
-                continue
-            other = v if sign > 0 else o
-            # in chunks of the poles m (lever L3): about ten (m, n_S, n_S) and (m, r, n_S) arrays at a time
-            for ms in chunks(ms_all, 16 * (10 * nS * nS + 4 * len(rows) * nS), self.chunk_mb):
-                C = np.einsum('xm,xTV->mTV', Rn[:, ms], Pat, optimize=True)             # [m, T, V]
-                A = np.einsum('rTm,Vr->mVT', LQ[other][:, :, ms], kap[:, other, p], optimize=True)
-                den = E[ms, None, None] - sign * Om[None, None, :] - self.e[rows][None, :, None]   # [m, r, T]
-                Gr = np.einsum('um,Tur->mrT', L[:n, ms], self.tS[:, :, rows], optimize=True)   # (m, r, T)
-                near = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
-                if near.any():
-                    # the pair of E_m -+ (Omega_V + Omega_T) and D_(r, V) = e_r -+ Omega_V, for every V
-                    mi, ri, T = np.nonzero(near)
-                    pairs[0].append((E[ms[mi], None] - sign * a[:, T].T).ravel())
-                    pairs[1].append((self.e[rows][ri, None] - sign * Om[None, :]).ravel())
-                    pairs[2].append((sign * c[ms[mi], None] * C[mi, T, :] * Gr[mi, ri, T][:, None]
-                                     * Cp[rows][ri, :]).ravel())
-                Gd = np.divide(Gr, den, out=np.zeros_like(Gr), where=~near)
-                B = np.einsum('mrT,rV->mTV', Gd, Cp[rows], optimize=True)
-                Q = C * (A.transpose(0, 2, 1) + B)
-                pair = Q + Q.transpose(0, 2, 1) - np.einsum('mV,VT->mVT', np.einsum('mVV->mV', Q), np.eye(nS))
-                pos.append((E[ms, None] - sign * a[iu][None, :]).ravel())
-                res.append((sign * c[ms, None] * pair[:, iu[0], iu[1]]).ravel())
-                nF1 += len(ms) * len(iu[0])
-                accQ[rows] -= sign * np.einsum('m,mTS,mrT->rS', c[ms], C, Gd, optimize=True)
-        acc += accQ.ravel()
-        pos.append(D)
-        res.append(acc * self.C[:, p])
+            for hm in sym.coupled:
+                x, c, ms_all = self.poles[hm], *sets[hm, sign < 0]
+                duos = [hT for hT in range(sym.g) if len(sym.excs[hT]) * len(sym.excs[hT ^ hm ^ hp])]
+                size = sum(len(sym.excs[hT]) * len(sym.excs[hT ^ hm ^ hp]) for hT in duos)
+                # in chunks of the poles m (lever L3): about ten arrays (m, T, V) and four over the satellites at a time
+                for ms in chunks(ms_all, 16 * (10 * size + 4 * len(sym.rows[hm].sat)), self.chunk_mb):
+                    Q = {}
+                    for hT in duos:
+                        Q[hT], near = self._duo(p, hm, hT, ms, c, sign, kap, P_at[hm, hT][int(sign < 0)], Cp, acc)
+                        for got, new in zip(pairs, near):
+                            got.append(new)
+                    for hT in duos:
+                        hV = hT ^ hm ^ hp
+                        if hV < hT:
+                            continue
+                        a = Om[sym.excs[hT]][:, None] + Om[sym.excs[hV]][None, :]
+                        pair = Q[hT] + Q[hV].transpose(0, 2, 1)                     # V and T, V <= T, in either order
+                        if hV == hT:
+                            i = np.arange(len(a))
+                            pair[:, i, i] /= 2
+                            iu = np.triu_indices(len(a))
+                            a, pair = a[iu], pair[:, iu[0], iu[1]]
+                        pos.append((x.E[ms, None] - sign * a.ravel()[None, :]).ravel())
+                        res.append((sign * c[ms, None] * pair.reshape(len(ms), -1)).ravel())
+                        nF1 += len(ms) * a.size
+        pos.append(Dp)
+        res.append(acc * Cp)
         pos, res = np.concatenate(pos), np.concatenate(res)
         pairs = tuple(np.concatenate(x) if x else np.zeros(0, dtype=complex) for x in pairs)
         if return_counts:
-            return pos, res, pairs, {'F1': nF1, 'F3': len(D), 'pairs': len(pairs[0])}
+            return pos, res, pairs, {'F1': nF1, 'F3': len(Dp), 'pairs': len(pairs[0])}
         return pos, res, pairs
+
+    def _duo(self, p, hm, hT, ms, c, sign, kap, Pat, Cp, acc):
+        """The two-boson poles E_m - sign (Omega_V + Omega_T) of the poles ms of the irrep hm and the excitations T of
+        the irrep hT for `sigma_c_diagonal`: (Q [m, T, V], pairs), the residue of the pole is sign c_m (Q_TV + Q_VT), or
+        sign c_m Q_TT at V = T, with
+            Q_TV = C_TV (sum_r L_m,(rT) kap^V_rp + sum_r G_rT / (E_m - sign Omega_T - e_r) C_(rV),p),
+        C_TV = sum_t R_tm Pat_tTV and G_rT = sum_u L_um (ur|T), r of the irrep h(T) ^ h(m), in the first sum on the side
+        of kap and in the second on the other. The satellites (r, V) of the second sum get their part of the F3
+        coefficients acc. A denominator below CLOSED_FORMS_CONFLUENT_GAP leaves both and goes to the pair terms
+        (a, b, A) of E_m - sign (Omega_V + Omega_T) and D_(rV), for every V."""
+        sym, x, Om = self.sym, self.poles[hm], self.Om
+        src, dst, hr = sym.rows[hm], sym.rows[sym.orb[p]], hT ^ hm
+        T, V, us, E = sym.excs[hT], sym.excs[hT ^ hm ^ sym.orb[p]], src.orbs, x.E[ms]
+        CTV = np.tensordot(x.Rn[:, ms].T, Pat, 1)                                   # [m, T, V]
+        Q, near = np.zeros(CTV.shape, dtype=complex), []
+        if not len(sym.orbs[hr]):
+            return Q, near
+        s, d = src.slabs[hr], dst.slabs[hr]
+        occ, vir = (slice(0, s.no), sym.occ[hr]), (slice(s.no, s.nr), sym.vir[hr])
+        (side, rows), (across, others) = (occ, vir) if sign > 0 else (vir, occ)
+        if len(others):
+            LQ = x.left_rows(ms)[:, src.n + s.start:src.n + s.stop].reshape(len(ms), s.nr, s.m)[:, across]
+            Q += CTV * np.einsum('mrT,Vr->mTV', LQ, kap[np.ix_(V, others)][:, :, p], optimize=True)
+        if len(rows):
+            CpV = Cp[d.start:d.stop].reshape(d.nr, d.m)[side]                       # [r, V]
+            den = E[:, None, None] - sign * Om[T][None, None, :] - self.e[rows][None, :, None]          # [m, r, T]
+            Gr = np.einsum('mu,Tur->mrT', x.Ln[ms], self.tS[np.ix_(T, us, rows)], optimize=True)
+            close = np.abs(den) < CLOSED_FORMS_CONFLUENT_GAP
+            if close.any():
+                mi, ri, Ti = np.nonzero(close)
+                near = [(E[mi, None] - sign * (Om[T[Ti], None] + Om[V][None, :])).ravel(),
+                        (self.e[rows][ri, None] - sign * Om[V][None, :]).ravel(),
+                        (sign * c[ms[mi], None] * CTV[mi, Ti] * Gr[mi, ri, Ti][:, None] * CpV[ri]).ravel()]
+            Gd = np.divide(Gr, den, out=np.zeros(Gr.shape, dtype=np.result_type(Gr, den)), where=~close)
+            Q += CTV * np.einsum('mrT,rV->mTV', Gd, CpV, optimize=True)
+            view = acc[d.start:d.stop].reshape(d.nr, d.m)                           # a view of acc
+            view[side] -= sign * np.einsum('m,mTV,mrT->rV', c[ms], CTV, Gd, optimize=True)
+        return Q, near
 
     def sigma_diagonal(self, p, hermitian=True):
         """(Sigma^(2) - Sigma^(0))_pp as a 1 x 1 PairedPoleSum: the HF change on G^(1)'s density plus
@@ -1236,54 +1390,67 @@ class SGILCycle2:
         occ = f[None, :] - f[:, None]                                               # [m, n]: f_n - f_m
         return dens, occ
 
-    def end_bytes(self):
-        """About the bytes per end of the arrays that blocks_at and _linear build (a dozen (n_S, n, n) arrays and the
-        boson block), the measure of their chunks of ends."""
-        return 16 * (12 * self.n ** 2 * self.nS + 4 * self.nS ** 2)
+    def chi_at(self, w, irreps=None):
+        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, by the bubble form at w. It
+        couples only factors of one pair irrep, and `irreps` names the pair irreps to take (None: all), the elements of
+        the others left at zero.
 
-    def bubble_blocks(self):
-        """The pairs (occupied poles, empty poles) and (empty, occupied) of G^(1), the only blocks of pole pairs (m, n)
-        where the bubble's factor f_n - f_m is nonzero. They are slices where the occupied poles (f = 1) come first and
-        the empty ones (f = 0) after them, as _upfold sorts them (by real part, with f = Re E < mu), so that R[:, b] and
-        L[:n, b] are views and not copies of N1 x len(b) for each chunk of ends. Otherwise they are index arrays."""
-        occupied, empty = self.f == 1, self.f == 0
-        no = int(np.count_nonzero(occupied))
-        if occupied[:no].all() and empty[no:].all():
-            mo, mv = slice(0, no), slice(no, len(occupied))
-        else:
-            mo, mv = np.flatnonzero(occupied), np.flatnonzero(empty)
-        return ((mo, mv), (mv, mo))
-
-    def chi_at(self, w):
-        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, by the bubble form at w.
-
-        Only the pole pairs (m, n) of G^(1) with one pole occupied and the other empty enter (bubble_blocks, the cost
-        note's lever L5). The ends Q and the rows m go in chunks (lever L3), each chunk's (L^T H_Q R)_mn closed at once
-        with the bubble factor fac_mn and the orbital rows of R and L into Z_Q,ab = sum_mn R_am fac_mn (L^T H_Q R)_mn
-        L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab. The chunks of ends run on self.workers forked processes (lever
-        L2), each writing its own rows Q of Z. Inside a worker of a stage that is forked itself (route C's nodes) they
-        run in turn."""
-        n, F, R, L, E, f = self.n, self.F, self.R, self.L, self.E, self.f
+        Only the pole pairs (m, n) of G^(1) with one pole occupied and the other empty enter (the cost note's lever L5),
+        and with the ends of the pair irrep h_Q only those with h(n) = h(m) ^ h_Q (lever L4). The smaller of the two
+        sets meets the vertex first, as L_m^T H_Q or as H_Q R_n. The ends Q and the poles of that set go in chunks
+        (lever L3), each chunk's (L^T H_Q R)_mn closed at once with the bubble factor fac_mn and the orbital rows of R
+        and L into Z_Q,ab = sum_mn R_am fac_mn (L^T H_Q R)_mn L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab. The chunks
+        of ends run on self.workers forked processes (lever L2), each writing its own rows Q of Z. Inside a worker of a
+        stage that is forked itself (route C's nodes) they run in turn."""
+        n, F, sym = self.n, self.F, self.sym
         naux = F.shape[0]
-        pieces = chunks(naux, self.end_bytes(), self.chunk_mb)
+        taken = [h for h in self.factors if irreps is None or h in irreps]
+        pieces = [(h, qs) for h in taken
+                  for qs in (self.factors[h][at] for at in chunks(len(self.factors[h]), sym.vertex_bytes(h),
+                                                                  self.chunk_mb))]
         Z = task_array(forking(self.workers, len(pieces)), (naux, n, n))
 
         def ends(i):
-            qs = pieces[i]
-            H = self.blocks_at(F[qs], w)
-            for a, b in self.bubble_blocks():
-                na, nb = selection_size(a), selection_size(b)
-                if not na or not nb:
+            hx, qs = pieces[i]
+            H = self.irrep_vertex(hx, sym.pairs(F[qs], hx), w)
+            for h in sym.coupled:
+                x, y = self.poles[h], self.poles[h ^ hx]
+                if y is None:
                     continue
-                Rb, Lb = R[:, b], L[:n, b]
-                for piece in chunks(na, 16 * len(qs) * (2 * self.N1 + 2 * nb), self.chunk_mb):
-                    ms = selection_part(a, piece)
-                    X = H.left(L[:, ms]) @ Rb                                           # (Q, m, len(b))
-                    X *= (f[b][None, :] - f[ms][:, None]) / (w - E[ms][:, None] + E[b][None, :])
-                    Z[qs] += np.einsum('am,qmn,bn->qab', R[:n, ms], X, Lb, optimize=True)
+                part = np.zeros((len(qs), len(sym.orbs[h]), len(sym.orbs[h ^ hx])), dtype=complex)
+                for a, b in ((x.occupied, y.empty), (x.empty, y.occupied)):
+                    first = a.stop - a.start <= b.stop - b.start
+                    few, many = (a, b) if first else (b, a)
+                    if few.stop == few.start:
+                        continue
+                    size = 2 * (len(y.R if first else x.R) + many.stop - many.start)
+                    for piece in chunks(few.stop - few.start, 16 * len(qs) * size, self.chunk_mb):
+                        some = slice(few.start + int(piece[0]), few.start + int(piece[-1]) + 1)
+                        if first:                                               # (Q, m, n)
+                            ms, ns, M = some, b, y.dot_right(x.left(H, some), b).transpose(0, 2, 1)
+                        else:
+                            ms, ns, M = a, some, x.dot_left(y.right(H, some), a)
+                        M = M * ((y.f[ns][None, :] - x.f[ms][:, None]) / (w - x.E[ms][:, None] + y.E[ns][None, :]))
+                        part += product(product(x.Rn[:, ms], M), y.Ln[ns])
+                Z[np.ix_(qs, sym.orbs[h], sym.orbs[h ^ hx])] = part
         each_task(ends, len(pieces), self.workers,
-                  name=lambda i: f'chi^(2) at w = {w:.6g}, the ends {pieces[i][0]} to {pieces[i][-1]}')
-        return self.s * np.einsum('Pba,Qab->PQ', F, Z, optimize=True)
+                  name=lambda i: f'chi^(2) at w = {w:.6g}, the ends {pieces[i][1][0]} to {pieces[i][1][-1]}')
+        out = np.zeros((naux, naux), dtype=complex)
+        for h in taken:
+            qs = self.factors[h]
+            out[np.ix_(qs, qs)] = self.s * product(sym.pairs(F[qs].transpose(0, 2, 1), h), sym.pairs(Z[qs], h).T)
+        return out
+
+    def chi1_at(self, w, qs=slice(None)):
+        """chi^(1)(w)_PQ = s sum_ab F^P_ab drho[F^Q](w)_ab, cycle 1's density response, by its poles +-Omega_S, for the
+        factors qs (all by default) at both ends."""
+        cp, cm = (x[qs] for x in self._factor_ends)
+        return self.s * ((cp / (w - self.Om)) @ cp.T - (cm / (w + self.Om)) @ cm.T)
+
+    @cached_property
+    def _factor_ends(self):
+        """(<S|F^Q>, <S~|F^Q>) of the factors, (N_aux, n_S) each."""
+        return self.proj(self.F)
 
     def chi(self, return_counts=False):
         """chi^(2) as a PoleSum over (N_aux, N_aux): the poles w_nu of H and the bubble poles E_m - E_n."""

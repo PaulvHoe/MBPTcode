@@ -376,6 +376,8 @@ class CBB2Cycle2(SGILCycle2):
     @cached_property
     def R(self):
         """The closure's right eigenvectors as columns (N1, N1), for the full residue matrices and the checks."""
+        if self.closure == 'dyson':
+            return super().R
         gap_check(self.closure_gaps, 'a satellite of the outgoing leg at a level of the closure line')
         R = np.eye(self.N1, dtype=self.E.dtype)
         R[:self.n, self.n:] = self.Rb.reshape(self.n, -1)
@@ -384,6 +386,8 @@ class CBB2Cycle2(SGILCycle2):
     @cached_property
     def L(self):
         """The closure's left eigenvectors as columns (N1, N1), L^T R = 1."""
+        if self.closure == 'dyson':
+            return super().L
         gap_check(self.closure_gaps, 'a satellite of the outgoing leg at a level of the closure line')
         L = np.eye(self.N1, dtype=self.E.dtype)
         L[self.n:, :self.n] = -self.Rb.reshape(self.n, -1).T
