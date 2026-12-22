@@ -599,14 +599,24 @@ evaluator.
   check 3 for the two smallest swaps, planted in the review of 2026-12-21), and the orders test pins the SG schemes'
   cycle 2 through v⁵, the static diagrams as they stand included, on H4 and H2/6-31G at T = 0. The nesting carries
   that to the diagrams of the cycle-based cycle 2 whose reversal its set lacks and which SG-Γ/W's cycle 2 holds (11
-  dynamic and 4 static at v⁴, 74 and 8 at v⁵). The orientation is not checked for its other 4 and 72 such dynamic
-  diagrams, nor for the SG schemes' cycle 3 at v⁵ (181 and 161 dynamic and 38 static diagrams each whose reversal the
-  set lacks, the reversals of SG-Γ/W's 10 drops of cycle 2 among them). Nor is the absence from the cycle-based
-  cycle 2 of 8 and 56 static diagrams of the exact set at v⁴ and v⁵, which vanish on H2. A molecule without inversion
-  symmetry sees the dynamic ones: on HeH⁺/STO-3G, with H2's two orbitals, all but 5 of the 503 (15 and 146 of the
-  cycle-based cycle 2, 181 and 161 of the SG schemes' cycle 3) differ from their reversal, by 0.34 to 0.42 of the
-  diagram's largest element at the median. The 64 static ones are 8.7 to 42 times the largest element of the
-  cycle-based cycle 2's symmetrized static part at that order there.
+  dynamic and 4 static at v⁴, 74 and 8 at v⁵). The backend on HeH⁺/STO-3G, with H2's two orbitals and no inversion
+  symmetry (boxes to 108, five couplings, ADA job 1005077 at d2a131a), checks the orientation of its other 4 and 72
+  such dynamic diagrams, and of the 181 and 161 of the SG schemes' cycle 3 at v⁵ whose reversal the set lacks, the
+  reversals of SG-Γ/W's 10 drops of cycle 2 among them. Putting the reversal of one of them in its place moves the
+  quantity there by at least 4.4e-3 of its largest element, and by at least 4.5 times the backend's deviation from the
+  sets at box 108. Two diagrams of cycle 3, 5.0180 and 5.0593 in the catalogue, are symmetric on HeH⁺. On H4 (ADA job
+  1003229) their reversals move the quantity by 0.18 to 0.55 of its largest element, while the antisymmetric part of
+  the backend's deviation, all that a reversal changes, falls with the box to 0.004 (SG-I/L) and 0.012 (SG-Γ/W) at box
+  30. The 8 and 56 static diagrams of the exact set at v⁴ and v⁵ that vanish on H2 are absent from the cycle-based
+  cycle 2, as they should be: on HeH⁺ each is at least 8.7 times the largest element of its symmetrized static part at
+  that order, from which the backend deviates by less than 4e-3 of that element. The backend's static part does not
+  see the orientation of the 38 static diagrams of each SG scheme's cycle 3 at v⁵ whose reversal the set lacks. The
+  orders test does: at T = 0 the static diagrams of cycle 3 as they stand equal the Hartree-Fock potential of G^(2)'s
+  density at v³ to v⁵, with G^(2) expanded in λ through milestone 2's and 2b's Σ^(2), to 1.9e-11 of their largest
+  element, while the transposed density misses them at v⁵ by 0.16 to 1.1 on H4 and H2/6-31G. Of the 38, 17 move the
+  static part by at least 1.4e-2 of its largest element there when their reversal takes their place. The other 21 have
+  the value of their reversal on every system with real orbitals, because a Hartree potential is symmetric in p and q:
+  19 are one, and 2 are the exchange potential of a line with one inserted.
 
 ## CB-B2's cycle 2
 
@@ -837,9 +847,9 @@ exact sets:
   6.2e-14, TEST_PLAN's bar 1e-12), a quadrature over the times at small β (to 5.9e-14), the reversal and the reality
   on H4, β gap up to 1e5 without an overflow, `sigma_sum` and the refusals.
 
-`tests/test_hedin_closed_forms_orders.py` (fast, 14 s and 0.14 GB on one thread), the sets at T = 0 at v² to v⁴, on
-H2/STO-3G, linear H4/STO-3G and H2/6-31G (bond and spacing 1.4 Bohr), the closed forms' λ^k coefficients from a circle
-of complex couplings:
+`tests/test_hedin_closed_forms_orders.py` (fast, 19 s and 0.15 GB on one thread), the sets at T = 0 at v² to v⁴ and
+cycle 3's static diagrams through v⁵, on H2/STO-3G, linear H4/STO-3G and H2/6-31G (bond and spacing 1.4 Bohr), the
+closed forms' λ^k coefficients from a circle of complex couplings:
 - The exact set against the oracle's static and dynamic parts (to 9.8e-12 relative, bar 2e-10).
 - Cycle 1 against milestone 1 (to 1.1e-14), with no static diagram.
 - SG-I/L's cycle 2 against milestone 2: the static diagrams as they stand against the static part with G^(1)'s
@@ -847,10 +857,14 @@ of complex couplings:
   From v⁴ on the two readings of the density differ by more than 1e-2 of the largest element on H4 and H2/6-31G.
 - SG-Γ/W's dynamic part against milestone 2b's route A (to 1.5e-11, bar 1e-9), which checks SG-Γ/W's λ⁴ coefficient
   in the closed forms' own coupling, and its static diagrams equal SG-I/L's as sets.
+- Cycle 3's static diagrams at v³ to v⁵ (4, 28 and 112 of SG-I/L, 4, 28 and 132 of SG-Γ/W) as they stand against
+  Σ_HF[G^(2)] − Σ_HF[G^(0)], with G^(2)'s density as it stands from milestones 2 and 2b (to 9.5e-13, bar 5e-11, and
+  1.9e-11, bar 1e-9). At v⁵ the potential of the Hermitian density misses them by more than 1e-2 of the largest
+  element on H4 and H2/6-31G, so the check sees their orientation.
 
-`tests/test_hedin_closed_forms_orders_v5.py` (slow, 62 s and 0.13 GB on one thread), the same checks at v⁵ (1334 exact
-diagrams, 16 of cycle 1, 188 and 256 of the SG schemes' cycle 2): the exact set to 7.1e-11, cycle 1 to 4.1e-14,
-SG-I/L to 2.4e-12 and SG-Γ/W to 9.8e-11.
+`tests/test_hedin_closed_forms_orders_v5.py` (slow, 62 s and 0.13 GB on one thread), the same checks of the exact set
+and of cycles 1 and 2 at v⁵ (1334 exact diagrams, 16 of cycle 1, 188 and 256 of the SG schemes' cycle 2): the exact set
+to 7.1e-11, cycle 1 to 4.1e-14, SG-I/L to 2.4e-12 and SG-Γ/W to 9.8e-11.
 
 `tests/test_hedin_closed_forms_backend_orders.py` (fast, 32 s and 0.13 GB on one thread), the backend against the sets
 on H2/STO-3G (bond 1.4 Bohr), on E0's System at the couplings 0.0125, 0.025, 0.05 and 0.1, at the Matsubara points
@@ -1056,10 +1070,7 @@ module's docstring.
   in the project's notes. The cycle-based schemes' cycle 3 is out of the backend's reach, so its 1024 diagrams at v⁵
   are checked by their counts and by their place in the exact set alone. The cycle-based schemes' cycle 2 against the
   backend is not a test either, while TEST_PLAN sections 5.3 and 11 put it in the slow tier: it ran on H2 in ADA jobs
-  1000269 and 1002669, 57 to 96 minutes a lane in the first.
-- The orientation of the diagrams that H2 cannot sign apart where no other check pins it, and the absence from the
-  cycle-based cycle 2 of the static diagrams that vanish on H2 (the section The diagram sets). HeH⁺/STO-3G, with H2's
-  two orbitals, sees them at T = 0, and the backend has not run on it.
+  1000269 and 1002669, 57 to 96 minutes a lane in the first, and on HeH⁺ in job 1005077, 36 to 68 minutes a lane.
 - The sets from `'H'` have no check of their values against an independent reference: the orders and backend tests
   build `'HF'` starts only. TEST_PLAN section 6's reference for them, the Hubbard dimer on the Hartree line G_H, is not
   built.
