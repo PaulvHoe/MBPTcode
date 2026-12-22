@@ -28,13 +28,19 @@ block of internal boson frequencies at a time (transfer_block_size: the most fre
 Numerics.layout.tile_gb, HEDIN_TILE_GB when None). Every step of a transfer works frequency by frequency (the
 screening at w + O, the coupling at w - O), so _sigma_terms asks each tangent for one block, sums it into the
 result and drops it before the next, and a transfer holds its tangents for one block, not for the whole boson grid.
+In target columns with the line that reads the result (Tangents with cols and closing), that line meets each transfer's
+part on the vertex box before it is dropped (backend.BoxSum), the static direction's partial fractions are made a few
+row orbitals at a time after the transfers (Tangents._row_pass), and its map in blocks of the box's frequencies
+(Tangents._nu_blocks).
 
 Time: every sum is a matrix product with a long inner dimension. A sum over the factors Q of L^Q T R^Q is a
 four-index map (backend.sandwich), and the self-energy tangent's term of the perturbed line first sums its two
 ends over w and Q into one N^2 x N^2 map per nu (_pair_operator). The transfers are independent of each other,
 and run in parallel over the backend's transfer_workers (Tangents._each_transfer: forked processes where the
 platform forks, else threads), each worker over a contiguous range of them in order, so a tangent built one
-transfer at a time keeps one transfer per worker. Where
+transfer at a time keeps one transfer per worker. Inside mpi_grid.distributed(comm) each rank computes a contiguous
+share of the transfers over its own workers, and every rank ends with every rank's rows verbatim
+(Tangents._sigma_terms, docs/parallel.md). Where
 time reversal holds (a real Hamiltonian, and a direction from it, Tangents._mirrored), the transfers -m follow from
 +m, X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m), and only m >= 0 is computed. On a line whose model has the
 identity for eigenvectors (the start line, in the start's orbitals) the transforms to its eigenbasis are skipped.
@@ -68,6 +74,7 @@ L, have tangents through an inner GMRES and the second derivative of the kernel'
 (_solve_vertex_dynamic, _apply_kernel_dynamic, second_order.GeneralSecondTangents), and a process forked over the
 transfers runs the engines nested in its own in order (_IN_WORKER).
 """
+import contextlib
 import math
 import threading
 
@@ -76,14 +83,17 @@ from scipy.special import expit
 
 from src.Base.numerical_flags import flag
 from src.SingleReference.HedinCycles.matsubara import dlr
-from src.SingleReference.HedinCycles.matsubara.backend import (HedinClosedSumsWarning, ThreePoint, apply_sandwich,
-                                                             depends_on, sandwich, static_coefficients)
+from src.SingleReference.HedinCycles.matsubara.backend import (BoxSum, HedinClosedSumsWarning, PairVertex, ThreePoint,
+                                                             apply_sandwich, depends_on, real_product, sandwich,
+                                                             static_coefficients)
 from src.SingleReference.HedinCycles.matsubara.systems import HedinIrrepsWarning
 
 from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
 from src.Base.numerics.constants import HEDIN_PARTIAL_FRACTION_GAP, HEDIN_TILE_GB, HEDIN_TRANSFER_SYMMETRY_TOL
 from src.Base.numerics.constants import HEDIN_PAIR_WEIGHT_CUT
+from src.Base.utils.parallel.mpi_grid import (allgather_ranges, contiguous_block, current_comm, distributed,
+                                               lockstep)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 
@@ -142,18 +152,34 @@ def transfer_block_size(numerics, bytes_per_position):
 SIGMA_PRODUCT_ARRAYS = 8
 
 
-def sigma_working_bytes(numerics, N, naux, n_box, bosons, nq=None):
+def static_map_frequencies(numerics, N, n_box, nq):
+    """The fermion frequencies of the vertex box (n_box) in the largest block of a transfer's static map on the start
+    line (Tangents._nu_blocks): two at least (a frequency and its mirror image), n_box at most."""
+    size = transfer_block_size(numerics, 2 * STATIC_MAP_ARRAYS * 16 * N ** 3 * nq)
+    return n_box if size >= n_box // 2 else 2 * size
+
+
+def sigma_working_bytes(numerics, N, naux, n_box, bosons, nq=None, blocked=False):
     """The bytes one transfer of the self-energy tangent (Tangents._sigma_terms) holds beside its tangent blocks: the
     static direction's map and one pair operator being added to it, n_box N^4 complex numbers each (n_box = 2 n_vertex
     the fermion frequencies of the vertex box, one map alone on the start line, where the map comes from the partial
-    fractions of fraction_bytes), and the products of one block of boson frequencies, SIGMA_PRODUCT_ARRAYS
-    arrays of n_box N_aux N^2 complex numbers per frequency in blocks that fit Numerics.layout.tile_gb (one frequency at
-    least, all `bosons` at most). The backend's memory model adds it to each transfer (MatsubaraBackend._memory_mb).
-    nq: the result's columns, N (None) or the n_t target columns of a run with targets, which hold N^3 n_t in place of
-    each N^4 and N n_t in place of each N^2."""
+    fractions of fraction_bytes), and the products of one block of boson frequencies, SIGMA_PRODUCT_ARRAYS arrays of
+    n_box N_aux N^2 complex numbers per frequency in blocks that fit Numerics.layout.tile_gb (one frequency at least,
+    all `bosons` at most). The backend's memory model adds it to each transfer (MatsubaraBackend._memory_mb). nq: the
+    result's columns, N (None) or the n_t target columns of a run with targets, which hold N^3 n_t in place of each N^4
+    and N n_t in place of each N^2. blocked: the map in blocks of the box's frequencies (static_map_frequencies),
+    STATIC_MAP_ARRAYS arrays of N^3 nq complex numbers for each frequency of a block, as on the start line with
+    'fractions' in REORDERINGS (a run with targets), in place of the two whole maps, and the sums of 'box_sums' in place
+    of the products."""
     nq = N if nq is None else nq
     per_w = 16 * N * nq * n_box * naux * SIGMA_PRODUCT_ARRAYS
-    return 2 * 16 * n_box * N ** 3 * nq + per_w * min(bosons, transfer_block_size(numerics, per_w))
+    positions = min(bosons, transfer_block_size(numerics, per_w))
+    if blocked:
+        # the sums with the vertex tangent on the start line contract the factors first: two arrays of N^2 N_aux nq
+        # per boson position (E of _sigma_terms and its rows in the order of the product)
+        return (STATIC_MAP_ARRAYS * 16 * static_map_frequencies(numerics, N, n_box, nq) * N ** 3 * nq
+                + 2 * 16 * positions * N ** 2 * naux * nq)
+    return 2 * 16 * n_box * N ** 3 * nq + per_w * positions
 
 
 def fraction_gap(beta):
@@ -183,6 +209,17 @@ def fraction_bytes(N, n_box, m_vertex, pairs, bosons, nq=None):
     return 16 * ((2 * n_box + 2 * m_vertex) * N ** 3 * nq + pairs * bosons * N * nq)
 
 
+#: the arrays per fermion frequency of the vertex box, each of N^3 n_q complex numbers, for which a transfer's static
+#: map on the start line sizes its blocks of frequencies (Tangents._nu_blocks): the map, the rows of J_b taken out for
+#: it, S1's tail and the product being formed
+STATIC_MAP_ARRAYS = 4
+
+#: the fixed ranges of the row orbital over the workers in the static direction's pass of a run with targets
+#: (Tangents._row_pass): each holds its own sums of the transfers' parts met by the closing line, so more ranges than
+#: workers hold memory for nothing
+STATIC_PASS_CHUNKS = 16
+
+
 #: the arrays per boson frequency, each of N^4 complex numbers, for which the static map's build on the start line
 #: (Tangents._static_fractions) sizes its blocks of boson frequencies: H_w and the bare part's product added to it
 FRACTION_BUILD_ARRAYS = 2
@@ -208,6 +245,40 @@ def fraction_build_bytes(numerics, N, bosons, nq=None):
     (MatsubaraBackend._fraction_bytes). nq as in fraction_block_bytes."""
     per_w = fraction_block_bytes(N, nq)
     return per_w * min(bosons, transfer_block_size(numerics, per_w))
+
+
+#: the arrays of N_aux N n_q complex numbers per fermion frequency of the box that a transfer's part met by the closing
+#: line and the bare interaction takes (the line times it, and that with its axes in order for the product with B)
+MET_ARRAYS = 2
+
+
+def _row_bytes(N, R, n_box, shift, nq):
+    """The bytes per row orbital of the static direction's pass (Tangents._row_pass): J_c, J_b on the box shifted by up
+    to `shift`, the map's STATIC_MAP_ARRAYS on the box (each N^2 n_q complex numbers per frequency) and the part they
+    make, R n_box n_q."""
+    return 16 * nq * (N ** 2 * (n_box + (n_box + shift) + STATIC_MAP_ARRAYS * n_box) + R * n_box)
+
+
+def row_pass_orbitals(numerics, N, R, n_box, shift, nq):
+    """The row orbitals that the static direction's pass takes at a time: the most whose arrays (_row_bytes) fit the
+    tile, one at least."""
+    return min(N, transfer_block_size(numerics, _row_bytes(N, R, n_box, shift, nq)))
+
+
+def row_pass_bytes(numerics, N, R, n_box, m_vertex, transfers, pairs, bosons, nq):
+    """The bytes of the static direction's pass over the row orbitals (Tangents._row_pass, a run with nq target columns)
+    for `transfers` transfers of one rank, as (per worker, fixed). Per worker: the arrays of the row orbitals taken at a
+    time (_row_bytes), their rows of H for the `pairs` pairs that keep the direct product, one block of the fractions'
+    build (at most the tile) and what the closing line makes of a part (MET_ARRAYS, at most the tile). Fixed: the
+    transfers' static directions (R N^2 complex numbers each), the ranges' own sums of the parts met by the closing line
+    (STATIC_PASS_CHUNKS times two of n_box N nq per transfer) and that line on the box and its shifts."""
+    na = row_pass_orbitals(numerics, N, R, n_box, m_vertex, nq)
+    met = MET_ARRAYS * 16 * R * N * nq
+    worker = (na * _row_bytes(N, R, n_box, m_vertex, nq) + 16 * pairs * bosons * na * nq
+              + fraction_build_bytes(numerics, N, bosons, nq) + met * min(n_box, transfer_block_size(numerics, met)))
+    fixed = 16 * (transfers * R * N ** 2 + STATIC_PASS_CHUNKS * transfers * 2 * n_box * N * nq
+                  + (n_box + 2 * m_vertex) * N ** 2)
+    return worker, fixed
 
 
 class LineTangent:
@@ -537,10 +608,18 @@ class Tangents:
     (_sigma_terms). That is exact where every consumer reads those columns alone, as SG-I/L's cycle 2 does (its
     self-energy -v G X reads the column q of X^Q, and X's tangent the column q of the vertex tangent, since its coupling
     is bare). The rules in REFUSED_IN_TARGET_COLUMNS, a dynamic kernel and a kernel applied to L away from its fixed
-    point need a tangent in every pair, and are refused."""
+    point need a tangent in every pair, and are refused.
 
-    def __init__(self, backend, seed, cols=None):
+    closing: None, or in target columns the line G that the result's one reader, the self-energy -v G X, puts between
+    the bare interaction and X. The self-energy tangent's part on the vertex box is then met by v and G transfer by
+    transfer (BoxSum, _sigma_terms) and never held: (2 m_vertex + 1) 2 n_vertex N n_t numbers in place of N_aux times as
+    many."""
+
+    def __init__(self, backend, seed, cols=None, closing=None):
         self.backend, self.seed, self.ctx = backend, seed, backend.ctx
+        if closing is not None and cols is None:
+            raise ValueError('a closing line belongs to an engine in target columns')
+        self.closing = closing
         self.g = self.ctx.grids
         self.memo = {}
         self.transfers = self.g.vertex_m
@@ -635,14 +714,21 @@ class Tangents:
             return None
         ctx = self.ctx
         B, N = ctx.B, ctx.N
-        rho = self._density(t)                                                       # (w, R, N, N)
-        coeff = ctx.spin * (rho.reshape(-1, N * N) @ B.transpose(0, 2, 1).reshape(-1, N * N).T)  # both spins
-        coeff = coeff.reshape(rho.shape[:2] + (-1,))                                 # (w, R, P)
+        Bt = B.transpose(0, 2, 1).reshape(-1, N * N)                                  # B^P_ba over the pairs (a, b)
+        if self._on_pairs(t):                 # the pair density on the pairs that carry weight (PairVertex)
+            pv = t.Y.static
+            shape = (len(self.bosons), self.seed.nsrc, N, N)
+            coeff = ctx.spin * np.stack([pv.pairs(i).T @ Bt[:, pv.P].T for i in range(len(self.bosons))])
+        else:
+            rho = self._density(t)                                                   # (w, R, N, N)
+            shape = rho.shape
+            coeff = ctx.spin * (rho.reshape(-1, N * N) @ Bt.T)                        # both spins
+            coeff = coeff.reshape(shape[:2] + (-1,))                                 # (w, R, P)
         if self.cols is None:
-            out = ThreePoint(ctx, False, (coeff @ B.reshape(-1, N * N)).reshape(rho.shape))
+            out = ThreePoint(ctx, False, (coeff @ B.reshape(-1, N * N)).reshape(shape))
         else:                                                                        # its target columns alone
             out = ThreePoint(ctx, False, (coeff @ B[..., self.cols].reshape(len(B), -1)).reshape(
-                rho.shape[:3] + (self.nq,)), cols=self.cols)
+                shape[:3] + (self.nq,)), cols=self.cols)
         out.coeff = coeff
         return out
 
@@ -653,7 +739,18 @@ class Tangents:
             return ThreePoint(self.ctx, False, -apply_sandwich(self.ctx.exchange_map, self._density(t)))
         if self._exchange_cols is None:          # the exchange map in the target columns, sum_P B^P (.) B^P[:, cols]
             self._exchange_cols = sandwich(self.ctx.B, self.ctx.B[..., self.cols])
+        if self._on_pairs(t):                 # the pair density on the pairs that carry weight (PairVertex)
+            N, pv = self.ctx.N, t.Y.static
+            X = self._exchange_cols.transpose(1, 2, 0, 3).reshape(N * N, N * self.nq)[pv.P]
+            static = -np.stack([pv.pairs(i).T @ X for i in range(len(self.bosons))])
+            return ThreePoint(self.ctx, False, static.reshape(static.shape[:2] + (N, self.nq)), cols=self.cols)
         return ThreePoint(self.ctx, False, -apply_sandwich(self._exchange_cols, self._density(t)), cols=self.cols)
+
+    def _on_pairs(self, t):
+        """Whether the line tangent t is the start line's along the start's vertex kept on the pairs that carry weight
+        (PairVertex): its pair density at every transfer is then that vertex's S, on those pairs."""
+        return (isinstance(t.Y.static, PairVertex) and t.Y.dyn is None and t.line is self.backend.line0
+                and t.Y.static.bare is not None and self.seed.nsrc == self.ctx.naux)
 
     # ------------------------------------------------------------------- triangles
     def _direction(self, t, m):
@@ -803,6 +900,19 @@ class Tangents:
         per = 16 * self.seed.nsrc * self.ctx.naux * self.ctx.N * self.nq
         return [np.arange(sl.start, sl.stop) for sl in self._wblocks(per)]
 
+    def _nu_blocks(self, nn, bytes_per_nu):
+        """The nn fermion frequencies of the vertex box in blocks whose arrays of bytes_per_nu each fit
+        Numerics.layout.tile_gb: [None] for one block of all of them, else index arrays that each hold their own mirror
+        images, nu_n = -nu_{-n-1}, in reversed order (one frequency and its image at least), so that a sum taken block
+        by block keeps time reversal as the whole box's does (dlr.symmetric_grid, which dlr.pair_tail asks of its
+        frequencies)."""
+        half = nn // 2
+        size = transfer_block_size(self.backend.numerics, 2 * bytes_per_nu)          # frequencies with their images
+        if size >= half:
+            return [None]
+        return [np.concatenate([np.arange(half - j1, half - j0), np.arange(half + j0, half + j1)])
+                for j0, j1 in ((j, min(j + size, half)) for j in range(0, half, size))]
+
     def _factor_chunks(self, count):
         """Slices of the vertex's Coulomb factors in blocks whose triangle, count positions x R x the block x N^2 complex
         numbers, fits Numerics.layout.tile_gb, one factor at least (_solve_vertex_targets)."""
@@ -846,13 +956,18 @@ class Tangents:
         out = np.zeros((len(pos), len(rows), ctx.N, ctx.N), dtype=complex)
         if vertex.bare:
             out = out + ctx.B[rows][None]
-        if vertex.static is not None:
+        if isinstance(vertex.static, PairVertex):
+            out = out + vertex.static.block(ctx.grids.boson_index(self.bosons[pos]), rows)
+        elif vertex.static is not None:
             out = out + vertex.static[ctx.grids.boson_index(self.bosons[pos])][:, rows]
         return out
 
     def _vertex_static_columns(self, vertex):
         """The static vertex on the whole boson grid in the target columns alone, (n_b, N_aux, N, n_t): the columns
-        cols of _vertex_static_all, to the bit, one boson frequency at a time."""
+        cols of _vertex_static_all, to the bit, one boson frequency at a time (a PairVertex makes them alone)."""
+        if isinstance(vertex.static, PairVertex):
+            out = vertex.static.columns(self.cols)
+            return out + self.ctx.B[..., self.cols][None] if vertex.bare else out
         return np.stack([vertex.static_at(m)[..., self.cols] for m in self.bosons])
 
     # ----------------------------------------------------------------------- bosons
@@ -1142,9 +1257,10 @@ class Tangents:
                 xs.append(np.linalg.solve(M.T, K_rows.T).T)
                 del M
             out = np.empty((len(pos), R, naux, N, nq), dtype=complex)
+            gam = self._vertex_static_block(vertex, pos)             # the static vertex at these positions alone
             for qs in self._factor_chunks(len(pos)):
-                # the triangle of a block of factors, from the static vertex at these positions and factors alone
-                T = self.triangle(tG, self._vertex_static_block(vertex, pos, qs), m, pos, at_pos=True)
+                # the triangle of a block of factors
+                T = self.triangle(tG, gam[:, qs], m, pos, at_pos=True)
                 width = qs.stop - qs.start
                 for i in range(len(pos)):
                     Ti = T[i].reshape(R * width, N * N)
@@ -1199,8 +1315,8 @@ class Tangents:
     def _sigma_terms(self, G, coupling, vertex, dcoupling, t_vertex, bare_with_correction):
         """The part of the self-energy tangent that depends on nu, on the vertex box for the transfers of
         the vertex box: -(1/beta) sum_w [ C(w) dG(nu+w; O) Gam(w) + dC(w; O) G(nu+w) Gam(w)
-        + C(w) G(nu+w+O) dGam(w; O) ], where C^Q(w) = coupling(w) (with the bare interaction added to its
-        vertex correction when bare_with_correction) and dC comes from dcoupling(k, O, positions)
+        + C(w) G(nu+w+O) dGam(w; O) ], where C^Q(w) = coupling(w) (the bare interaction B^Q for None, and with
+        it added to its vertex correction when bare_with_correction) and dC comes from dcoupling(k, O, positions)
         (_coupling_block), block by block.
 
         The first term, dG = G(nu+w+O) Y G(nu+w), splits by the parts of the direction Y: its static part meets
@@ -1232,6 +1348,12 @@ class Tangents:
         result. Where time reversal holds (_mirrored), only the transfers m >= 0 are computed, and the others
         follow from X(nu_n; Omega_-m) = conj X(nu_{-n-1}; Omega_m).
 
+        Inside mpi_grid.distributed(comm) each rank computes a contiguous share of those transfers over its own workers,
+        and every rank ends with every rank's rows, moved verbatim (allgather_ranges): one run over several nodes, one
+        rank a node, the same bits for any number of ranks where their inputs are (the backend locksteps the start).
+        With a closing line (the engine's, in target columns) a transfer's part is met by that line and the bare
+        interaction before it is dropped, and the result is that sum (BoxSum) in place of the part itself.
+
         On the start line (no self-energy part, its model's eigenvectors the identity), G(nu) = diag g(nu) with
         g_b(nu) = 1/(i nu - x_b), and the sums take two exact reorderings (REORDERINGS). The static direction's map
         comes from partial fractions whose sums over w run once per call ('fractions', _static_fractions, in blocks of
@@ -1257,6 +1379,7 @@ class Tangents:
         B, N, R = ctx.B, ctx.N, self.seed.nsrc
         n = g.vertex_n
         nn = len(n)
+        bare_part = bare_with_correction and (vertex.static is not None or not vertex.bare)
         tG = self(G)
         nq = self.nq                                     # the result's columns: N, or the n_t target columns
         if self.cols is None:
@@ -1272,12 +1395,14 @@ class Tangents:
             # method reads it in every pair only on dcoupling's paths, refused here)
             gam = None
             gam_q = self._vertex_static_columns(vertex)                                # (w, Q, N, n_t)
-            corr_q = gam_q - (B[None][..., self.cols] if vertex.bare else 0)
-        bare_part = bare_with_correction and (vertex.static is not None or not vertex.bare)
-        C = np.stack([coupling(w) for w in self.bosons])                               # (w, Q, N, N)
+            corr_q = gam_q - (B[None][..., self.cols] if vertex.bare else 0) if bare_part else None
+        if coupling is None:                  # the bare interaction, one copy for every boson frequency
+            C = np.broadcast_to(B[None], (len(self.bosons),) + B.shape)
+        else:
+            C = np.stack([coupling(w) for w in self.bosons])                           # (w, Q, N, N)
         Q = C.shape[1]
         Xd = vertex.dyn                       # the vertex's part on the vertex box (cycle 2's vertices), or None
-        if Xd is not None or t_vertex is not None:
+        if Xd is not None or isinstance(t_vertex, BoxVertexTangent):
             vb = g.vertex_m
             ivb = g.boson_index(vb)
             Cd = C[ivb] + (B[None] if bare_with_correction else 0)                    # (box transfers, Q, N, N)
@@ -1285,15 +1410,12 @@ class Tangents:
         if Xd is not None:
             Td = self.backend.tail_weights(G, n, g.m_vertex)                           # the line's tail beyond the box
             nd = np.arange(-g.n_vertex - g.m_vertex, g.n_vertex + g.m_vertex)          # nu + w over the box
-        # the result, transfer by transfer (in shared memory where the transfers run in forked processes)
-        result = (shared_zeros if self._forking(len(self.transfers)) else np.zeros)(
-            (len(self.transfers), R, nn, N, nq), dtype=complex)
         mb = g.m_boson
         per_w = 16 * N * nq * nn * Q * SIGMA_PRODUCT_ARRAYS  # the products' arrays per boson frequency
         blocks = self._wblocks(per_w)
         chain = self._chain_blocks() if (dcoupling is not None or t_vertex is not None) else []
         seeded = tG is not None and tG.Y is not None
-        full = None if t_vertex is None else C + (B[None] if bare_with_correction else 0)
+        full = None if t_vertex is None else (C + B[None] if bare_with_correction else C)
 
         def lines(pos, shift=0):
             """G(nu + w + shift) for the box's nu and the boson positions pos: (len(pos), n, N, N)."""
@@ -1315,8 +1437,50 @@ class Tangents:
             iv = 1j * g.nu(nf[None, :] + self.bosons[pos][:, None])
             return 1.0 / (iv[:, None, :] - x[None, :, None])
 
-        self.mirrored = self._mirrored(G, C, gam, tG, Xd, vertex)
+        self.mirrored = self._mirrored(G, None if coupling is None else C, gam, tG, Xd, vertex)
+        comm = current_comm()
+        size, rank = (1, 0) if comm is None else (comm.Get_size(), comm.Get_rank())
+        if size > 1:                          # the ranks' shares follow from it: every rank takes rank 0's verdict
+            self.mirrored = lockstep(self.mirrored)
         ks = [k for k, m in enumerate(self.transfers) if m >= 0] if self.mirrored else list(range(len(self.transfers)))
+        shares = [contiguous_block(len(ks), r, size) for r in range(size)]
+        own = ks[slice(*shares[rank])]                                                 # this rank's transfers
+        last = len(self.transfers) - 1                   # the transfers run from -m_vertex to m_vertex
+        # the result, transfer by transfer (in shared memory where the transfers run in forked processes), or, with a
+        # closing line, its sums with it: rows (transfer, itself and its mirror image) and the tail's at the box's ends
+        zeros = shared_zeros if self._forking(len(own)) else np.zeros
+        closing = self.closing
+        if closing is None:
+            result = zeros((len(self.transfers), R, nn, N, nq), dtype=complex)
+        else:
+            if R != len(B):
+                raise ValueError(f'a closing line meets one source per Coulomb factor, {len(B)}, not {R}')
+            met, met_ends = zeros((len(ks), 2, nn, N, nq), dtype=complex), zeros((2, nn, N, nq), dtype=complex)
+            Bt = B.transpose(1, 0, 2).reshape(N, -1)                                   # [p, (P, r)]
+            T_end = self.backend.tail_weights(closing, n, g.m_vertex)                  # the line beyond the box
+            closing_even = self.mirrored and dlr.line_even(closing)
+            # the line at every nu + Omega of the box, made once: values[Omega + m_vertex:][:nn] at the transfer Omega
+            closing_values = closing.at(np.arange(n[0] - g.m_vertex, n[-1] + g.m_vertex + 1))
+            Y_own = shared_or_private(self.backend, len(own))((len(own), R, N, N), dtype=complex)
+
+            per_nu = MET_ARRAYS * 16 * len(B) * N * nq
+
+            def meet(values, d, mirror=False):
+                """sum_P B^P line(nu) d^P(nu) for the line's values (n, N, N) and d (P, n, N, n_q): (n, N, n_q), the
+                line first, N_aux n N^2 n_q multiply-adds, where the bare interaction first takes N_aux n N^3, in blocks
+                of nu that fit the tile. mirror: for d's mirror image conj d(-nu) in place of d, without making it."""
+                out = np.empty((nn, N, nq), dtype=complex)
+                size = transfer_block_size(self.backend.numerics, per_nu)
+                for i0 in range(0, nn, size):
+                    v, di = values[i0:i0 + size], d[:, i0:i0 + size]
+                    if mirror:                                                          # conj d(-nu) line(nu)
+                        di = d[:, nn - i0 - len(v):nn - i0][:, ::-1]
+                        v = v.conj()
+                    Gd = np.matmul(v[None], di)                                         # (P, b, N, n_q)
+                    part = real_product(Bt, Gd.transpose(0, 2, 1, 3).reshape(len(B) * N, -1)).reshape(
+                        N, len(v), nq).transpose(1, 0, 2)
+                    out[i0:i0 + size] = part.conj() if mirror else part
+                return out
         fractions = None
         # the closed boson sums (cost lever 2, MatsubaraBackend.closed_sums): in a run that takes them, S1's tail beyond
         # the boson grid (dlr.pair_tail) and step B's S2 and S3 (dlr.StepBBasis) on the start line, as its final sums
@@ -1329,7 +1493,7 @@ class Tangents:
                 s1_tail, stepb = seeded, dcoupling is not None or t_vertex is not None
                 paths['tangent: closed sums' + (' with step B' if stepb else '')] += 1
                 if stepb:
-                    for k in ks:                # built here, before the workers fork, so that every worker reads them
+                    for k in own:               # built here, before the workers fork, so that every worker reads them
                         for kind in ('S2', 'S3'):
                             closed.stepb(int(self.transfers[k]), kind)
             else:
@@ -1347,25 +1511,81 @@ class Tangents:
                 Zt = Zt.transpose(2, 3, 0, 1, 4).reshape(N * N, len(idx), N * nq)
                 chunk = min(nn, transfer_block_size(self.backend.numerics, 16 * (2 * mb + 1) * N * N))
 
-                def s1_op(m):
-                    """S1's DLR tail beyond the boson grid at the transfer m as a map in the layout of the partial
-                    fractions, [b, c, nu, a, d] (dlr.pair_tail: the perturbed line's sums beyond the grid at the
-                    tail's nodes, met by the summand there)."""
-                    W1 = dlr.pair_tail(G, n, int(m), closed.tail, chunk)                   # (p, nu, b, c)
-                    return (W1.transpose(2, 3, 1, 0).reshape(N * N, nn, -1) @ Zt).reshape(N, N, nn, N, nq)
+                def s1_op(m, nus):
+                    """S1's DLR tail beyond the boson grid at the transfer m and the box's frequencies nus as a map in
+                    the layout of the partial fractions, [b, c, nu, a, d] (dlr.pair_tail: the perturbed line's sums
+                    beyond the grid at the tail's nodes, met by the summand there)."""
+                    W1 = dlr.pair_tail(G, nus, int(m), closed.tail, chunk)                 # (p, nu, b, c)
+                    return (W1.transpose(2, 3, 1, 0).reshape(N * N, len(nus), -1) @ Zt).reshape(N, N, len(nus), N, nq)
             else:
                 # the edges of the boson grid, sum_Q C^Q(e) (.) Gam^Q(e) and the bare part's, as four-index maps
                 edges = {e: sandwich(C[g.boson_index(e)], gam_q[g.boson_index(e)])
                          + (sandwich(B, corr_q[g.boson_index(e)]) if bare_part else 0) for e in (mb, -mb)}
             # for each nu of the box, the box's frequencies j = nu + w whose w lies on the boson grid
             in_box = [(n[np.abs(n - xx) <= mb], g.boson_index(n[np.abs(n - xx) <= mb] - xx)) for xx in n]
-            if use_fractions:
+            split_rows = use_fractions and closing is not None
+            if split_rows:                 # the fractions made and met later, a few row orbitals at a time (below)
+                nu_blocks = self._nu_blocks(nn, STATIC_MAP_ARRAYS * 16 * N ** 3 * nq)
+            elif use_fractions:
                 # the build's own blocks (fraction_block_bytes), tens of frequencies where the products' hold one
                 fractions = self._static_fractions(G, C, gam_q, corr_q, bare_part,
                                                    self._wblocks(fraction_block_bytes(N, nq)),
                                                    [int(self.transfers[k]) for k in ks], weights)
-                Jc, Jb, first, pairs, Hp = fractions
-                gap, everywhere = fraction_gap(g.beta), np.arange(len(self.bosons))
+                nu_blocks = self._nu_blocks(nn, STATIC_MAP_ARRAYS * 16 * N ** 3 * nq)
+
+        def fraction_sums(parts, m, Ys, out, nu_blocks, with_tail=False):
+            """out[R, nu, a, d] -= sum_bc Y[R, b, c] S[b, c, nu, a, d] for the static part Ys of the direction on the
+            start line, with the map from the partial fractions `parts` (_static_fractions, a over every row orbital or
+            a slice of them), S[b, c, nu, a, d] = [J_c(nu) - J_b(nu + O)] / (i Omega + x_c - x_b), and the direct
+            product for the pairs whose denominator lies below the gap (at Omega = 0 alone), from their kept rows of H,
+            plus S1's DLR tail (with_tail). The map is made and met block by block of the box's frequencies (nu_blocks),
+            n_box N^2 n_a n_q complex numbers otherwise (51 GB for CH4 in aug-cc-pVTZ with two target columns and every
+            a)."""
+            Jc, Jb, first, pairs, Hp = parts
+            na = Jc.shape[3]
+            den = 1j * g.omega(m) + x[None, :] - x[:, None]                             # [b, c]
+            small = np.abs(den) < fraction_gap(g.beta)
+            everywhere = np.arange(len(self.bosons))
+            row = {(int(b), int(c)): j for j, (b, c) in enumerate(pairs)}
+            s = n[0] + m - first
+            for sel in nu_blocks:
+                if sel is None:
+                    sel = slice(0, nn)
+                    S = Jc - Jb[:, :, s:s + nn]                                         # (N, N, n, n_a, n_q)
+                else:
+                    S = Jc[:, :, sel]
+                    S -= Jb[:, :, s + sel]
+                nus = n[sel]
+                S /= np.where(small, 1.0, den)[:, :, None, None, None]
+                if small.any():
+                    W1, W0 = weights(nus + m, everywhere), weights(nus, everywhere)            # (w, N, n)
+                    for b, c in np.argwhere(small):
+                        S[b, c] = ((W1[:, b] * W0[:, c]).T @ Hp[row[(int(b), int(c))]]).reshape(len(nus), na, nq)
+                if with_tail:
+                    S += s1_op(m, nus)
+                out[:, sel] -= (Ys.reshape(R, N * N) @ S.reshape(N * N, -1)).reshape(R, len(nus), na, nq)
+                del S
+
+        def close(i, m, d, met, ends, cols=slice(None)):
+            """This transfer's part d (P, n, a in cols, n_q) met by the closing line and the bare interaction, added to
+            met[i] (itself and its mirror image) and at the box's ends to ends. The mirror image is the first one's
+            where the line is its own mirror image (line_even), else met on its own."""
+            part = meet(closing_values[g.m_vertex + m:][:nn, :, cols], d)
+            met[i, 0] += part
+            at_end = abs(m) == g.m_vertex
+            if at_end:
+                tail_part = meet(T_end[:, :, cols], d)
+                ends[0 if m > 0 else 1] += tail_part
+            if not (self.mirrored and m > 0):
+                return
+            if closing_even:
+                met[i, 1] += part[::-1].conj()
+                if at_end:
+                    ends[1] += tail_part[::-1].conj()
+                return
+            met[i, 1] += meet(closing_values[g.m_vertex - m:][:nn, :, cols], d, mirror=True)
+            if at_end:
+                ends[1] += meet(T_end[:, :, cols], d, mirror=True)
 
         def transfer(k):
             m = self.transfers[k]
@@ -1374,23 +1594,14 @@ class Tangents:
             if seeded:
                 Ys, Yd = self._direction(tG, m)
                 if fractions is not None:
-                    # the static part of the direction on the start line: the map from the partial fractions,
-                    # S[b, c, nu, a, d] = [J_c(nu) - J_b(nu + O)] / (i Omega + x_c - x_b), and the direct product for
-                    # the pairs whose denominator lies below the gap (at Omega = 0 alone), from their kept rows of H
-                    den = 1j * g.omega(m) + x[None, :] - x[:, None]                     # [b, c]
-                    small = np.abs(den) < gap
-                    s = n[0] + m - first
-                    S = Jc - Jb[:, :, s:s + nn]                                         # (N, N, n, N, N)
-                    S /= np.where(small, 1.0, den)[:, :, None, None, None]
-                    if small.any():
-                        W1, W0 = weights(n + m, everywhere), weights(n, everywhere)    # (w, N, n)
-                        kept = {(int(b), int(c)): j for j, (b, c) in enumerate(pairs)}
-                        for b, c in np.argwhere(small):
-                            S[b, c] = ((W1[:, b] * W0[:, c]).T @ Hp[kept[(int(b), int(c))]]).reshape(nn, N, nq)
-                    if s1_tail:
-                        S += s1_op(m)
-                    out -= (Ys.reshape(R, N * N) @ S.reshape(N * N, -1)).reshape(R, nn, N, nq)
-                    del S
+                    fraction_sums(fractions, m, Ys, out, nu_blocks, s1_tail)
+                elif split_rows:
+                    Y_own[k - own[0]] = Ys              # for the pass over the row orbitals, after the transfers
+                    if s1_tail:                        # S1's DLR tail alone, block by block of nu
+                        for sel in nu_blocks:
+                            sel = slice(0, nn) if sel is None else sel
+                            St = s1_op(m, n[sel])
+                            out[:, sel] -= (Ys.reshape(R, N * N) @ St.reshape(N * N, -1)).reshape(R, -1, N, nq)
                 else:
                     # the static part of the direction: one map per nu, summed over w and Q
                     S = np.zeros((nn, N * N, N * nq), dtype=complex)
@@ -1401,7 +1612,7 @@ class Tangents:
                         if bare_part:
                             S += _pair_operator(B[None, None] @ Gwm[:, :, None], Gw[:, :, None] @ corr_q[sl, None])
                     if s1_tail:
-                        S += s1_op(m).transpose(2, 3, 0, 1, 4).reshape(nn, N * N, N * nq)
+                        S += s1_op(m, n).transpose(2, 3, 0, 1, 4).reshape(nn, N * N, N * nq)
                     out -= _apply_pair_operator(S, Ys)
                 # the part on the vertex box, where nu + w = j lies in the box: one map per j
                 if Yd is not None:
@@ -1580,17 +1791,89 @@ class Tangents:
                     for e, j in ends.items():
                         part = ((Cd[j][None, :, None] @ Tb[None, None]) @ box[j]).sum(axis=1)       # (R, n, N, N)
                         tail -= 0.5j * g.omega(e) * part
-            result[k] = out / g.beta + tail
+            out /= g.beta
+            out += tail
+            if closing is None:
+                result[k] = out
+                return
+            close(k - ks[0], m, out, met, met_ends)
 
-        self._each_transfer(transfer, ks)
+        # each rank its own transfers over its own workers, in a serial region: the engines nested in a transfer (cycle
+        # 3) must not communicate, since the ranks call them on different transfers
+        with distributed(None) if size > 1 else contextlib.nullcontext():
+            self._each_transfer(transfer, own)
+            if seeded and split_rows and own:
+                self._row_pass(ks, shares[rank], Y_own, met, met_ends, fraction_sums, close,
+                               (G, C, gam_q, corr_q, bare_part), weights)
+        if size > 1:                       # every rank's rows verbatim, so the same bits for any number of ranks
+            blocks_of = [[(a, b)] if b > a else [] for a, b in shares]
+            if closing is None:
+                allgather_ranges(_as_floats(result), [[(ks[0] + a, ks[0] + b) for a, b in r] for r in blocks_of], comm)
+            else:
+                allgather_ranges(_as_floats(met), blocks_of, comm)
+                # the row of the end +m_vertex from the rank of the last transfer, that of -m_vertex from the same rank
+                # where it is its mirror image, else from the rank of the first
+                holds = [[a <= i < b for a, b in shares] for i in (len(ks) - 1, len(ks) - 1 if self.mirrored else 0)]
+                allgather_ranges(_as_floats(met_ends), [[(e, e + 1) for e in (0, 1) if holds[e][r]]
+                                                        for r in range(size)], comm)
+        if closing is not None:
+            rows = np.empty((len(self.transfers), nn, N, nq), dtype=complex)
+            for i, k in enumerate(ks):
+                rows[k] = met[i, 0]
+                if self.mirrored and self.transfers[k] > 0:
+                    rows[last - k] = met[i, 1]
+            out = ThreePoint(ctx, False, None, None, cols=self.cols)
+            out.box_sum = BoxSum(closing, rows, np.array(met_ends))
+            return out
         if self.mirrored:
-            last = len(self.transfers) - 1                   # the transfers run from -m_vertex to m_vertex
             for k, m in enumerate(self.transfers):
                 if m < 0:
                     result[k] = result[last - k][:, ::-1].conj()
         return ThreePoint(ctx, False, None, np.array(result), cols=self.cols)
 
-    def _static_fractions(self, G, C, gam, corr, bare_part, blocks, ms, weights):
+    def _row_pass(self, ks, share, Y_own, met, met_ends, fraction_sums, close, inputs, weights):
+        """The static direction's part of the self-energy tangent on the start line, met by the closing line, for this
+        rank's `share` [i0, i1) of the transfers ks (the rows i0 to i1 - 1 of met): J_c and J_b (_static_fractions) hold
+        N^3 n_q numbers per frequency of the box and its shifts, 160 GB for CH4 in aug-cc-pVTZ, but are linear in their
+        row orbital a, so they are made for a few row orbitals at a time (na, the most whose arrays fit the tile, one at
+        least), met with every own transfer's static direction (Y_own), and dropped. The row orbitals run in
+        STATIC_PASS_CHUNKS fixed ranges over the workers, each adding to sums of its own, which are added in order, and
+        na and J_b's frequencies follow from every rank's transfers and not from this rank's alone, so that the result
+        has the same bits for any number of workers and ranks."""
+        g, N, nq = self.g, self.ctx.N, self.nq
+        n = g.vertex_n
+        nn, R = len(n), self.seed.nsrc
+        i0, i1 = share
+        ms = [int(self.transfers[k]) for k in ks]
+        na = row_pass_orbitals(self.backend.numerics, N, R, nn, max(ms) - min(ms), nq)
+        chunks = min(STATIC_PASS_CHUNKS, N)
+        bounds = np.linspace(0, N, chunks + 1).round().astype(int)
+        zeros = shared_or_private(self.backend, chunks)
+        parts_met = zeros((chunks, i1 - i0) + met.shape[1:], dtype=complex)
+        parts_ends = zeros((chunks,) + met_ends.shape, dtype=complex)
+
+        def rows_pass(c0, c1):
+            for c in range(c0, c1):
+                for a0 in range(bounds[c], bounds[c + 1], na):
+                    rows = slice(a0, min(a0 + na, bounds[c + 1]))
+                    width = rows.stop - rows.start
+                    build = self._wblocks(max(1, fraction_block_bytes(N, nq) * width // N))
+                    parts = self._static_fractions(*inputs, build, ms, weights, rows=rows)
+                    nu_blocks = self._nu_blocks(nn, STATIC_MAP_ARRAYS * 16 * N ** 2 * width * nq)
+                    for i, m in enumerate(ms[i0:i1]):
+                        d = np.zeros((R, nn, width, nq), dtype=complex)
+                        fraction_sums(parts, m, Y_own[i], d, nu_blocks)
+                        d /= g.beta
+                        close(i, m, d, parts_met[c], parts_ends[c], rows)
+                    del parts
+
+        run_ranges(self.backend, rows_pass, chunks,
+                   lambda c: f'row orbitals {bounds[c]} to {bounds[c + 1] - 1} of the static direction')
+        for c in range(chunks):
+            met[i0:i1] += parts_met[c]
+            met_ends += parts_ends[c]
+
+    def _static_fractions(self, G, C, gam, corr, bare_part, blocks, ms, weights, rows=None):
         """The parts of the self-energy tangent's static map on the start line that do not depend on the transfer
         (_sigma_terms). With g_b(nu) = 1/(i nu - x_b) the start line and H_w[a, b, c, d] = sum_Q C^Q_ab(w) Gam^Q_cd(w)
         (+ B^Q_ab corr^Q_cd(w) where the bare part meets the vertex's correction), the map at the transfer O is
@@ -1604,7 +1887,8 @@ class Tangents:
         where the direct product sums over w at every transfer (n_box n_b N_aux N^4). The pairs whose denominator can
         fall below fraction_gap(beta) (fraction_pairs: the diagonal and levels closer than the gap, at Omega = 0) keep
         the direct product there, from their rows of H, kept here. J_c and J_b are built in the layout the transfers
-        read, one block of boson frequencies (blocks) at a time, so that no copy of them is made, and each block adds
+        read, for the row orbitals a in `rows` (a slice, every one for None, Tangents._row_pass takes a few at a time),
+        one block of boson frequencies (blocks) at a time, so that no copy of them is made, and each block adds
         into them in one matrix product (_sigma_terms sizes the blocks by fraction_block_bytes). weights(nf, pos) gives
         g_b(nu + w) at the fermionic indices nf and the boson positions pos, (len(pos), N, len(nf)). Returns J_c, J_b,
         the first fermionic index of J_b, the kept pairs (b, c) in row-major order and their rows of H,
@@ -1619,23 +1903,26 @@ class Tangents:
         shifted = np.arange(first, int(n[-1] + max(ms)) + 1)                           # J_b's fermionic indices
         pairs = np.argwhere(fraction_pairs(G.x, g.beta))
         nq = gam.shape[-1]                             # N, or the n_t target columns
-        Jc = np.zeros((N, N, nn, N, nq), dtype=complex)                                 # [b, c, nu, a, d]
-        Jb = np.zeros((N, N, len(shifted), N, nq), dtype=complex)                       # [b, c, nu', a, d]
-        Hp = np.empty((len(pairs), nb, N * nq), dtype=complex)                          # [pair, w, (a, d)]
+        rows = slice(0, N) if rows is None else rows                                    # the row orbitals a
+        na = rows.stop - rows.start
+        Jc = np.zeros((N, N, nn, na, nq), dtype=complex)                                # [b, c, nu, a, d]
+        Jb = np.zeros((N, N, len(shifted), na, nq), dtype=complex)                      # [b, c, nu', a, d]
+        Hp = np.empty((len(pairs), nb, na * nq), dtype=complex)                         # [pair, w, (a, d)]
         for sl in blocks:
             p = np.arange(sl.start, sl.stop)
             nw = len(p)
-            H = np.matmul(C[sl].reshape(nw, -1, N * N).transpose(0, 2, 1), gam[sl].reshape(nw, -1, N * nq))
+            H = np.matmul(C[sl][:, :, rows].reshape(nw, -1, na * N).transpose(0, 2, 1), gam[sl].reshape(nw, -1, N * nq))
             if bare_part:
-                H += np.matmul(B.reshape(len(B), N * N).T[None], corr[sl].reshape(nw, -1, N * nq))
-            H = H.reshape(nw, N, N, N, nq)                                              # [w, a, b, c, d]
+                H += np.matmul(B[:, rows].reshape(len(B), na * N).T[None], corr[sl].reshape(nw, -1, N * nq))
+            H = H.reshape(nw, na, N, N, nq)                                             # [w, a, b, c, d]
             W0, W1 = weights(n, p), weights(shifted, p)                                 # (w, N, nu), (w, N, nu')
             for c in range(N):                         # [nu, (a, b, d)] = sum_w g_c(nu + w) H[w, a, b, c, d]
-                Jc[:, c] += (W0[:, c].T @ H[:, :, :, c].reshape(nw, -1)).reshape(nn, N, N, nq).transpose(2, 0, 1, 3)
+                Jc[:, c] += (W0[:, c].T @ H[:, :, :, c].reshape(nw, -1)).reshape(nn, na, N, nq).transpose(2, 0, 1, 3)
             for b in range(N):                         # [nu', (a, c, d)] = sum_w g_b(nu' + w) H[w, a, b, c, d]
-                Jb[b] += (W1[:, b].T @ H[:, :, b].reshape(nw, -1)).reshape(len(shifted), N, N, nq).transpose(2, 0, 1, 3)
+                Jb[b] += (W1[:, b].T @ H[:, :, b].reshape(nw, -1)).reshape(len(shifted), na, N, nq).transpose(
+                    2, 0, 1, 3)
             for j, (b, c) in enumerate(pairs):
-                Hp[j, sl] = H[:, :, b, c].reshape(nw, N * nq)
+                Hp[j, sl] = H[:, :, b, c].reshape(nw, na * nq)
         return Jc, Jb, first, pairs, Hp
 
     def _mirrored(self, G, C, gam, tG, Xd=None, vertex=None):
@@ -1660,7 +1947,8 @@ class Tangents:
             top = np.abs(X).max()
             return top == 0 or np.abs(mirror(X) - X.conj()).max() <= HEDIN_TRANSFER_SYMMETRY_TOL * top
 
-        if gam is None and vertex is not None:
+        # a vertex on the pairs that carry weight is its own mirror image's conjugate as it is held (PairVertex)
+        if gam is None and vertex is not None and not isinstance(vertex.static, PairVertex):
             ws = self.bosons
             top = max(float(np.abs(vertex.static_at(w)).max()) for w in ws)
             worst = 0.0 if top == 0 else max(float(np.abs(vertex.static_at(ws[len(ws) - 1 - i])
@@ -1670,17 +1958,18 @@ class Tangents:
                 return False
 
         Y = tG.Y
-        # the factors and the one-body part are real: each its own conjugate (their mirror is the identity)
+        # the factors and the one-body part are real: each its own conjugate (their mirror is the identity), and with
+        # them the bare interaction (C None)
         return bool(even(self.ctx.B, lambda X: X) and even(np.asarray(G.h), lambda X: X)
                 and even(G.dyn, lambda X: X[::-1]) and even(C, lambda X: X[::-1]) and even(gam, lambda X: X[::-1])
-                and even(Y.static, lambda X: X[::-1]) and even(Y.dyn, lambda X: X[::-1][:, :, ::-1])
+                and (isinstance(Y.static, PairVertex) or even(Y.static, lambda X: X[::-1]))
+                and even(Y.dyn, lambda X: X[::-1][:, :, ::-1])
                 and even(Xd, lambda X: X[::-1][:, :, ::-1]))
 
     def _forking(self, count):
         """Whether _each_transfer runs `count` transfers in forked processes: more than one worker
         (transfer_workers), the main thread, a platform that forks, and not inside a forked worker (_IN_WORKER)."""
-        return (min(self.backend.transfer_workers, count) > 1 and fork_available() and not _IN_WORKER
-                and threading.current_thread() is threading.main_thread())
+        return _forks(self.backend, count)
 
     def _each_transfer(self, fn, ks=None):
         """fn(k) for the transfers ks of the vertex box (all of them for None): in order on this thread, or, with
@@ -1738,7 +2027,7 @@ class Tangents:
 
     def _sigma_il(self, G, X):
         """-v G X: the coupling is the bare interaction, and X carries no bare vertex."""
-        return self._sigma_terms(G, lambda w: self.ctx.B, X, None, self(X), bare_with_correction=False)
+        return self._sigma_terms(G, None, X, None, self(X), bare_with_correction=False)
 
     # --------------------------------------------------------- along the map (cycle 3)
     def _second_tangents(self, legs):
@@ -2024,6 +2313,33 @@ def _pair_contract(L, R):
     return np.moveaxis(out, -2, -3)
 
 
+def _forks(backend, count):
+    """Whether `count` independent tasks of a run on this backend are run in forked processes: more than one worker
+    (transfer_workers), the main thread, a platform that forks, and not inside a forked worker (_IN_WORKER)."""
+    return (min(backend.transfer_workers, count) > 1 and fork_available() and not _IN_WORKER
+            and threading.current_thread() is threading.main_thread())
+
+
+def shared_or_private(backend, count):
+    """The function that makes the zero array which run_ranges's tasks write: shared_zeros where they run in forked
+    processes (_forks), np.zeros where they run in this one."""
+    return shared_zeros if _forks(backend, count) else np.zeros
+
+
+def run_ranges(backend, fn, count, name):
+    """fn(i0, i1) over contiguous ranges of range(count): in forked processes on the backend's transfer workers with
+    BLAS at one thread (_forks, as Tangents._each_transfer), or the whole range in this process. Each task is the
+    same arithmetic either way, so a run at one BLAS thread gives the same bits for any number of workers. name(i)
+    names task i in an error."""
+    if count < 1:
+        return
+    if _forks(backend, count):
+        with blas_single_threaded(min_threads=1):
+            fork_ranges(_as_worker(fn), count, min(backend.transfer_workers, count), name=name)
+    else:
+        fn(0, count)
+
+
 def line_at(line, n):
     """line.at for a 2-D array of fermionic indices: (*n.shape, N, N)."""
     return line.at(n.ravel()).reshape(n.shape + (line.ctx.N, line.ctx.N))
@@ -2056,11 +2372,19 @@ def _apply_pair_operator(S, Y):
     return (S5 @ Y.reshape(-1, N * N).T).reshape(nn, N, nq, -1).transpose(3, 0, 1, 2)
 
 
+def _as_floats(a):
+    """The contiguous complex array a as float64 with its last axis twice as long, in place (mpi_grid's gathers move
+    float64)."""
+    return a.view(np.float64)
+
+
 def _neg(t):
     if t is None:
         return None
     out = ThreePoint(t.ctx, False, None if t.static is None else -t.static, None if t.dyn is None else -t.dyn,
                      cols=t.cols)
+    if t.box_sum is not None:
+        out.box_sum = BoxSum(t.box_sum.line, -t.box_sum.rows, -t.box_sum.ends)
     if hasattr(t, 'coeff'):
         out.coeff = -t.coeff
     return out
@@ -2076,6 +2400,12 @@ def _add(a, b):
     static = a.static if b.static is None else (b.static if a.static is None else a.static + b.static)
     dyn = a.dyn if b.dyn is None else (b.dyn if a.dyn is None else a.dyn + b.dyn)
     out = ThreePoint(a.ctx, False, static, dyn, cols=a.cols)
+    sums = [t.box_sum for t in (a, b) if t.box_sum is not None]
+    if len(sums) == 2:
+        if sums[0].line is not sums[1].line:
+            raise ValueError('two tangents met by different closing lines cannot be added')
+        sums = [BoxSum(sums[0].line, sums[0].rows + sums[1].rows, sums[0].ends + sums[1].ends)]
+    out.box_sum = sums[0] if sums else None
     if hasattr(a, 'coeff') and hasattr(b, 'coeff'):
         out.coeff = a.coeff + b.coeff
     return out

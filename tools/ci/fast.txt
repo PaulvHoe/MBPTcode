@@ -702,6 +702,8 @@ pytest test_hedin_cycles_closed_sums.py  # 29 s on one thread, two forked worker
 pytest test_hedin_cycles_point_group.py  # 36 s on one thread, two forked workers for a few seconds (2026-12-18)
 # the Hedin cycles' target columns and weighted pairs: SG-I/L's cycle 2 in the target columns against the whole run (the dense rows, the pair blocks, 'fixed_point' alone, the closed sums), the quasiparticle, the Woodbury solves and the runs with weighted_pairs through each branch that takes the weights, cycle 1's vertex from the pair weights bitwise, the refusals, the memory model and the vertex copies a run holds, the diagnostics
 pytest test_hedin_cycles_targets.py  # 25 s on one thread, 0.8 GB peak footprint (2026-12-21, with the review's fixes)
+# one run of the Hedin cycles split over simulated ranks (each with its own orbital signs), forked workers and small memory blocks, bitwise one rank and worker, and the parts that keep a run with targets small against their plain forms: the start's vertex on its pairs, the kernel's matrix, the final sums on the diagonal line, the vertex box met by the line, the refusals
+pytest test_hedin_cycles_ranks.py  # 25 s on one thread, two forked workers for a second, 1.5 GB peak footprint (2026-12-22)
 # the Hedin cycles' Tier 2 on small molecules, in spatial orbitals (moved from the slow tier by the 60 s rule after the milestone-4 speed-ups: about 65 s before)
 pytest test_hedin_cycles_tier2.py  # 38 s on one thread (19 s at m_boson = 32, before 2026-12-08)
 # the Hedin cycles on one-electron systems (self-screening, H and H2+ from (HF)), moved from the slow tier (about 2 minutes before the speed-ups)

@@ -317,6 +317,24 @@ def final_weights(G, n, basis):
     return basis.node_map(tail_tau(G, n, basis.M, basis.wl))
 
 
+def final_weights_diagonal(G, n, basis):
+    """final_weights for a line without a self-energy whose model is diagonal in the backend's basis (its eigenvectors
+    the identity): the diagonals W[p, i, r] of its W[p, i], which hold nothing else, (len(basis.nodes), len(n), N)."""
+    g = G.ctx.grids
+    beta, x, M = float(g.beta), G.x, basis.M
+    n = np.asarray(n)
+    m = np.arange(-M, M + 1)
+    Km = kernel(m, basis.wl, beta)                                                 # (2M+1, r)
+    tau = fermi_closed(basis.wl[:, None, None], x[None, :, None], g.nu(n)[None, None, :], beta)      # (l, s, i)
+    for s in range(len(x)):
+        gs = 1.0 / (1j * g.nu(n[:, None] + m[None, :]) - x[s])                    # (i, 2M+1)
+        tau[:, s, :] -= (gs @ Km).T
+    tau = tau.transpose(0, 2, 1)                                                  # (l, i, s)
+    if symmetric_grid(n) and line_even(G):
+        tau = 0.5 * (tau + np.conj(tau[:, ::-1]))
+    return basis.node_map(tau)
+
+
 def pair_tau(G, n, m, M, wl, chunk):
     """S[l, i, a, b] = sum over |w| > M of K(w, wl_l) / ((i nu_{n_i + w + m} - x_a)(i nu_{n_i + w} - x_b)) for the
     model levels x of G: every w by partial fractions minus the grid's part. At m = 0 the confluent pairs take the
@@ -388,14 +406,19 @@ class TailResidual:
         self.basis = basis
         self.values = {}
 
-    def add(self, m, Z, cols=None):
-        """Keep the probes of the summand Z (N, N, N, N) at the transfer m, if it lies beyond the box. cols: the target
-        columns of a summand in them alone, Z (N, N, N, n_t) (MatsubaraBackend._three_point_sigma in a run with
-        targets), probed by the last vector's entries in those columns."""
-        if abs(m) > self.basis.m_vertex:
-            N, nq = Z.shape[0], Z.shape[3]
-            self.values[int(m)] = np.array([((Z.reshape(N ** 3, nq) @ (d if cols is None else d[cols])).reshape(N * N, N)
-                                             @ c).reshape(N, N) @ b @ a for a, b, c, d in self.probes])
+    def probe(self, C, X, cols=None):
+        """The probes of the summand Z = sum_Q C^Q (.) X^Q at one transfer (C (N_aux, N, N), X the same, or
+        (N_aux, N, n_t) in the target columns `cols` alone, met by the last vector's entries there), without forming it:
+        s_k = sum_Q (a C^Q b) (c X^Q d)."""
+        return np.array([np.sum(((C @ b) @ a) * ((X @ (d if cols is None else d[cols])) @ c))
+                         for a, b, c, d in self.probes])
+
+    def keep(self, probes, m_boson):
+        """Keep the probes (probe) of the transfers beyond the box from `probes`, (2 m_boson + 1, number of probes) on
+        the boson grid."""
+        for m in range(-m_boson, m_boson + 1):
+            if abs(m) > self.basis.m_vertex:
+                self.values[m] = np.array(probes[m + m_boson])
 
     def value(self, beta):
         b = self.basis

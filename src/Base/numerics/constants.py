@@ -4693,11 +4693,13 @@ HEDIN_CONFLUENT_PAIR = 1e-12
 HEDIN_MEMORY_ARRAYS = 10
 HEDIN_MAX_MEMORY_MB = 4000
 # HEDIN_TARGET_VERTEX_COPIES: the copies of cycle 1's static vertex, (2 m_boson + 1) N_aux N^2 complex numbers, that a
-# run with targets (run_cycles' targets, SG-I/L's cycle 2 in target columns) holds while cycle 2's engine works: the
-# start's L^(1) (CycleHistory.l1), cycle 1's own solve of the same BSE and its X^(1), both kept by Sigma^(1) as its
-# recipe, and the seed that MatsubaraBackend.along_maps stacks. Without pair maps they are a run's largest fixed arrays
-# (4 x 308 GB for CH4 in aug-cc-pVTZ at tier B's S2 grid), so MatsubaraBackend._target_memory_parts counts all four (the
-# review of 2026-12-21 found the model counting one). tests/test_hedin_cycles_targets.py counts the arrays a run holds.
+# run with targets (run_cycles' targets, SG-I/L's cycle 2 in target columns) without Numerics.hedin.weighted_pairs holds
+# while cycle 2's engine works: the start's L^(1) (CycleHistory.l1), cycle 1's own solve of the same BSE and its X^(1),
+# both kept by Sigma^(1) as its recipe, and the seed that MatsubaraBackend.along_maps stacks. Without pair maps they are
+# such a run's largest fixed arrays (4 x 308 GB for CH4 in aug-cc-pVTZ at tier B's S2 grid), so
+# MatsubaraBackend._target_memory_parts counts all four (the review of 2026-12-21 found the model counting one). With
+# weighted_pairs the run holds one pair density on the pairs that carry weight in their place (backend.PairVertex, 36 GB
+# there, 2026-12-22). tests/test_hedin_cycles_targets.py counts the arrays a run holds.
 HEDIN_TARGET_VERTEX_COPIES = 4
 
 # The closed forms of the Hedin cycles (`SingleReference.HedinCycles.closed_forms`).

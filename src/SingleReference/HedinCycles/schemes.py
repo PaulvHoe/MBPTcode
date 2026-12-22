@@ -328,7 +328,7 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line', targets=Non
             elif scheme == 'sg_il':
                 # a run with targets makes cycle 2's along-map result in the target columns alone (n == cycles == 2)
                 X = (alg.along_map(hist.sigmas[n - 1], hist.l1) if targets is None
-                     else alg.along_map(hist.sigmas[n - 1], hist.l1, targets=targets))
+                     else alg.along_map(hist.sigmas[n - 1], hist.l1, targets=targets, line=G))
                 sigma = hartrees[n] + alg.sigma_x(G) + alg.sigma_il(G, X)
             else:                  # sg_gw
                 # the Hartree term inside Sigma^(n-1), built from G^(n-2) (lag=False: that of cycle n, on G^(n-1))

@@ -36,8 +36,9 @@ without targets is made once and shared by the checks that compare with it.
 7. The memory model: a run with targets counts less per transfer, fixed and on the box than the whole model, the model
    kept for that run alone (a later run without targets counts the whole one again, as does along_maps without
    targets), the refusal naming its parts, and the copies of cycle 1's static vertex that a run with targets holds
-   while cycle 2's engine works, counted over every object the garbage collector tracks, HEDIN_TARGET_VERTEX_COPIES
-   of them, as the model counts.
+   while cycle 2's engine works, counted over every object the garbage collector tracks: HEDIN_TARGET_VERTEX_COPIES
+   of them, and with weighted_pairs none but one pair density on the kept pairs (backend.PairVertex), as the model
+   counts in both.
 8. Diagnostics: the cycle with targets reports targets, sigma_change over the target columns (the run without targets'
    there, to TARGET_TOL) and hartree_charge (bitwise).
 
@@ -355,26 +356,28 @@ def check_refusals():
 
 
 def vertex_copies(alg, targets):
-    """A run with targets on alg, and the distinct arrays of the shape of cycle 1's static vertex, (2 m_boson + 1, N_aux,
-    N, N), that the run holds as cycle 2's engine is built: every such array that an object the garbage collector
-    tracks refers to after a collection, less those alive before the run (the other checks' cached runs)."""
+    """A run with targets on alg, and the distinct arrays of the shape of cycle 1's static vertex, (2 m_boson + 1,
+    N_aux, N, N), and of its pair density on the pairs that carry weight, (m_boson + 1, |P|, N_aux), that the run holds
+    as cycle 2's engine is built: every such array that an object the garbage collector tracks refers to after a
+    collection, less those alive before the run (the other checks' cached runs). Returns the run, the two counts and the
+    two sizes in MB."""
     g, N, naux = alg.grids, alg.ctx.N, alg.ctx.naux
-    shape = (2 * g.m_boson + 1, naux, N, N)
+    shapes = (2 * g.m_boson + 1, naux, N, N), (g.m_boson + 1, alg._weighted_pair_count(), naux)
 
     def alive(skip=()):
         gc.collect()
         out = []
         for obj in gc.get_objects():
             for a in gc.get_referents(obj):
-                if (isinstance(a, np.ndarray) and a.shape == shape
+                if (isinstance(a, np.ndarray) and a.shape in shapes
                         and not any(np.shares_memory(a, b) for b in [*skip, *out])):
                     out.append(a)
         return out
 
     before, found, init = alive(), [], tangents.Tangents.__init__
 
-    def counting(self, backend, seed, cols=None):
-        init(self, backend, seed, cols)
+    def counting(self, backend, seed, cols=None, closing=None):
+        init(self, backend, seed, cols, closing)
         if cols is not None and not found:
             found.append(alive(before))
 
@@ -383,7 +386,8 @@ def vertex_copies(alg, targets):
         hist = run_cycles(alg, 'sg_il', 'HF', 2, targets=targets)
     finally:
         tangents.Tangents.__init__ = init
-    return hist, len(found[0]) if found else 0, 16 * np.prod(shape) / 1e6
+    held = [a.shape for a in found[0]] if found else []
+    return hist, [held.count(shape) for shape in shapes], [16 * np.prod(shape) / 1e6 for shape in shapes]
 
 
 def check_memory_model():
@@ -398,14 +402,16 @@ def check_memory_model():
     alg.check_memory(2, 'sg_il')
     ok &= check(kept and alg._model_targets is None and alg._memory_mb()[0] == whole[0],
                 'the model with targets is kept for that run alone')
-    alg = make('H2O-sto')
-    hist, copies, size = vertex_copies(alg, (h,))
-    followed = alg._model_targets == 1
-    alg.along_maps([], hist.l1)                       # no X: the engine is built and released, nothing computed
-    ok &= check(copies == HEDIN_TARGET_VERTEX_COPIES and alg._target_memory_parts(1)[1] >= copies * size
-                and followed and alg._model_targets is None,
-                "the copies of cycle 1's vertex a run with targets holds, as the model counts them, and along_maps "
-                "without targets counts the whole model again", f'{copies} of {size:.2f} MB')
+    for weighted, expected in ((False, [HEDIN_TARGET_VERTEX_COPIES, 0]), (True, [0, 1])):
+        alg = make('H2O-sto', weighted_pairs=weighted)
+        hist, copies, sizes = vertex_copies(alg, (h,))
+        followed = alg._model_targets == 1
+        alg.along_maps([], hist.l1)                   # no X: the engine is built and released, nothing computed
+        ok &= check(copies == expected and alg._target_memory_parts(1)[1] >= np.dot(copies, sizes)
+                    and followed and alg._model_targets is None,
+                    f"the copies of cycle 1's vertex with targets{' and weighted_pairs' if weighted else ''}, "
+                    f"as the model counts them, and along_maps without targets counts the whole model again",
+                    f'{copies[0]} of {sizes[0]:.2f} MB in every pair, {copies[1]} of {sizes[1]:.2f} MB on the kept')
     alg = make('H2O-sto')
     alg._target_memory_parts = lambda nt: (3000.0, 2000.0, 100.0, 4000.0)
     try:

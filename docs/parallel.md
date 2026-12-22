@@ -208,6 +208,36 @@ srun -N 4 --ntasks-per-node 8 -c 16 python run.py
 
 Inside one node the ranks share memory and none of this applies.
 
+### The Hedin cycles
+
+The Matsubara backend of the Hedin cycles ([Hedin's equations, cycle by cycle](methods/hedin-cycles.md)) works with
+forked workers inside a node, which share what the run holds, and with one rank per node between nodes. Each rank takes
+a contiguous share of the transfers of the vertex box and runs it over its own workers, so ranks x workers should divide
+the number of transfers, m_vertex + 1, with little left over.
+
+```python
+from src.Base.utils.parallel.mpi_grid import distributed, grid_comm
+from src.SingleReference.HedinCycles import run_cycles
+from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
+
+comm = grid_comm()[0]
+with distributed(comm):                # every rank makes the system from its own SCF, and takes rank 0's
+    alg = MatsubaraBackend(system, 'HF', numerics, n_workers=workers)
+    hist = run_cycles(alg, 'sg_il', 'HF', 2, targets=targets)    # the same bits on every rank
+```
+
+Run one rank per node, with one BLAS thread, and without binding: mpirun binds a rank to one core or one socket by
+default, and its workers would share it.
+
+```bash
+export OMP_NUM_THREADS=1
+mpirun --map-by ppr:1:node --bind-to none python run.py
+```
+
+The workers are forked after MPI has started. They never call MPI and leave without its clean-up. The memory model
+counts a job's share per rank (`SLURM_MEM_PER_NODE` over the tasks of a node), so a node of one rank gets all of it.
+`tests/test_hedin_cycles_ranks_mpi.py` checks such a run against one rank.
+
 A solvent continuum works the same way. `SolventScreening.mean_field`
 converges the solvated SCF through `distributed_mean_field`; the reaction
 field of the cavity is cheap, so every rank computes it from the shared

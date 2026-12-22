@@ -47,8 +47,18 @@ On a system with irreps (System.irreps, cost lever 4, 2026-12-18) the start's or
 so (leading_factors with their irreps). The static kernel is then exactly block diagonal over the pair irreps of the
 start's orbitals (Context.pair_blocks), every element between two blocks a sum of products that each hold an exact
 zero, and the vertex solve runs block by block (tangents.PAIR_BLOCKS).
+
+One run can be split over MPI ranks, one a node, inside mpi_grid.distributed(comm) (docs/parallel.md, 2026-12-22). Every
+rank runs the whole cycle loop on rank 0's settings, system and start line (MatsubaraBackend.__init__), and the ranks
+share the two parts that carry the cost: the tangent engine's transfers (tangents.Tangents._sigma_terms) and the start's
+static vertex in a run with targets (_pair_vertex), each rank over its own forked workers. The sums are the same for any
+number of ranks and workers, bitwise at one BLAS thread on one type of CPU. A run with targets also holds its large
+objects once and small: the start's vertex as its pair density on the pairs that carry weight (PairVertex, with
+Numerics.hedin.weighted_pairs), the vertex-box part of cycle 2's X already met by the self-energy's line (BoxSum), and
+the final sums on the diagonal start line without a four-index map (_diagonal_sigma).
 """
 import collections
+import contextlib
 import itertools
 import os
 import warnings
@@ -64,11 +74,14 @@ from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HED
                                          HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES, HEDIN_THERMAL_FACTOR,
                                          HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
+from src.Base.utils.parallel.mpi_grid import (allgather_ranges, contiguous_block, current_comm, distributed, lockstep,
+                                               n_ranks)
 from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
-from src.SingleReference.HedinCycles.matsubara.systems import SPIN_IRREP_BIT, factor_irreps, pair_irreps
+from src.SingleReference.HedinCycles.matsubara.systems import (SPIN_IRREP_BIT, Reference, System, factor_irreps,
+                                                                 pair_irreps)
 
 
 def trigamma(z):
@@ -85,6 +98,14 @@ def trigamma(z):
     inv2 = inv * inv
     series = inv + 0.5 * inv2 + inv * inv2 * (1 / 6 + inv2 * (-1 / 30 + inv2 * (1 / 42 + inv2 * (-1 / 30 + inv2 * 5 / 66))))
     return out + series
+
+
+def real_product(A, Z):
+    """A @ Z for a real matrix A and a complex one Z, as one real matrix product over Z's interleaved real and imaginary
+    parts: half the work of the complex product (numpy promotes A), and through BLAS, which numpy does not call for a
+    product with Z.real or Z.imag (strided views)."""
+    Z = np.ascontiguousarray(Z)
+    return (A @ Z.view(np.float64).reshape(len(Z), -1)).view(complex)
 
 
 def sandwich(L, R):
@@ -159,6 +180,23 @@ W_ORDERS = ('4,1', '1,4')
 _ids = itertools.count()
 
 
+#: the fixed ranges in which a final sum adds its transfers (MatsubaraBackend._sum_transfers), each a task of the
+#: workers: more of them than workers in use hold more partial sums, 2 n_fermion N^2 complex numbers each
+FINAL_SUM_CHUNKS = 16
+
+#: the arrays of N_aux 2 n_vertex N n_t complex numbers that a transfer of a run with targets holds for its part of the
+#: self-energy tangent on the vertex box: its sums, its tails and a product being added to them (the line meets the part
+#: in blocks of the box's frequencies, Tangents._sigma_terms)
+TARGET_BOX_ARRAYS = 3
+
+#: the tangent arrays (N_aux^2 N n_t complex numbers per boson position) of one block that a transfer of a run with
+#: targets holds: the vertex tangent made, the one kept from the block before it (PerTransfer) and the copy that the
+#: sums over the vertex box reorder, and one more for the margin. H2O/6-31G's measured peak grows by 3.7 blocks per
+#: block of the tile (triangle and sums included, tiles 0.05 and 0.2 GB, 2026-12-22), where a run without targets counts
+#: HEDIN_MEMORY_ARRAYS
+TARGET_TANGENT_ARRAYS = 4
+
+
 def fermi_difference(x, beta):
     """d[a, b] = f(x_b) - f(x_a), with f(x) = 1 / (exp(beta x) + 1), to full relative precision for every pair.
 
@@ -184,6 +222,28 @@ def fermi_slope(x, beta):
     precision (the confluent limit of fermi_difference(x, beta)[a, b] / (x_b - x_a))."""
     x = np.asarray(x, dtype=float)
     return -beta * expit(-beta * x) * expit(beta * x)
+
+
+def _rank0_system(system):
+    """The system with rank 0's arrays on every rank of the current distribution (mpi_grid.lockstep), as a system of its
+    own: the caller's stays as it was."""
+    ref = system.reference
+    h, B, density, levels, irreps, rest = lockstep([
+        np.array(system.h), np.array(system.B), None if ref is None else np.array(ref.density),
+        None if ref is None or ref.levels is None else np.array(ref.levels),
+        None if system.irreps is None else np.array(system.irreps), (system.nelec, system.name, system.spin)])
+    nelec, name, spin = rest
+    return System(h, B, nelec, name, spin, None if ref is None else Reference(density, levels), irreps)
+
+
+def _rank0_start(start):
+    """Rank 0's start line on every rank, in place: its levels, orbitals and Fock matrix, the numbers they give, and the
+    record of its SCF."""
+    start.e, start.C, start.F, start.irreps, rest = lockstep([
+        np.array(start.e), np.array(start.C), np.array(start.F),
+        None if start.irreps is None else np.array(start.irreps),
+        [start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped]])
+    start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped = rest
 
 
 class Context:
@@ -405,11 +465,14 @@ class ThreePoint:
 
     cols: None, or the target columns of a run with targets (run_cycles' targets): the start orbitals q of the pairs
     (p, q) that its arrays then hold alone, their last axis n_t = len(cols) long, as the tangent engine makes them
-    (tangents.Tangents with cols) and the final sums read them (MatsubaraBackend.sigma_il)."""
+    (tangents.Tangents with cols) and the final sums read them (MatsubaraBackend.sigma_il).
+
+    box_sum: None, or a BoxSum that stands for its part on the vertex box (dyn None) in the one sum that reads it."""
 
     def __init__(self, ctx, bare, static=None, dyn=None, recipe=('three-point',), cols=None):
         self.ctx, self.bare, self.static, self.dyn, self.recipe = ctx, bare, static, dyn, recipe
         self.cols = None if cols is None else np.asarray(cols)
+        self.box_sum = None
         self.uid = next(_ids)
 
     def _shape(self):
@@ -439,6 +502,78 @@ class ThreePoint:
         if self.dyn is None or abs(m) > g.m_vertex:
             return None
         return self.dyn[m + g.m_vertex]
+
+
+class BoxSum:
+    """The part on the vertex box of an X in target columns, already met by the bare interaction and the line G (line)
+    of the self-energy -v G X that reads it: rows[m + m_vertex] = sum_P B^P G(nu + Omega_m) X^P(nu; Omega_m) over the
+    box's frequencies nu, (2 m_vertex + 1, 2 n_vertex, N, n_t), and ends, the same at Omega_m = +Omega_m_vertex and
+    -Omega_m_vertex with G replaced by the line's sum beyond the box (tail_weights), (2, 2 n_vertex, N, n_t). The
+    tangent engine makes it transfer by transfer (tangents.Tangents with closing), so that a run with targets never
+    holds X^P on the whole box, N_aux times as many numbers, and _three_point_sigma adds the rows in the order of m."""
+
+    def __init__(self, line, rows, ends):
+        self.line, self.rows, self.ends = line, rows, ends
+
+
+class PairVertex:
+    """The static correction c^Q(Omega) = K S^Q(Omega) of the start's vertex on the boson grid, held as the pair density
+    S^Q(Omega) = chi(Omega) (B^Q + c^Q(Omega)) on the orbital pairs P that carry weight and at Omega_m >= 0 (S(-Omega) =
+    conj S(Omega), since the factors and the kernel are real), with K's columns on P (K): (m_boson + 1) N_aux |P|
+    complex numbers in place of the (2 m_boson + 1) N_aux N^2 of c, 36 GB in place of 308 GB for CH4 in aug-cc-pVTZ. It
+    reads as the array c, (2 m_boson + 1, N_aux, N, N): indexed on the boson axis (an integer, a slice or an index
+    array) it makes c there, one product of K's columns with S, 2 N^2 |P| N_aux real multiply-adds per frequency.
+
+    bare: None, or the bare vertex B^Q (N_aux, N, N) that every item then holds beside c (the seed of the derivative
+    along the map)."""
+
+    dtype = np.dtype(complex)
+    ndim = 4
+
+    def __init__(self, K, P, S, shape, bare=None):
+        self.K, self.P, self.S, self.shape, self.bare = K, P, S, tuple(shape), bare
+
+    def __len__(self):
+        return self.shape[0]
+
+    def with_bare(self, B):
+        """The same correction with the bare vertex B in every item, on the same arrays."""
+        return PairVertex(self.K, self.P, self.S, self.shape, B)
+
+    def pairs(self, i):
+        """S at the item i of the boson grid, (|P|, N_aux)."""
+        w = i - (self.shape[0] - 1) // 2
+        return self.S[w] if w >= 0 else self.S[-w].conj()
+
+    def _at(self, i, rows=slice(None), K=None):
+        """c (+ B) at the item i for the factors `rows`, K's rows `K` (all of them for None): (len(rows), n) with n
+        pairs."""
+        return real_product(self.K if K is None else K, self.pairs(i)[:, rows]).T
+
+    def __getitem__(self, key):
+        if isinstance(key, tuple):
+            item = self[key[0]]
+            return item[(slice(None),) * (item.ndim - 3) + key[1:]]
+        N = self.shape[2]
+        items = np.arange(self.shape[0])[key]
+        out = np.stack([self._at(int(i)).reshape(-1, N, N) for i in np.atleast_1d(items)])
+        if self.bare is not None:
+            out += self.bare[None]
+        return out if np.ndim(items) else out[0]
+
+    def block(self, items, rows):
+        """c (+ B) at the items for the factors rows: (len(items), len(rows), N, N)."""
+        N = self.shape[2]
+        out = np.stack([self._at(int(i), rows).reshape(-1, N, N) for i in items])
+        return out if self.bare is None else out + self.bare[rows][None]
+
+    def columns(self, cols):
+        """c (+ B) in the columns q of cols alone, (2 m_boson + 1, N_aux, N, len(cols))."""
+        N = self.shape[2]
+        cols = np.asarray(cols)
+        K = self.K[(np.arange(N)[:, None] * N + cols[None, :]).ravel()]
+        out = np.stack([self._at(i, K=K).reshape(-1, N, len(cols)) for i in range(self.shape[0])])
+        return out if self.bare is None else out + self.bare[..., cols][None]
 
 
 class Legs:
@@ -536,10 +671,26 @@ class Kernel:
         return out
 
     def static_matrix(self, triplet=False):
-        """K as an (N*N, N*N) matrix on vec(rho) (row-major), the triplet channel with triplet=True."""
-        N = self.line.ctx.N
-        E = np.eye(N * N).reshape(N * N, N, N)
-        return self.static_apply(E, triplet).reshape(N * N, N * N).T
+        """K as an (N*N, N*N) matrix on vec(rho) (row-major), the triplet channel with triplet=True: K[(a, b), (c, d)] =
+        a_H s sum_P B^P_ab B^P_dc - a_x sum_P B^P_ac B^P_db. The matrices the backend asked for last, one per
+        coefficients and channel, are kept (read-only) for its next kernels with the same ones: SG-I/L solves the
+        start's BSE for L^(1) and once more in cycle 1."""
+        ctx, kept = self.line.ctx, self.backend._static_matrices
+        a_h, a_x = self.coefficients
+        key = (0.0 if triplet else a_h, a_x, id(ctx))
+        if key not in kept:
+            B, N = ctx.B, ctx.N
+            K = np.zeros((N * N, N * N))
+            if key[0]:
+                Bt = B.transpose(0, 2, 1).reshape(-1, N * N)
+                K += a_h * ctx.spin * (B.reshape(-1, N * N).T @ Bt)
+            if a_x:
+                K -= a_x * ctx.exchange_map.transpose(0, 3, 1, 2).reshape(N * N, N * N)
+            K.flags.writeable = False
+            for old in list(kept)[:-1]:                                       # two of them, the start's two BSEs
+                del kept[old]
+            kept[key] = K
+        return kept[key]
 
 
 # --------------------------------------------------------------------------------- backend
@@ -586,27 +737,39 @@ class MatsubaraBackend:
         self._cycles, self._fixed_form3 = 2, False
         # the target columns of the run in flight, as their count, where it has them (run_cycles' targets), else None
         self._model_targets = None
+        # the static kernels kept by coefficients (Kernel.static_matrix), and the start's static vertex of a run with
+        # targets with the kernel it solves and the line it sits on (_pair_vertex)
+        self._static_matrices, self._pair_vertices = {}, []
         if isinstance(numerics, Grids):
             numerics = Numerics(hedin=numerics.section())
         self.numerics = Numerics() if numerics is None else numerics
         self.w_order = w_order
+        if n_ranks() > 1:
+            # one Hamiltonian and one set of grids for one run: each rank's own SCF ends in orbitals of other signs, or
+            # rotated among degenerate levels, and a beta taken from its gap differs in the last digits, while the
+            # ranks' transfers must be parts of one calculation (docs/parallel.md)
+            self.numerics, system = lockstep(self.numerics), _rank0_system(system)
         self.system = system
         flags = []
         with collecting(flags):
             self.start = start_line(system, start, self.numerics.hedin)
+        if n_ranks() > 1:
+            _rank0_start(self.start)
         self.numerical_flags = gathered(flags)
         self.start_name = start
         self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap,
                                                 float(np.max(self.start.e) - np.min(self.start.e)))
         C = self.start.C
-        B = np.einsum('ip,Pij,jq->Ppq', C, system.B, C)
+        B = lockstep(np.ascontiguousarray(np.einsum('ip,Pij,jq->Ppq', C, system.B, C)))
         irreps = self.start.irreps
         labels = None if irreps is None else factor_irreps(B, irreps)
         if irreps is not None and labels is None:
             raise RuntimeError('a Coulomb factor in the start\'s orbitals spans two pair irreps, though the system\'s '
                                'factors and the start\'s orbitals each keep one: an inconsistent start line')
-        self.ctx = Context(grids, self.start.mu, leading_factors(B, self.numerics.hedin.factor_cut, labels),
-                           system.spin, B, irreps)
+        # rank 0's factors: the eigenvectors that leading_factors rotates to are free up to signs and to rotations
+        # among degenerate ones
+        cut = lockstep(np.ascontiguousarray(leading_factors(B, self.numerics.hedin.factor_cut, labels)))
+        self.ctx = Context(grids, self.start.mu, cut, system.spin, B, irreps)
         # the vertex solves set up in the point group's blocks and densely on a context with them (tangents.PAIR_BLOCKS),
         # counted where each solve is set up (in the parent for the schemes' runs of up to two cycles)
         self.pair_blocks_info = collections.Counter()
@@ -620,6 +783,8 @@ class MatsubaraBackend:
             closed_flags = []
             with collecting(closed_flags):
                 self._closed = self._build_closed_sums()
+            if n_ranks() > 1:                  # one set of nodes: pivoted QR may break near ties another way elsewhere
+                self._closed = lockstep(self._closed)
             self.numerical_flags = gathered(flags + closed_flags)
 
     def _build_closed_sums(self):
@@ -722,21 +887,31 @@ class MatsubaraBackend:
         return per_transfer, pair_maps, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
 
     def _target_memory_parts(self, nt):
-        """The memory model of a run with nt target columns (SG-I/L's cycle 2, run_cycles' targets), in MB, as
-        (per transfer, fixed, box, allowed), the parts of _memory_parts. Per transfer: HEDIN_MEMORY_ARRAYS tangent arrays
-        of one block of boson frequencies at N_aux^2 N n_t complex numbers per position (a block the most positions
-        that fit Numerics.layout.tile_gb, as Tangents._chain_blocks), the triangle of one block of Coulomb factors
-        three times (the block, the copy shared with the next call, and its build, each at most the tile,
-        Tangents._factor_chunks), the rows of A^-1 K at the block's positions (N n_t N^2 each), the dense solve's
-        matrices (three of N^4: 1 - chi K and its LU in the engine, or cycle 1's 1 - K chi, K chi and its LU, or with
-        Numerics.hedin.weighted_pairs three of |P|^2 and K's rows on P, |P| the most pairs that carry weight at one
-        boson frequency), the self-energy tangent's working arrays in n_t columns (tangents.sigma_working_bytes) and
-        the closed sums' (_closed_bytes). Fixed: no pair maps (the start line's solves take its pair weights), the
-        static kernel and the exchange map (N^4 each), cycle 1's static vertex (n_b N_aux N^2 for the n_b boson
-        frequencies) HEDIN_TARGET_VERTEX_COPIES times (the start's L^(1), cycle 1's own solve of it and its X^(1), which
-        Sigma^(1) keeps, and the seed that along_maps stacks, while the engine reads it a block of factors at a time),
-        the partial fractions in n_t columns and the closed sums' fixed arrays in n_t columns. Box: the self-energy
-        tangent's part on the vertex box in n_t columns, twice."""
+        """The memory model of a run with nt target columns (SG-I/L's cycle 2, run_cycles' targets), in MB, as (per
+        transfer, fixed, box, allowed), the parts of _memory_parts. Per transfer: TARGET_TANGENT_ARRAYS tangent arrays
+        of one block of boson frequencies at N_aux^2 N n_t complex numbers per position (a block the most positions that
+        fit Numerics.layout.tile_gb, as Tangents._chain_blocks), the triangle of one block of Coulomb factors three
+        times (the block, the copy shared with the next call, and its build, each at most the tile,
+        Tangents._factor_chunks), the static vertex at the block's positions (N_aux N^2 each), the rows of A^-1 K there
+        (N n_t N^2 each), the dense solve's matrices (three of N^4: 1 - chi K and its LU in the engine, or cycle 1's 1 -
+        K chi, K chi and its LU, or with Numerics.hedin.weighted_pairs three of |P|^2 and K's rows on P, |P| the pairs
+        that carry weight at some boson frequency), the transfer's part of the self-energy tangent in n_t columns on the
+        vertex box, N_aux n_box N n_t complex numbers TARGET_BOX_ARRAYS times (its sums, its tails, itself, its mirror
+        image and what the closing line makes of them), the self-energy tangent's working arrays in n_t columns
+        (tangents.sigma_working_bytes, its static map in blocks of the box's frequencies) and the closed sums'
+        (_closed_bytes), or the static direction's pass over the row orbitals after the transfers where that holds more
+        (tangents.row_pass_bytes: this rank's m_vertex + 1 transfers, or its share of them). Fixed, for the whole run:
+        no pair maps (the start line's solves take its pair weights), the static kernel and the exchange map (N^4 real
+        numbers each, and once more while the kernel is made), cycle 1's static vertex, with weighted_pairs as its pair
+        density on the |P| pairs at half the boson frequencies, once (PairVertex: 16 N_aux |P| bytes a frequency and 8
+        N^2 |P| for the kernel's columns), without them n_b N_aux N^2 for the n_b boson frequencies
+        HEDIN_TARGET_VERTEX_COPIES times (the start's L^(1), cycle 1's own solve of it and its X^(1), which Sigma^(1)
+        keeps, and the seed that along_maps stacks). With them the larger of two phases that never meet: the engine's
+        transfers (the static vertex and the static tangents in n_t columns, five of n_b N_aux N n_t, the pass's own
+        arrays and the closed sums' summand at the tail's nodes), and a final sum (cycle 1's parts, FINAL_SUM_CHUNKS of
+        2 n_fermion N^2, or cycle 2's in n_t columns with the closed sums' node weights, _final_weight_bytes, and two
+        static tangents, and what one worker holds) less the one transfer's arrays that a run always has room for. Box:
+        the result met by the closing line, (2 m_vertex + 1) n_box N n_t, three times."""
         from src.Base.utils.parallel.memory import allocation_max_memory_mb
         from src.SingleReference.HedinCycles.matsubara import tangents
         g, N, naux = self.grids, self.ctx.N, self.ctx.naux
@@ -747,34 +922,60 @@ class MatsubaraBackend:
         chunk = min(naux, tangents.transfer_block_size(self.numerics, 16 * block * naux * N ** 2))
         triangle = 3 * 16 * block * naux * chunk * N ** 2
         rows = 16 * block * N * nt * N ** 2
-        if self.numerics.hedin.weighted_pairs:
-            P = max(len(tangents.weighted_pairs(self.line0.model_pair_weights(int(m)))) for m in g.boson_m)
-            solve = 16 * (3 * P ** 2 + P * N ** 2 + N * nt * P)
-        else:
-            solve = 3 * 16 * N ** 4
-        closed_transfer, closed_fixed = self._closed_bytes(nt)
-        per_transfer = (HEDIN_MEMORY_ARRAYS * block * position + triangle + rows + solve
-                        + tangents.sigma_working_bytes(self.numerics, N, naux, n_box, bosons, nq=nt)
+        P = self._weighted_pair_count() if self.numerics.hedin.weighted_pairs else None
+        solve = 3 * 16 * N ** 4 if P is None else 16 * (3 * P ** 2 + P * N ** 2 + N * nt * P)
+        split = 'fractions' in tangents.REORDERINGS
+        nus = tangents.static_map_frequencies(self.numerics, N, n_box, nt) if split else n_box
+        closed_transfer, closed_fixed = self._closed_bytes(nt, nus)
+        per_transfer = (TARGET_TANGENT_ARRAYS * block * position + triangle + rows + solve
+                        + 16 * naux * N * (block * N + TARGET_BOX_ARRAYS * n_box * nt)
+                        + tangents.sigma_working_bytes(self.numerics, N, naux, n_box, bosons, nq=nt, blocked=split)
                         + closed_transfer) / 1e6
-        fractions = 0
-        if 'fractions' in tangents.REORDERINGS:
+        pass_fixed = 0
+        if split:
             pairs = int(tangents.fraction_pairs(self.line0.x, g.beta).sum())
-            fractions = (tangents.fraction_bytes(N, n_box, g.m_vertex, pairs, bosons, nq=nt)
-                         + tangents.fraction_build_bytes(self.numerics, N, bosons, nq=nt))
-        fixed = (2 * 16 * N ** 4 + HEDIN_TARGET_VERTEX_COPIES * 16 * bosons * naux * N ** 2 + fractions
-                 + closed_fixed) / 1e6
-        box = 2 * (2 * g.m_vertex + 1) * naux * n_box * N * nt * 16 / 1e6
+            transfers = -(-(g.m_vertex + 1) // n_ranks())
+            pass_worker, pass_fixed = tangents.row_pass_bytes(self.numerics, N, naux, n_box, g.m_vertex, transfers,
+                                                              pairs, bosons, nt)
+            per_transfer = max(per_transfer, pass_worker / 1e6)
+        vertex = (HEDIN_TARGET_VERTEX_COPIES * 16 * bosons * naux * N ** 2 if P is None
+                  else (16 * (g.m_boson + 1) * naux + 8 * N ** 2) * P)
+        columns, lines, weights = 16 * bosons * naux * N * nt, 16 * 2 * g.n_fermion * N, self._final_weight_bytes()
+        engine = 5 * columns + pass_fixed + closed_fixed - weights
+        final = (max(FINAL_SUM_CHUNKS * lines * N, FINAL_SUM_CHUNKS * lines * nt + weights + 2 * columns)
+                 + 2 * (16 * N ** 3 * nt + lines * N))
+        fixed = (3 * 8 * N ** 4 + vertex + max(engine, final - 1e6 * per_transfer)) / 1e6
+        box = 3 * (2 * g.m_vertex + 1) * n_box * N * nt * 16 / 1e6
         return per_transfer, fixed, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
 
-    def _closed_bytes(self, nq=None):
+    def _weighted_pair_count(self):
+        """The orbital pairs that carry weight at some boson frequency on the start line (tangents.weighted_pairs), the
+        |P| of the start's vertex in a run with targets (_pair_vertex)."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import weighted_pairs
+        keep = np.zeros(self.ctx.N ** 2, dtype=bool)
+        for m in range(self.grids.m_boson + 1):                    # |F_ab(-Omega)| = |F_ab(Omega)|
+            keep[weighted_pairs(self.line0.model_pair_weights(m))] = True
+        return int(keep.sum())
+
+    def _final_weight_bytes(self):
+        """The bytes of a final sum's node weights and line sums with the closed boson sums (dlr.final_weights: p tail
+        nodes and rank frequencies times 2 n_fermion N^2 complex numbers), 0 where the run in flight takes none."""
+        closed = self.closed_sums()
+        if closed is None:
+            return 0
+        return 16 * (closed.info['tail_nodes'] + closed.info['tail_rank']) * 2 * self.grids.n_fermion * self.ctx.N ** 2
+
+    def _closed_bytes(self, nq=None, nus=None):
         """The bytes the closed boson sums add (0, 0 where the run in flight takes none, closed_sums), as (per transfer,
-        fixed), for a result in nq columns (N for None, the n_t target columns of a run with targets). Per transfer: step B's node weights and their column sums, three arrays of r N n_box complex numbers
-        (r the most columns of a transfer's basis, n_box = 2 n_vertex), and S1's tail, its node weights W1 (p n_box N^2,
-        p the tail's nodes), its pair sums (rank n_box N^2) and the products of its grid part in chunks of the tile
-        (at most n_box (2 m_boson + 1) N^2). The map that S1's tail adds to the static map is one of the two maps of
-        tangents.sigma_working_bytes. Fixed: the summand at the tail's nodes (p N^3 nq, read by every transfer) and a final
-        sum's node weights and line sums (p and rank times 2 n_fermion N^2). Step B's tangents at the nodes are built in
-        the engine's blocks (HEDIN_MEMORY_ARRAYS of _tangent_block), as the sums on the grid are."""
+        fixed), for a result in nq columns (N for None, the n_t target columns of a run with targets). Per transfer:
+        step B's node weights and their column sums, three arrays of r N n_box complex numbers (r the most columns of a
+        transfer's basis, n_box = 2 n_vertex), and S1's tail, its node weights W1 (p nus N^2, p the tail's nodes and nus
+        the box's frequencies in one block of the static map, n_box for None), its pair sums (rank nus N^2) and the
+        products of its grid part in chunks of the tile (at most nus (2 m_boson + 1) N^2). The map that S1's tail adds
+        to the static map is one of the two maps of tangents.sigma_working_bytes. Fixed: the summand at the tail's nodes
+        (p N^3 nq, read by every transfer) and a final sum's node weights and line sums (_final_weight_bytes). Step B's
+        tangents at the nodes are built in the engine's blocks (HEDIN_MEMORY_ARRAYS of _tangent_block), as the sums on
+        the grid are."""
         closed = self.closed_sums()
         if closed is None:
             return 0, 0
@@ -782,13 +983,13 @@ class MatsubaraBackend:
         g, N = self.grids, self.ctx.N
         n_box, info = 2 * g.n_vertex, closed.info
         r, p, rank = info['stepb_columns'], info['tail_nodes'], info['tail_rank']
-        grid_part = 16 * n_box * (2 * g.m_boson + 1) * N ** 2
+        nus = n_box if nus is None else nus
+        grid_part = 16 * nus * (2 * g.m_boson + 1) * N ** 2
         per_row = 16 * (2 * g.m_boson + 1) * N ** 2
         chunk = min(grid_part, per_row * transfer_block_size(self.numerics, per_row))
-        per_transfer = 16 * (3 * r * N * n_box + (p + rank) * n_box * N ** 2) + chunk
+        per_transfer = 16 * (3 * r * N * n_box + (p + rank) * nus * N ** 2) + chunk
         nq = N if nq is None else nq
-        fixed = 16 * (p * N ** 3 * nq + (p + rank) * 2 * g.n_fermion * N ** 2)
-        return per_transfer, fixed
+        return per_transfer, 16 * p * N ** 3 * nq + self._final_weight_bytes()
 
     def _fraction_bytes(self):
         """The bytes of the self-energy tangent's partial fractions on the start line (tangents.fraction_bytes, for the
@@ -887,12 +1088,13 @@ class MatsubaraBackend:
                                  f'hold about {total / 1e3:.3g} GB, above the {allowed / 1e3:.3g} GB this job may use: '
                                  f'{per_transfer / 1e3:.3g} GB for one transfer (the vertex tangent in '
                                  f'{len(targets)} columns, its triangle and solve, and its sums), {fixed / 1e3:.3g} GB '
-                                 f'fixed (the static kernel and exchange map, {self.ctx.N}^4 each, and cycle 1\'s '
-                                 f'static vertex {HEDIN_TARGET_VERTEX_COPIES} times, {2 * self.grids.m_boson + 1} boson '
-                                 f'frequencies x {self.ctx.naux} factors x {self.ctx.N}^2 each) and '
-                                 f'{box / 1e3:.3g} GB of the vertex-box result held '
-                                 f'twice: use smaller grids, fewer Coulomb factors, Numerics.hedin.weighted_pairs, or '
-                                 f'more memory')
+                                 f'fixed (the static kernel and exchange map, {self.ctx.N}^4 each, cycle 1\'s static '
+                                 f'vertex, {2 * self.grids.m_boson + 1} boson frequencies x {self.ctx.naux} factors x '
+                                 f'{self.ctx.N}^2 orbital pairs {HEDIN_TARGET_VERTEX_COPIES} times, or with '
+                                 f'Numerics.hedin.weighted_pairs once on the pairs that carry weight, and the static '
+                                 f'directions of this rank\'s transfers) and {box / 1e3:.3g} GB of the vertex-box '
+                                 f'result met by the line: use smaller grids, fewer Coulomb factors, '
+                                 f'Numerics.hedin.weighted_pairs, more memory, or more ranks (docs/parallel.md)')
             if self._model_targets != len(targets):
                 self._model_targets, self._transfer_workers = len(targets), None
             return
@@ -997,6 +1199,11 @@ class MatsubaraBackend:
                 return ThreePoint(ctx, True, None, None, recipe)
             static = np.repeat(np.asarray(source, dtype=complex)[None], len(ctx.grids.boson_m), axis=0)
             return ThreePoint(ctx, False, static, None, recipe)
+        diagonal = G.dyn is None and np.array_equal(G.V, np.eye(N))
+        weighted = diagonal and self.numerics.hedin.weighted_pairs
+        if weighted and source is None and self._model_targets is not None and np.isrealobj(ctx.B):
+            # a run with targets: the correction on the pairs that carry weight alone, one copy for its two solves
+            return ThreePoint(ctx, True, self._pair_vertex(G, K), None, recipe)
         Kmat = K.static_matrix()
         Bvec = (ctx.B if source is None else source).reshape(naux, N * N).T
         static = np.empty((len(ctx.grids.boson_m), naux, N, N), dtype=complex)
@@ -1004,8 +1211,6 @@ class MatsubaraBackend:
         # model's eigenvectors the identity) K chi is K's columns scaled by the pair weights F_ab(Omega), the dense
         # product with its zeros left out, and the line keeps no pair map of N^4 for each boson frequency
         # (Line.pair_map, 5.6 GB a frequency for CH4 in aug-cc-pVTZ)
-        diagonal = G.dyn is None and np.array_equal(G.V, np.eye(N))
-        weighted = diagonal and self.numerics.hedin.weighted_pairs
         if weighted:
             from src.SingleReference.HedinCycles.matsubara.tangents import weighted_pairs as tangents_weighted
         for i, m in enumerate(ctx.grids.boson_m):
@@ -1029,6 +1234,60 @@ class MatsubaraBackend:
         if source is None:
             return ThreePoint(ctx, True, static, None, recipe)
         return ThreePoint(ctx, False, static + source[None], None, recipe)
+
+    def _pair_vertex(self, G, K):
+        """The start's static vertex correction for the static kernel K on the diagonal line G as a PairVertex, by the
+        Woodbury identity on the pairs P that carry weight at some boson frequency (tangents.weighted_pairs, the union
+        over the grid, so that S is one array): S(Omega) = (1 - F_P K_PP)^-1 F_P B_P at Omega_m >= 0, one LU of |P|^2
+        per frequency (of each pair irrep's part of P where the start's orbitals carry irreps, whose pairs K never
+        mixes). The frequencies run over the transfer workers (tangents.run_ranges) and, inside mpi_grid.distributed,
+        over the ranks, each a contiguous share, every rank ending with every rank's S verbatim. One kernel and line are
+        kept, so that cycle 1's solve of the BSE that L^(1) solved reads the same one."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import run_ranges, shared_or_private, weighted_pairs
+        for kept_G, coefficients, vertex in self._pair_vertices:
+            if kept_G is G and coefficients == K.coefficients:
+                return vertex
+        ctx = self.ctx
+        g, N, naux = ctx.grids, ctx.N, ctx.naux
+        F = np.stack([G.model_pair_weights(m).reshape(N * N) for m in range(g.m_boson + 1)])
+        keep = np.zeros(N * N, dtype=bool)
+        for f in F:
+            keep[weighted_pairs(f)] = True
+        P = np.flatnonzero(lockstep(keep))                     # the pairs of rank 0: the shapes of S follow from them
+        parts = [np.arange(len(P))]
+        if ctx.pair_blocks is not None:
+            where = np.zeros(N * N, dtype=bool)
+            parts = []
+            for block in ctx.pair_blocks:
+                where[:] = False
+                where[block] = True
+                parts.append(np.flatnonzero(where[P]))
+            parts = [p for p in parts if len(p)]
+        KP = np.ascontiguousarray(K.static_matrix()[:, P])
+        blocks = [(p, KP[np.ix_(P[p], p)]) for p in parts]
+        rhs = ctx.B.reshape(naux, N * N)[:, P].T
+        F = F[:, P]
+        comm = current_comm()
+        size, rank = (1, 0) if comm is None else (comm.Get_size(), comm.Get_rank())
+        shares = [contiguous_block(len(F), r, size) for r in range(size)]
+        first, end = shares[rank]
+        S = shared_or_private(self, end - first)((len(F), len(P), naux), dtype=complex)
+
+        def solve(i0, i1):
+            for i in range(first + i0, first + i1):
+                f = F[i]
+                for p, Kp in blocks:
+                    M = -f[p][:, None] * Kp
+                    M[np.diag_indices(len(p))] += 1
+                    S[i][p] = np.linalg.solve(M, f[p][:, None] * rhs[p])
+
+        with distributed(None) if size > 1 else contextlib.nullcontext():
+            run_ranges(self, solve, end - first, lambda i: f'the start\'s vertex at boson frequency {first + i}')
+        if size > 1:
+            allgather_ranges(S.view(np.float64), [[(a, b)] if b > a else [] for a, b in shares], comm)
+        vertex = PairVertex(KP, P, S, (2 * g.m_boson + 1, naux, N, N))
+        self._pair_vertices = [(G, K.coefficients, vertex)]
+        return vertex
 
     def _solve_vertex_dynamic(self, G, K, source=None):
         """Gamma^Q = B^Q + x^Q with x = K G (B + x) G (Kernel.apply), solved by GMRES for every source and
@@ -1102,7 +1361,11 @@ class MatsubaraBackend:
             if X is None:
                 X = ThreePoint(ctx, False, np.zeros((len(g.boson_m), ctx.naux, ctx.N, ctx.N), dtype=complex))
             return ThreePoint(ctx, False, X.static, X.dyn, ('apply_kernel', K, L))
-        ctx = self.ctx
+        ctx, v = self.ctx, L.vertex
+        if (isinstance(v.static, PairVertex) and v.static.bare is None and v.recipe[0] == 'solve_vertex'
+                and v.recipe[1] is L.line and v.recipe[2] is K):
+            # K L at the fixed point of the BSE that made L's vertex with this K is the vertex's own correction
+            return ThreePoint(ctx, False, v.static, None, ('apply_kernel', K, L))
         static = np.stack([K.static_apply(L.pair_density(m)) for m in ctx.grids.boson_m])
         return ThreePoint(ctx, False, static, None, ('apply_kernel', K, L))
 
@@ -1421,12 +1684,15 @@ class MatsubaraBackend:
         n = g.fermion_n
         box = slice(g.n_fermion - g.n_vertex, g.n_fermion + g.n_vertex)
         cols = vertex.cols               # an X in target columns gives the sums in those columns alone
-        out = np.zeros((len(n), ctx.N, ctx.N if cols is None else len(cols)), dtype=complex)
 
         def static(m):
             return vertex.static_at(m) if vertex.bare else vertex.correction_at(m)
 
         has_static = vertex.bare or vertex.static is not None
+        if has_static and vertex.dyn is None and vertex.box_sum is None and cols is None:
+            from src.SingleReference.HedinCycles.matsubara.tangents import identity_basis
+            if G.dyn is None and identity_basis(G):
+                return self._diagonal_sigma(G, coupling, vertex, static)
         closed = self.closed_sums() if has_static else None
         W, at_node, check = None, {}, None
         if closed is not None:
@@ -1436,27 +1702,29 @@ class MatsubaraBackend:
             check = dlr.TailResidual(closed.tail, ctx.N)
         if has_static:
             self.closed_sums_info['paths']['final sum: ' + ("today's tail" if closed is None else 'DLR tail')] += 1
-        for m in g.boson_m:
-            C, Gm = coupling(m), G.at(n + m)
-            Z = sandwich(C, static(m))
-            p = at_node.get(int(m))
-            out -= apply_sandwich(Z, Gm if p is None else Gm + W[p])         # sum_Q C^Q G(nu + Omega) X^Q
-            if check is not None:
-                check.add(m, Z, cols)
+        probes = None if check is None else self._task_zeros((len(g.boson_m), len(check.probes)))
+
+        def add(i, out):
+            m = int(g.boson_m[i])
+            C, Gm, X = coupling(m), G.at(n + m), static(m)
+            p = at_node.get(m)
+            out -= apply_sandwich(sandwich(C, X), Gm if p is None else Gm + W[p])     # sum_Q C^Q G(nu + Omega) X^Q
+            if probes is not None:
+                probes[i] = check.probe(C, X, cols)
             d = vertex.dyn_at(m)
             if d is not None:
                 out[box] -= ((C[:, None] @ Gm[box][None]) @ d).sum(axis=0)
+
+        out = self._sum_transfers(len(g.boson_m), (len(n), ctx.N, ctx.N if cols is None else len(cols)), add)
+        if vertex.box_sum is not None:         # the box part of an X that its line and the bare interaction already met
+            if vertex.box_sum.line is not G:
+                raise ValueError('the box part of this X was met by another line than the self-energy\'s')
+            for row in vertex.box_sum.rows:
+                out[box] -= row
         out = out / g.beta
         if check is not None:
-            residual = check.value(g.beta)
-            info = self.closed_sums_info
-            info['tail_residual'] = max(residual, info['tail_residual'] or 0.0)
-            if residual > HEDIN_DLR_TAIL_FIT_TOL:
-                flag('hedin_dlr_tail_fit', f'a final self-energy sum\'s DLR tail misses its held-out transfers by '
-                     f'{residual:.2g} (HEDIN_DLR_TAIL_FIT_TOL = {HEDIN_DLR_TAIL_FIT_TOL:g}): its summand beyond the '
-                     f'vertex box is not a pole sum in the window there (a fermion grid that ends below the boson '
-                     f'grid, nu_max {g.nu(g.n_fermion - 1):.3g} Ha against omega_M {g.omega(g.m_boson):.3g} Ha, or a '
-                     f'pole outside the window or off the real axis)', HedinClosedSumsWarning)
+            check.keep(probes, g.m_boson)
+            self._check_tail(check)
         elif has_static:
             M = g.m_boson
             T = self.tail_weights(G, n, M)
@@ -1467,6 +1735,92 @@ class MatsubaraBackend:
             T = self.tail_weights(G, g.vertex_n, M)
             for s in (M, -M):
                 out[box] -= 0.5j * g.omega(s) * ((coupling(s)[:, None] @ T[None]) @ vertex.dyn_at(s)).sum(axis=0)
+        if vertex.box_sum is not None:
+            for s, end in zip((g.m_vertex, -g.m_vertex), vertex.box_sum.ends):
+                out[box] -= 0.5j * g.omega(s) * end
+        return out
+
+    def _task_zeros(self, shape):
+        """A zero array that the tasks of a final sum write (_sum_transfers), in shared memory where they are forked."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import shared_or_private
+        return shared_or_private(self, FINAL_SUM_CHUNKS)(shape, dtype=complex)
+
+    def _sum_transfers(self, count, shape, add):
+        """The sum of `count` tasks' parts of a final sum, add(i, out) adding task i's to out (an array of `shape`): in
+        FINAL_SUM_CHUNKS fixed ranges over the workers (tangents.run_ranges), each summed on its own and then added in
+        order, so that the sum has the same bits for any number of workers. Every rank makes it, and takes rank 0's
+        where two disagree."""
+        from src.SingleReference.HedinCycles.matsubara.tangents import run_ranges
+        chunks = min(FINAL_SUM_CHUNKS, count)
+        ranges = np.linspace(0, count, chunks + 1).round().astype(int)
+        parts = self._task_zeros((FINAL_SUM_CHUNKS,) + shape)
+
+        def chunk(c0, c1):
+            for c in range(c0, c1):
+                for i in range(ranges[c], ranges[c + 1]):
+                    add(i, parts[c])
+
+        run_ranges(self, chunk, chunks, lambda c: f'parts {ranges[c]} to {ranges[c + 1] - 1} of a final sum')
+        out = np.zeros(shape, dtype=complex)
+        for part in parts[:chunks]:
+            out += part
+        return lockstep(out, check=True)
+
+    def _check_tail(self, check):
+        """Record the held-out residual of a final sum's DLR tail (dlr.TailResidual) and flag one above its bar."""
+        g = self.grids
+        residual = check.value(g.beta)
+        info = self.closed_sums_info
+        info['tail_residual'] = max(residual, info['tail_residual'] or 0.0)
+        if residual > HEDIN_DLR_TAIL_FIT_TOL:
+            flag('hedin_dlr_tail_fit', f'a final self-energy sum\'s DLR tail misses its held-out transfers by '
+                 f'{residual:.2g} (HEDIN_DLR_TAIL_FIT_TOL = {HEDIN_DLR_TAIL_FIT_TOL:g}): its summand beyond the '
+                 f'vertex box is not a pole sum in the window there (a fermion grid that ends below the boson '
+                 f'grid, nu_max {g.nu(g.n_fermion - 1):.3g} Ha against omega_M {g.omega(g.m_boson):.3g} Ha, or a '
+                 f'pole outside the window or off the real axis)', HedinClosedSumsWarning)
+
+    def _diagonal_sigma(self, G, coupling, vertex, static):
+        """_three_point_sigma for a static X on a line whose model is diagonal in the backend's basis and that has no
+        self-energy (the start line): with G(nu)_rs = delta_rs g_r(nu) the summand meets the line through Z[r, p, q] =
+        sum_Q C^Q_pr X^Q_rq alone, N_aux N^3 + n_f N^3 multiply-adds per transfer (n_f = 2 n_fermion) in place of (N_aux
+        + n_f) N^4, with the same tails. A task is one |m| (_sum_transfers), and a PairVertex is read at m >= 0 alone,
+        its other half by conjugation."""
+        ctx, g = self.ctx, self.grids
+        n, N, x, M = g.fermion_n, ctx.N, G.x, g.m_boson
+        closed = self.closed_sums()
+        W, at_node, check = None, {}, None
+        if closed is not None:
+            W = dlr.final_weights_diagonal(G, n, closed.tail)                         # (nodes, n_f, N)
+            at_node = {int(v): p for p, v in enumerate(closed.tail.nodes)}
+            check = dlr.TailResidual(closed.tail, N)
+        self.closed_sums_info['paths']['final sum: ' + ("today's tail" if closed is None else 'DLR tail')] += 1
+        half = isinstance(vertex.static, PairVertex)
+        probes = None if check is None else self._task_zeros((2 * M + 1, len(check.probes)))
+        T = None if closed is not None else self.tail_weights(G, n, M)[:, np.arange(N), np.arange(N)]      # (n_f, N)
+
+        def meet(m, X, out):
+            C = coupling(m)
+            Z = np.matmul(C.transpose(2, 1, 0), X.transpose(1, 0, 2))                  # [r, p, q]
+            line = 1.0 / (1j * g.nu(n + m)[:, None] - x[None, :])                       # (n_f, r)
+            p = at_node.get(int(m))
+            if p is not None:
+                line = line + W[p]
+            out -= (line @ Z.reshape(N, N * N)).reshape(out.shape) / g.beta
+            if T is not None and abs(m) == M:
+                out -= 0.5j * g.omega(m) * (T @ Z.reshape(N, N * N)).reshape(out.shape)
+            if probes is not None:
+                probes[m + M] = check.probe(C, X)
+
+        def add(m, out):
+            X = static(m)
+            meet(m, X, out)
+            if m > 0:
+                meet(-m, X.conj() if half else static(-m), out)
+
+        out = self._sum_transfers(M + 1, (len(n), N, N), add)
+        if check is not None:
+            check.keep(probes, M)
+            self._check_tail(check)
         return out
 
     def screened_coupling(self, W, m):
@@ -1481,6 +1835,8 @@ class MatsubaraBackend:
     def sigma_gw(self, G, W, vertex):
         """-G W Gamma = Sigma_x[G] - G (W - v) Gamma - G v (Gamma - 1), with W read as w_order says."""
         ctx, B = self.ctx, self.ctx.B
+        if vertex.box_sum is not None:
+            raise ValueError('a vertex whose box part the bare interaction already met has none to give -G W Gamma')
         correlation = self._three_point_sigma(G, lambda m: self.screened_coupling(W, m), vertex)
         if vertex.static is not None or vertex.dyn is not None:
             bare_part = ThreePoint(ctx, False, vertex.static, vertex.dyn)
@@ -1501,24 +1857,29 @@ class MatsubaraBackend:
         return SelfEnergy(self.ctx, np.zeros((N, N)), dyn, ('sigma_il', G, X))
 
     # ------------------------------------------------------------------ along the map
-    def along_map(self, X, legs, targets=None):
-        """(delta X / delta G^(0)) . legs: the tangent of X with the start line perturbed along the legs'
-        vertex (amputated: delta G^(0) = G^(0) Gamma_legs G^(0)), one source per Coulomb factor. targets: None, or
-        the target columns (start orbitals) of a run with targets, in which alone the result is then made
-        (tangents.Tangents with cols)."""
-        return self.along_maps([X], legs, targets)[0]
+    def along_map(self, X, legs, targets=None, line=None):
+        """(delta X / delta G^(0)) . legs: the tangent of X with the start line perturbed along the legs' vertex
+        (amputated: delta G^(0) = G^(0) Gamma_legs G^(0)), one source per Coulomb factor. targets: None, or the target
+        columns (start orbitals) of a run with targets, in which alone the result is then made (tangents.Tangents with
+        cols). line: with targets, None or the line G of the self-energy sigma_il(G, X) that reads the result X, which
+        then meets X's part on the vertex box as it is made (BoxSum), so that it is never held."""
+        return self.along_maps([X], legs, targets, line)[0]
 
-    def along_maps(self, Xs, legs, targets=None):
+    def along_maps(self, Xs, legs, targets=None, line=None):
         """along_map of each X in Xs with one tangent engine, which computes what they share once (SG-Gamma/W's Lambda
-        and Lambda_H, both on Sigma^(2)'s tangent at cycle 3 without the lag), released when it is done. targets as in
-        along_map."""
+        and Lambda_H, both on Sigma^(2)'s tangent at cycle 3 without the lag), released when it is done. targets and
+        line as in along_map."""
         from src.SingleReference.HedinCycles.matsubara.tangents import LineTangent, Seed, Tangents
         if legs.line is not self.line0:
             raise ValueError('the legs of the derivative along the map must sit on the start line')
         g = self.grids
-        Y = ThreePoint(self.ctx, False, np.stack([legs.vertex.static_at(m) for m in g.boson_m]),
-                       legs.vertex.dyn)
-        engine = Tangents(self, Seed(self.line0, Y), cols=targets)
+        v = legs.vertex
+        if isinstance(v.static, PairVertex) and v.static.bare is None:       # the start's vertex of a run with targets
+            static = v.static.with_bare(self.ctx.B) if v.bare else v.static
+        else:
+            static = np.stack([v.static_at(m) for m in g.boson_m])
+        Y = ThreePoint(self.ctx, False, static, v.dyn)
+        engine = Tangents(self, Seed(self.line0, Y), cols=targets, closing=line)
         nt = None if engine.cols is None else len(engine.cols)
         if nt != self._model_targets:
             # the memory model follows the engine's columns, so that transfer_workers sizes its workers by them
