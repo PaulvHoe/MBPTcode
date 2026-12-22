@@ -7,30 +7,29 @@ taken pair by pair. The checks of the pole list and of route C against paths wit
 test_hedin_closed_forms_cycle2's check_diagonal (the one-orbital path against the whole pole list's element) and
 test_hedin_closed_forms_sggw's check_route_c (route C against route A).
 
-L1: `Blocks.left` takes the term of the boson block (one matrix per side, occupied or virtual satellite orbital) as
-one matrix product per end and side, and `Blocks.left_sum(W)` = sum_x W[:, x]^T H_x takes each end x with its own
-column of W alone. L2: the pole list's 2 n_S unit poles (in CLOSED_FORMS_FORK_BLOCKS blocks), route C's nodes and, at
-a point off its grid, the chunks of ends of chi^(2) (`chi_at`) run on SGILCycle2.workers processes forked from the
-caller (`sg_il_cycle2.each_task` over processes.fork_ranges), each writing its results into shared memory. A worker
-does not fork again, so chi_at's chunks run in turn inside the workers of route C's nodes. L3: the blocks of the
+L1: `Blocks.left` takes the term of the boson block (one matrix per side, occupied or virtual satellite orbital) as one
+matrix product per end and side. L2: the pole list's 2 n_S unit poles (in CLOSED_FORMS_FORK_BLOCKS blocks), route C's
+nodes and, at a point off its grid, the chunks of ends of chi^(2) (`chi_at`) run on SGILCycle2.workers processes forked
+from the caller (`sg_il_cycle2.each_task` over processes.fork_ranges), each writing its results into shared memory. A
+worker does not fork again, so chi_at's chunks run in turn inside the workers of route C's nodes. L3: the blocks of the
 vertex H are built a chunk of ends at a time and its left products L^T H taken a chunk of poles m of G^(1) at a time
 (SGILCycle2.chunk_mb MB), and the start's part of the pole list sums over the poles first, W = L diag(-f) R_n^T. L5:
-chi^(2)(w) takes the sandwich L^T H R only between occupied and empty poles of G^(1), where the bubble factor
-f_n - f_m is nonzero, and closes each chunk at once with that factor and the orbital rows of R and L. The occupied and
-the empty poles are slices of R and L where the occupied come first, as cycle 1 sorts them, and index arrays
-otherwise. The pairs of near-confluent poles E_m - w_nu = D_k (within CLOSED_FORMS_CONFLUENT_GAP), which the pole list
-keeps whole as pair terms, are found on the satellites D_k sorted (`sg_il_cycle2.near_pairs`). The merge takes poles
-closer than CLOSED_FORMS_POLE_MERGE as one group without comparing all pairs, whose number grows as the square of an
-atom's degenerate sets. Symbols as in sg_il_cycle2's docstring: R and L the right and left eigenvectors of cycle 1's
-upfolded matrix, E_m its eigenvalues (the poles of G^(1)) with occupations f_m, D_k the satellite levels, w_nu =
-+-Omega_S the TDHF poles, which the pole list takes one at a time as its unit poles. The checks (measured on the
-workstation at one BLAS thread, 2026-12-21 and 2026-12-22):
+chi^(2)(w) takes the sandwich L^T H R only between occupied and empty poles of G^(1), where the bubble factor f_n - f_m
+is nonzero, and closes each chunk at once with that factor and the orbital rows of R and L. L4, the point group's
+blocks, has a test of its own (test_hedin_closed_forms_irreps), and the molecules here run without a point group, as one
+block. The pairs of near-confluent poles E_m - w_nu = D_k (within CLOSED_FORMS_CONFLUENT_GAP), which the pole list keeps
+whole as pair terms, are found on the satellites D_k sorted (`sg_il_cycle2.near_pairs`). The merge takes poles closer
+than CLOSED_FORMS_POLE_MERGE as one group without comparing all pairs, whose number grows as the square of an atom's
+degenerate sets. Symbols as in sg_il_cycle2's docstring: R and L the right and left eigenvectors of cycle 1's upfolded
+matrix, E_m its eigenvalues (the poles of G^(1)) with occupations f_m, D_k the satellite levels, w_nu = +-Omega_S the
+TDHF poles, which the pole list takes one at a time as its unit poles. The checks (measured on the workstation at one
+BLAS thread, 2026-12-21 and 2026-12-22):
 
 | check | measured | tolerance |
 |---|---|---|
-| 1. L1: left = L^T H.dense() and left_sum = sum_x W_x^T H_x, H's blocks at w = 0.7i (H2O/STO-3G) | 3e-16, 8e-16 | 1e-13 |
+| 1. L1: left = L^T H.dense(), H's blocks at w = 0.7i (H2O/STO-3G) | 3e-16 | 1e-13 |
 | 2. near_pairs = the dense test at every w_nu of H4/STO-3G: at the gap 0.02 Ha, at the gap equal to w_nu's smallest distance between a D_k and an E_m - w_nu (the pair there is out) and one ulp above it (the pair is in) | equal, 13 pairs, 8 on the edge | equal |
-| 3. L5: chi_at = the bubble form with the whole sandwich (H2O/STO-3G, w = 0.7i and 0.05i), and chi_at with the occupied and empty poles as index arrays = as slices (w = 0.7i) | 3.5e-16, 0 | 1e-13 |
+| 3. L5: chi_at = the bubble form with the whole sandwich (H2O/STO-3G, w = 0.7i and 0.05i) | 3.5e-16 | 1e-13 |
 | 4. L3: chunks of 1e-3 MB (one end and one pole a chunk) = the default ones: the HOMO's pole list with its pair terms at the gap 0.02 Ha (H4/STO-3G, 13 pairs of unit poles, and LiH/STO-3G, 137 pairs of which 24 two-boson ones) and chi_at (H2O/STO-3G), and at 0.02 MB (one end and about 11 poles a chunk) route C's HOMO element at five points (H2O/STO-3G) | 5e-17, 2e-18, 5e-16, 3e-16 | 1e-13 |
 | 5. L3 within a fork block: the HOMO's pole list in 3 fork blocks (several unit poles a block and a piece) = in CLOSED_FORMS_FORK_BLOCKS = 64 (one a block on these molecules, which have 8 and 16 unit poles), H4/STO-3G and LiH/STO-3G | 1.9e-16, 1.3e-16 | 1e-13 |
 | 6. L2: two forked workers = one, bitwise: the pole list with its pair terms (H4), and in the chunks of check 4 chi_at, which forks once over its chunks of ends, and route C's element (H2O). each_task's two tasks on two workers ran in two child processes, neither of which would fork again | equal | equal |
@@ -141,10 +140,7 @@ def check_left(c2, name):
     H = c2.blocks_at(c2.F, 0.7j)
     dense = H.dense()
     err = rel(H.left(c2.L), np.einsum('ba,xbc->xac', c2.L, dense))
-    W = np.random.default_rng(7).standard_normal((c2.N1, len(c2.F))) * (1 + 0.5j)
-    err2 = rel(H.left_sum(W), np.einsum('bx,xbc->c', W, dense))
-    return check(err < LEVER_TOL and err2 < LEVER_TOL, f'{name}: L1, left = L^T H and left_sum = sum_x W_x^T H_x',
-                 f'{err:.1e}, {err2:.1e}')
+    return check(err < LEVER_TOL, f'{name}: L1, left = L^T H', f'{err:.1e}')
 
 
 def check_near_pairs(c2, name):
@@ -169,20 +165,9 @@ def check_near_pairs(c2, name):
 
 
 def check_chi(c2, name):
-    """3. L5: chi_at against the bubble form with the whole sandwich, and chi_at with the occupied and empty poles as
-    index arrays (the form for poles in any order) against the slices it takes here."""
+    """3. L5: chi_at against the bubble form with the whole sandwich."""
     err = max(rel(c2.chi_at(w), chi_whole(c2, w)) for w in (0.7j, 0.05j))
-    blocks = c2.bubble_blocks()
-    as_arrays = tuple(tuple(np.arange(len(c2.f))[s] for s in pair) for pair in blocks)
-    c2.bubble_blocks = lambda: as_arrays
-    try:
-        chi_arrays = c2.chi_at(0.7j)
-    finally:
-        del c2.bubble_blocks
-    err_arrays = rel(chi_arrays, c2.chi_at(0.7j))
-    slices = all(isinstance(s, slice) for pair in blocks for s in pair)
-    return check(slices and max(err, err_arrays) < LEVER_TOL, f'{name}: L5, chi_at = the bubble form with the whole '
-                 'sandwich, and with the poles as index arrays = as slices', f'{err:.1e}, {err_arrays:.1e}')
+    return check(err < LEVER_TOL, f'{name}: L5, chi_at = the bubble form with the whole sandwich', f'{err:.1e}')
 
 
 def chi_tiny(c2, workers=1):

@@ -4768,11 +4768,12 @@ CLOSED_FORMS_COMPRESS_TOL = 1e-8
 # CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost levers L3 and L5 (CLOSED_FORMS_COST_2026-12-21.md of the
 # Christmas sizing, 2026-12-21), in MB per process, since each forked worker holds chunks of its own. These go in
 # chunks of about this many MB of arrays each, and only the order of the sums changes:
-# - the Coulomb ends of the cycle's blocks (`sg_il_cycle2.SGILCycle2.end_bytes`, in the pole list and in chi_at, whose
-#   chunks of ends are also the tasks of its forked workers, 82 for Ne in aug-cc-pVTZ),
+# - the ends of the vertex's blocks (`point_group.RowIrreps.vertex_bytes`, in the pole list and in chi_at, whose
+#   chunks of ends are also the tasks of its forked workers, 82 for Ne in aug-cc-pVTZ without its point group),
 # - the poles m of the unit poles' left products and of the two-boson arrays in SG-I/L's pole list
 #   (`SGILCycle2.sigma_c_diagonal`),
-# - the poles m of the density response's sandwich between occupied and empty poles of G^(1) (`SGILCycle2.chi_at`),
+# - the occupied (or the empty) poles of the density response's sandwich between occupied and empty poles of G^(1)
+#   (`SGILCycle2.chi_at`),
 # - the rows of route C (`sg_gw_cycle2.SGGWContour._row_pieces` and `_orbital_node`).
 # 256 MB keeps the chunks of 32 workers near 8 GB and still gives 150 to 360 rows of the pole list per chunk in
 # aug-cc-pVTZ (N1 = 7425 for Ne to 17476 for HF and HCl), where the matrix products run near the BLAS rate (on one

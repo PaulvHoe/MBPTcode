@@ -77,7 +77,7 @@ nu = Im(E_m - z) + i Re(z - E_m), at the angle arctan(|Re(z - E_m)| / |Im(z - E_
 resolves no width set by z - E_m, and the result is continuous across the poles of G^(1), the complex ones
 included. The re-screening at the nodes is computed once (one
 dchi by milestone 2's bubble form between the N1_o occupied and the N1_v empty poles of G^(1), `chi_at`, about
-2 N_aux N1 N1_o N1_v operations, and one inverse each), and each point z
+2 N_aux N1 N1_o N1_v / g^2 operations with g irreps on the start, and one inverse each), and each point z
 costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE, degenerate levels). The
 grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the class, in parallel
 over the nodes, and passed to `SGGWContour.from_cycle`. The orbital's part of the integrand needs the n re-screened
@@ -496,10 +496,15 @@ def newton_root(sigma, level, guess):
     return float('nan'), float('nan'), count
 
 
-def response_change_at(il, w):
+def response_change_at(il, w, irreps=None):
     """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form between
-    the N1_o occupied and the N1_v empty poles of G^(1), about 2 N_aux N1 N1_o N1_v operations."""
-    return il.chi_at(w) - il.s * np.einsum('Iab,Jab->IJ', il.F, il.drho(il.F, w))
+    the N1_o occupied and the N1_v empty poles of G^(1), about 2 N_aux N1 N1_o N1_v / g^2 operations with g irreps. It
+    couples factors of one pair irrep only, and `irreps` names those to take (None: all, SGILCycle2.chi_at)."""
+    out = il.chi_at(w, irreps)
+    for h, qs in il.factors.items():
+        if irreps is None or h in irreps:
+            out[np.ix_(qs, qs)] -= il.chi1_at(w, qs)
+    return out
 
 
 class SGGWContour:
@@ -572,9 +577,9 @@ class SGGWContour:
         each_task(node, len(nu), il.workers, name=lambda i: f'dchi at the node nu = {nu[i]:.6g}')
         return np.array(out)
 
-    def dchi_at(self, w):
+    def dchi_at(self, w, irreps=None):
         """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (response_change_at)."""
-        return response_change_at(self.il, w)
+        return response_change_at(self.il, w, irreps)
 
     def _rescreen(self, d):
         one = np.eye(len(d))
@@ -582,55 +587,71 @@ class SGGWContour:
             return np.linalg.inv(one - d)
         return one + d if self.rescreening == 'linear' else one
 
-    def rescreen_at(self, w):
-        """M_D(w): (1 - dchi(w))^-1 ('resummed'), 1 + dchi(w) ('linear') or 1 ('none', without dchi)."""
+    def rescreen_at(self, w, irreps=None):
+        """M_D(w): (1 - dchi(w))^-1 ('resummed'), 1 + dchi(w) ('linear') or 1 ('none', without dchi), right for the
+        factors of the pair irreps `irreps` (None: all) and 1 on the others."""
         if self.rescreening == 'none':
             return np.eye(len(self.il.F))
-        return self._rescreen(self.dchi_at(w))
+        return self._rescreen(self.dchi_at(w, irreps))
 
-    def _row_pieces(self, M, w, p, ms=None):
-        """_rows in pieces (idx, part): part (len(idx), N1) is what the Coulomb ends t of one chunk give the rows idx
-        (positions in ms), so that a row is the sum of its parts over the chunks of t. The ends go in chunks of about
-        il.chunk_mb MB of blocks of H(w) and the poles m in chunks of about as much of left products (lever L3)."""
+    def _columns(self, p):
+        """The columns of orbital p's rows (_rows): those of p's irrep h(p), as (point_group.Rows, the place of p among
+        its orbitals, the satellites D_k, the couplings C_kp)."""
         il = self.il
-        n, N1 = il.n, il.N1
-        ms = np.arange(N1) if ms is None else np.asarray(ms)
-        ends = np.einsum('Sab,St->tab', il.F, M @ il.F[:, p, :])
-        for ts in chunks(n, il.end_bytes(), il.chunk_mb):
-            H = il.blocks_at(ends[ts], w)
-            H.pp = H.pp - il.eri[p][ts]
-            # per row: the left product (t, N1), a transient of the same size in Blocks.left, the copy L[:, m] and the
-            # row's part (N1)
-            for idx in chunks(len(ms), 16 * (3 * len(ts) + 2) * N1, il.chunk_mb):
-                m = ms[idx]
-                yield idx, np.einsum('tm,tmb->mb', il.R[np.ix_(ts, m)], H.left(il.L[:, m]), optimize=True)
+        dst = il.sym.rows[il.sym.orb[p]]
+        return dst, int(np.searchsorted(dst.orbs, p)), il.D[dst.sat], il.C[dst.sat, p]
 
-    def _rows(self, M, w, p, ms=None):
-        """P[m, b] = sum_t R_tm [L_m^T Y_t(w)]_b for the poles ms of G^(1) (all if None), (len(ms), N1), with Y_t
-        the vertex H(w) of the re-screened Coulomb end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its
-        PP block."""
-        P = np.zeros((self.il.N1 if ms is None else len(ms), self.il.N1), dtype=complex)
+    def _row_pieces(self, M, w, p, ms):
+        """_rows in pieces (idx, part): part (len(idx), columns) is what the Coulomb ends t of one chunk give the rows
+        idx (positions in ms), so that a row is the sum of its parts over the chunks of t. The ends go in chunks of
+        about il.chunk_mb MB of blocks of H(w) and the poles m in chunks of about as much of left products (lever L3). A
+        pole m meets the ends t of its own irrep alone (R_tm = 0 otherwise), whose factors are those of the pair irrep
+        h(p) ^ h(t), and all columns of its row are in the irrep h(p) (lever L4)."""
+        il = self.il
+        sym, hp = il.sym, int(il.sym.orb[p])
+        size = sym.rows[hp].size
+        for ht, own in sym.groups(il.pole_irrep[ms]).items():
+            hx, x, cols = ht ^ hp, il.poles[ht], il.pole_col[ms[own]]
+            qs = il.factors.get(hx)
+            if x is None or qs is None:                                             # no orbital t, or (pt|..) = 0
+                continue
+            ts = sym.orbs[ht]
+            ends = (M[np.ix_(qs, qs)] @ il.F[np.ix_(qs, [p], ts)][:, 0]).T @ sym.pairs(il.F[qs], hx)
+            bare = sym.pairs(il.eri[p][ts], hx)
+            for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]), il.chunk_mb):
+                H = il.irrep_vertex(hx, ends[at], w, [ht], bare[at])
+                # per row: the left product (t, columns), a transient of the same size, the left vector and the part
+                for idx in chunks(len(own), 16 * (3 * len(at) + 2) * size, il.chunk_mb):
+                    Y = x.left(H, cols[idx])                                        # (t, columns, m)
+                    yield own[idx], np.einsum('tm,tbm->mb', x.Rn[np.ix_(at, cols[idx])], Y, optimize=True)
+
+    def _rows(self, M, w, p, ms):
+        """P[m, b] = sum_t R_tm [L_m^T Y_t(w)]_b for the poles ms of G^(1), (len(ms), columns), with Y_t the vertex H(w)
+        of the re-screened Coulomb end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its PP block, over the
+        columns b of the irrep of p (_columns), where alone the rows are nonzero."""
+        P = np.zeros((len(ms), self._columns(p)[0].size), dtype=complex)
         for idx, part in self._row_pieces(M, w, p, ms):
             P[idx] += part
         return P
 
     def _orbital(self, p):
-        """The imaginary grid's part of orbital p as a pole sum: (poles E_m - i nu at the signed nodes, their
-        residues alpha, the residues beta at the satellites D_k), from the closure's integrand at each node, the
-        nodes over il.workers forked processes (lever L2)."""
+        """The imaginary grid's part of orbital p as a pole sum: (poles E_m - i nu at the signed nodes, their residues
+        alpha, the residues beta at the satellites D_k of p's irrep (_columns)), from the closure's integrand at each
+        node, the nodes over il.workers forked processes (lever L2)."""
         if p in self._orbitals:
             return self._orbitals[p]
         il, nu = self.il, self.nu
         ms = np.flatnonzero(il.bright)
+        count = len(self._columns(p)[2])
         forked = forking(il.workers, len(nu))
         alpha = task_array(forked, (len(nu), 2, len(ms)))
-        beta = task_array(forked, (len(nu), len(il.D)))
+        beta = task_array(forked, (len(nu), count))
         least = task_array(forked, len(nu), float)
 
         def node(i):
             alpha[i], beta[i], least[i] = self._orbital_node(p, ms, nu[i], self.wt[i], self.M_nodes[i])
         each_task(node, len(nu), il.workers, name=lambda i: f'orbital {p} at the node nu = {nu[i]:.6g}')
-        total = np.zeros(len(il.D), dtype=complex)
+        total = np.zeros(count, dtype=complex)
         for row in beta:
             total += row
         poles = np.concatenate([il.E[ms] - 1j * sign * v for v in nu for sign in (1, -1)])
@@ -642,19 +663,19 @@ class SGGWContour:
         """_orbital's part of the node v > 0 of weight wv and re-screening M, at i v and -i v: (alpha (2, len(ms)),
         beta, least), the rows closed one piece of _row_pieces at a time (alpha and beta are linear in the rows)."""
         il = self.il
-        n, E, D, Cp = il.n, il.E, il.D, il.C[:, p]
+        E, (dst, at_p, Dp, Cp) = il.E, self._columns(p)
         c = wv / (2 * np.pi)
         alpha = np.zeros((2, len(ms)), dtype=complex)
-        beta = np.zeros(len(D), dtype=complex)
+        beta = np.zeros(len(Dp), dtype=complex)
         least = np.inf
         for side, (nu, Mv) in enumerate(((v, M), (-v, M.conj()))):
             for idx, P in self._row_pieces(Mv, 1j * nu, p, ms):
-                den = D[None, :] - E[ms[idx], None] + 1j * nu                       # [m, k]
-                PQ = P[:, n:] * Cp[None, :] / den
-                alpha[side, idx] -= c * (P[:, p] - PQ.sum(axis=1))
+                den = Dp[None, :] - E[ms[idx], None] + 1j * nu                      # [m, k]
+                PQ = P[:, dst.n:] * Cp[None, :] / den
+                alpha[side, idx] -= c * (P[:, at_p] - PQ.sum(axis=1))
                 beta -= c * PQ.sum(axis=0)
-            for idx in chunks(len(ms), 16 * len(D), il.chunk_mb):
-                least = min(least, float(np.abs(D[None, :] - E[ms[idx], None] + 1j * nu).min()))
+            for idx in chunks(len(ms), 16 * len(Dp), il.chunk_mb):
+                least = min(least, float(np.abs(Dp[None, :] - E[ms[idx], None] + 1j * nu).min(initial=np.inf)))
         return alpha, beta, least
 
     def _quadrature_pv(self, delta):
@@ -682,16 +703,18 @@ class SGGWContour:
         of them."""
         il = self.il
         z = complex(z)
+        dst, at_p, Dp, Cp = self._columns(p)
         poles, alpha, beta, _ = self._orbital(p)
-        val = np.sum(alpha / (z - poles)) + np.sum(beta / (z - il.D))
+        val = np.sum(alpha / (z - poles)) + np.sum(beta / (z - Dp))
         S = self.subtracted(z)
         if len(S):
-            Jp = il.J(z)[:, p]
+            Jp = np.concatenate([np.arange(dst.n) == at_p, Cp / (z - Dp)])          # J(z)'s column p on _columns
             group, count = pole_groups(il.E[S])
             for g in range(count):
                 ms = S[group == g]
                 w = il.E[ms[0]] - z
-                N = -(self._rows(self.rescreen_at(w), w, p, ms) @ Jp)
+                met = set((il.pole_irrep[ms] ^ il.sym.orb[p]).tolist())     # the irreps of the factors these poles meet
+                N = -(self._rows(self.rescreen_at(w, met), w, p, ms) @ Jp)
                 self.evaluations += 1
                 val += np.sum(N * ((il.f[ms] - 0.5) - self._quadrature_pv(z - il.E[ms])))
         return complex(val)

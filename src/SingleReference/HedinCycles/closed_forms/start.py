@@ -13,15 +13,20 @@ from scipy.special import expit
 from src.Base.numerics.numerics import Numerics
 from src.SingleReference.HedinCycles.matsubara.backend import leading_factors
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
+from src.SingleReference.HedinCycles.matsubara.systems import factor_irreps
 
 
 class Start:
     """The start line in its own orbitals: levels e (sorted), chemical potential mu, nocc doubly or singly occupied
     orbitals, spin the factor of a closed loop (2 for a closed shell in spatial orbitals, 1 in spin orbitals), the
     factors B (N_aux, N, N) of the responses and B_hf of the Hartree and exchange values, all real, with symmetric
-    integrals (the factors themselves symmetric only to rounding, `_real`)."""
+    integrals (the factors themselves symmetric only to rounding, `_real`).
 
-    def __init__(self, kind, e, mu, nocc, B, B_hf, spin, name=''):
+    irreps (N,), None without a point group, are the irreps of the orbitals in an Abelian point group, as
+    `matsubara.systems.System` labels them (integers that multiply by XOR). Each factor in B then lies in the pairs
+    (p, q) of one pair irrep irreps[p] ^ irreps[q], or a ValueError is raised, and factor_irreps (N_aux,) holds it."""
+
+    def __init__(self, kind, e, mu, nocc, B, B_hf, spin, name='', irreps=None):
         if kind not in ('H', 'HF'):
             raise ValueError(f"unknown start {kind!r}: choose 'H' or 'HF'")
         self.kind, self.name = kind, name
@@ -33,11 +38,21 @@ class Start:
         self.B_hf = _real(B_hf, 'B_hf')
         self.N, self.naux = self.B.shape[1], self.B.shape[0]
         self.x = self.e - self.mu
+        self.irreps = self.factor_irreps = None
+        if irreps is not None:
+            self.irreps = np.asarray(irreps, dtype=int)
+            if self.irreps.shape != (self.N,) or self.irreps.min(initial=0) < 0:
+                raise ValueError(f'irreps holds one label >= 0 for each of the {self.N} orbitals')
+            self.factor_irreps = factor_irreps(self.B, self.irreps)
+            if self.factor_irreps is None:
+                raise ValueError('a Coulomb factor in B lies in the pairs of two pair irreps: with irreps the factors '
+                                 'come cut within one pair irrep each (matsubara.backend.leading_factors)')
 
     @classmethod
     def from_backend(cls, alg):
         ctx = alg.ctx
-        return cls(alg.start_name, alg.e, ctx.mu, alg.start.nocc, ctx.B, ctx.B_hf, ctx.spin, alg.system.name)
+        return cls(alg.start_name, alg.e, ctx.mu, alg.start.nocc, ctx.B, ctx.B_hf, ctx.spin, alg.system.name,
+                   getattr(alg.start, 'irreps', None))
 
     @classmethod
     def from_system(cls, system, kind, numerics=None):
@@ -45,7 +60,9 @@ class Start:
         line = start_line(system, kind, hedin)
         C = line.C
         B = C.T @ system.B @ C
-        return cls(kind, line.e, line.mu, line.nocc, leading_factors(B, hedin.factor_cut), B, system.spin, system.name)
+        labels = None if line.irreps is None else factor_irreps(B, line.irreps)
+        return cls(kind, line.e, line.mu, line.nocc, leading_factors(B, hedin.factor_cut, labels), B, system.spin,
+                   system.name, line.irreps)
 
     @property
     def gap(self):
