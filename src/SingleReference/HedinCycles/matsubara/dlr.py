@@ -22,6 +22,17 @@ with f the Fermi function. It follows from partial fractions, whose symmetric li
 Kronecker delta beta / 2 at m = -t, and the formula gives it. The constant column of step B sums to the symmetric
 window's limit -(beta/2) tanh(beta xi / 2) (column_sums).
 
+A start past an instability has response poles lambda off the real axis (a pair +-i gamma, or four at +-a +- i gamma),
+which real frequencies hold the worse the further out they lie: step B misses the sum of a pole at i gamma by 6e-10 of
+its largest value at m* = beta gamma / (2 pi) = 0.1, by 2e-8 at 0.5, 8e-7 at 1.1 and 7e-4 at 2.5, and by all of it from
+about 4.5 on (tier B's grids, 2026-12-22). Step B takes the start's own such poles as columns beside the real ones
+(MatsubaraBackend.start_off_axis_poles), (beta / 2) d / (lambda - i Omega_m) with d the pole's distance (complex) from
+the boson frequency i Omega_m0 nearest to it, lambda = i Omega_m0 + d (off_axis_kernel). Their sums against a level xi
+continue the one above (off_axis_closed):
+
+    sum_m (beta / 2) d / (lambda - i Omega_{m + t}) / (i nu_{n + m} - xi)
+        = (beta / 2)^2 [d coth(beta d / 2) - d tanh(beta xi / 2)] / (lambda + i nu_{n - t} - xi).
+
 Three sums of a run take the closed form, all three or none (MatsubaraBackend.closed_sums):
 - The final self-energy sum's static part beyond the boson grid (MatsubaraBackend._three_point_sigma), the DLR tail.
   Its summand Z(m) = sum_Q C^Q(m) (x) X^Q(m) is fitted at nodes among the transfers beyond the vertex box,
@@ -35,7 +46,8 @@ Three sums of a run take the closed form, all three or none (MatsubaraBackend.cl
   the final sum.
 - Step B: the self-energy tangent's terms S2 (the perturbed coupling, in the source variable u = w - O) and S3 (the
   vertex's tangent) on the start line, whose summands are pole sums in w and w + O at cycle 2. Their bases (StepBBasis)
-  hold the columns K(w, x_l), K(w + O, x_l) and a constant, with nodes picked on the rows where the summand exists:
+  hold the columns K(w, x_l), K(w + O, x_l), the same two of the start's poles off the real axis (at O = 0, where the
+  two meet, a simple and a double pole in w) and a constant, with nodes picked on the rows where the summand exists:
   |w| <= m_boson - |O| for S3, and u in [-m_boson, m_boson - O] for S2 (O >= 0, mirrored for O < 0), where w = u + O
   stays on the grid. Step B is exact only where the boson grid reaches beyond the shifted family's centre w = -O by
   about Lambda / pi transfers, m_boson >= 2 m_vertex + Lambda / pi (S3's condition). The grid check
@@ -96,29 +108,77 @@ def fermi_closed(x, xi, nu, beta):
     return beta * num / (x + 1j * nu - xi)
 
 
+def off_axis_parts(lam, beta):
+    """(i Omega_m0, d) for poles lam off the real axis: the boson frequency nearest to each and the pole's distance from
+    it, lam = i Omega_m0 + d."""
+    lam = np.asarray(lam, complex)
+    near = 2j * np.pi * np.round(lam.imag * beta / (2 * np.pi)) / beta
+    return near, lam - near
+
+
+def off_axis_kernel(m, lam, beta, order=1):
+    """The columns (beta / 2) [d / (lam - i Omega_m)]^order of the poles lam off the real axis (off_axis_parts) over the
+    integer transfers m, of shape m.shape + lam.shape, for simple (order 1) and double poles (order 2): beta / 2 at the
+    boson frequency nearest to the pole and smaller at every other, 0 there in the limit of a pole on that frequency (as
+    K(m, 0) is beta / 2 at m = 0 alone)."""
+    near, d = off_axis_parts(lam, beta)
+    gap = near - 2j * np.pi * np.asarray(m, float)[..., None] / beta             # i Omega_m0 - i Omega_m
+    here = np.abs(gap) < np.pi / beta
+    return beta / 2 * np.where(here, 1.0, d / np.where(here, 1.0, gap + d)) ** order
+
+
+def off_axis_closed(lam, xi, nu, beta, order=1):
+    """fermi_closed for a column of off_axis_kernel: its sum over every integer m against 1 / (i nu_{n + m} - xi) for
+    nu = nu_n, broadcast. With z = lam + i nu - xi, T = tanh(beta xi / 2) and D = d coth(beta d / 2), 2 / beta at d = 0
+    (coth(beta lam / 2) = coth(beta d / 2), its period being i pi), it is (beta / 2)^2 (D - d T) / z at order 1 and
+    (beta / 2)^2 [(beta / 2) (D^2 - d^2) / z + d (D - d T) / z^2] at order 2, d^2 times minus the derivative by lam of
+    the sum for 1 / (lam - i Omega_m), with [d / sinh(beta d / 2)]^2 written as D^2 - d^2, which cannot overflow."""
+    d = off_axis_parts(lam, beta)[1]
+    zero = d == 0
+    D = np.where(zero, 2 / beta, d / np.tanh(beta * np.where(zero, 1.0, d) / 2))
+    z = np.asarray(lam, complex) + 1j * nu - xi
+    first = D - d * np.tanh(beta * xi / 2)
+    if order == 1:
+        return (beta / 2) ** 2 * first / z
+    return (beta / 2) ** 2 * (beta / 2 * (D ** 2 - d ** 2) / z + d * first / z ** 2)
+
+
 class StepBBasis:
     """Step B's basis for one transfer O and one of its two sums: the nodes (boson positions), each kept column's
-    shift t (0 or O) and real frequency x (nan for the constant column), the LU factors of Bn (the columns at the
-    nodes), Bn's condition number, and the rows the nodes were picked from (S3: |w| <= m_boson - |O|, S2: the source
-    transfers u whose w = u + O stays on the grid). Built by ClosedSums.stepb in the parent process, read-only."""
+    shift t (0 or O) and real frequency x (nan for a column without one), or its pole lam off the real axis (nan without
+    one) and that pole's order, the LU factors of Bn (the columns at the nodes), Bn's condition number, and the rows the
+    nodes were picked from (S3: |w| <= m_boson - |O|, S2: the source transfers u whose w = u + O stays on the grid). The
+    constant column has neither x nor lam. Built by ClosedSums.stepb in the parent process, read-only.
 
-    def __init__(self, O, kind, m_boson, beta, freqs):
+    poles are the start's response poles off the real axis (none for a stable start), and off_axis lists their columns
+    as (shift, order): a simple pole in w and in w + O, and at O = 0, where the two families meet, a simple and a double
+    pole in w."""
+
+    def __init__(self, O, kind, m_boson, beta, freqs, poles=()):
         w = np.arange(-m_boson, m_boson + 1)
         if kind == 'S3':
             rows = np.flatnonzero(np.abs(w) <= m_boson - abs(O))
         else:
             rows = np.flatnonzero((w + O >= -m_boson) & (w + O <= m_boson))
         shifts = (0,) if O == 0 else (0, O)
-        B = np.hstack([kernel(w + s, freqs, beta) for s in shifts] + [np.ones((len(w), 1))])
-        shift = np.concatenate([np.full(len(freqs), s) for s in shifts] + [[0]]).astype(int)
-        xcol = np.concatenate([freqs for _ in shifts] + [[np.nan]])
+        self.poles = np.asarray(poles, complex)
+        self.off_axis = ((0, 1), (0, 2)) if O == 0 else ((0, 1), (O, 1))
+        nf, npole = len(freqs), len(self.poles)
+        B = np.hstack([kernel(w + s, freqs, beta) for s in shifts]
+                      + [off_axis_kernel(w + s, self.poles, beta, k) for s, k in self.off_axis]
+                      + [np.ones((len(w), 1))])
+        none = np.full(len(shifts) * nf, np.nan)
+        shift = np.repeat([*shifts, *(s for s, _ in self.off_axis), 0], [nf] * len(shifts) + [npole] * 2 + [1])
+        xcol = np.concatenate([freqs for _ in shifts] + [np.full(2 * npole + 1, np.nan)])
+        lcol = np.concatenate([none, self.poles, self.poles, [np.nan]])
+        order = np.repeat([0, *(k for _, k in self.off_axis), 0], [len(none), npole, npole, 1])
         _, R, pc = sla.qr(B[rows], mode='economic', pivoting=True)
         d = np.abs(np.diag(R))
         cols = pc[:int(np.sum(d > HEDIN_DLR_EPS * d[0]))]
         _, _, pr = sla.qr(B[rows][:, cols].T, mode='economic', pivoting=True)
         self.O, self.kind, self.rows = int(O), kind, len(rows)
         self.nodes = np.sort(rows[pr[:len(cols)]])
-        self.shift, self.x = shift[cols], xcol[cols]
+        self.shift, self.x, self.lam, self.order = shift[cols], xcol[cols], lcol[cols], order[cols]
         Bn = B[self.nodes][:, cols]
         self.lu = sla.lu_factor(Bn)
         self.cond = float(np.linalg.cond(Bn))
@@ -126,16 +186,21 @@ class StepBBasis:
     def column_sums(self, beta, levels, nf):
         """C[j, s, i] = sum over every integer w of phi_j(w) / (i nu_{nf_i + w} - levels_s) for the kept columns
         phi_j: beta [f(x) f(-xi) + f(xi) f(-x)] / (x + i nu_{nf - t} - xi) for a pole column K(w + t, x) (fermi_closed),
-        and the symmetric window's limit -(beta/2) tanh(beta xi / 2) for the constant column, which differs from the
-        time-ordered limit by beta / 2 per unit of a constant summand (S2's and S3's summands vanish at large |w|, so
-        the constant column fits their rounding alone)."""
+        its continuation for a pole off the real axis (off_axis_closed), and the symmetric window's limit
+        -(beta/2) tanh(beta xi / 2) for the constant column, which differs from the time-ordered limit by beta / 2 per
+        unit of a constant summand (S2's and S3's summands vanish at large |w|, so the constant column fits their
+        rounding alone)."""
         beta = float(beta)
-        const = np.isnan(self.x)
+        const = np.isnan(self.x) & (self.order == 0)
         lev = np.asarray(levels, float)
-        x = np.where(const, 0.0, self.x)[:, None, None]
+        x = np.where(np.isnan(self.x), 0.0, self.x)[:, None, None]
         nu = nu_of(np.asarray(nf)[None, None, :] - self.shift[:, None, None], beta)
         C = fermi_closed(x, lev[None, :, None], nu, beta)
         C[const] = (-beta / 2 * np.tanh(beta * lev / 2))[:, None]
+        for k in (1, 2):
+            at = np.flatnonzero(self.order == k)
+            if len(at):
+                C[at] = off_axis_closed(self.lam[at][:, None, None], lev[None, :, None], nu[at], beta, k)
         return C
 
     def weights(self, beta, levels, nf):
@@ -344,10 +409,11 @@ class TailResidual:
 
 def stepb_fit(basis, m_boson, beta, w_max, levels, n_box):
     """The grid check of step B for one basis on the boson grid |w| <= m_boson: every candidate frequency y of the
-    window (candidates), in both families K(w + t, y) (t = 0 and O), summed against the levels through the node
-    weights and in closed form (fermi_closed) at HEDIN_STEPB_CHECK_POINTS fermionic indices of the vertex box n_box
-    (shifted by O, as the sums are), with its two innermost. Returns the largest difference over the levels and
-    indices, relative to the largest closed sum of its column, over every candidate. A summand that is a pole sum in
+    window (candidates) and every pole off the real axis that the basis was given, in both families K(w + t, y) (t = 0
+    and O), summed against the levels through the node weights and in closed form (fermi_closed, off_axis_closed) at
+    HEDIN_STEPB_CHECK_POINTS fermionic indices of the vertex box n_box (shifted by O, as the sums are), with its two
+    innermost. Returns the largest difference over the levels and indices, relative to the largest closed sum of its
+    column, over every candidate and pole. A summand that is a pole sum in
     the window is a combination of such columns, so this bounds step B's error relative to the summand's coefficients
     (the summand's own size, where its coefficients are moderate)."""
     O, nn = basis.O, len(n_box)
@@ -355,14 +421,16 @@ def stepb_fit(basis, m_boson, beta, w_max, levels, n_box):
                                      [nn // 2 - 1, nn // 2]]).clip(0, nn - 1))
     nf = np.asarray(n_box)[pick] + O
     U = basis.weights(beta, levels, nf)                                          # (r, s, i)
-    y = candidates(w_max, beta)
+    families = [(kernel, fermi_closed, candidates(w_max, beta), t, ()) for t in sorted({0, O})]
+    if len(basis.poles):
+        families += [(off_axis_kernel, off_axis_closed, basis.poles, t, (k,)) for t, k in basis.off_axis]
     w = np.arange(-m_boson, m_boson + 1)[basis.nodes]
     worst = 0.0
-    for t in sorted({0, O}):
-        V = kernel(w + t, y, beta)                                                 # (r, cand)
+    for column, closed, y, t, order in families:
+        V = column(w + t, y, beta, *order)                                         # (r, cand)
         approx = (V.T @ U.reshape(len(w), -1)).reshape((len(y),) + U.shape[1:])
-        exact = fermi_closed(y[:, None, None], np.asarray(levels)[None, :, None], nu_of(nf - t, beta)[None, None, :],
-                             beta)
+        exact = closed(y[:, None, None], np.asarray(levels)[None, :, None], nu_of(nf - t, beta)[None, None, :], beta,
+                       *order)
         scale = np.abs(exact).reshape(len(y), -1).max(axis=1)
         err = np.abs(approx - exact).reshape(len(y), -1).max(axis=1)
         worst = max(worst, float((err / np.where(scale > 0, scale, 1.0)).max()))
@@ -377,9 +445,13 @@ class ClosedSums:
     the results at the fits' accuracy, about 1e-9 in S2 and S3).
 
     levels are the start line's levels relative to mu and span their span (Hartree), which sets the window
-    w_max = HEDIN_DLR_WINDOW span: from 'H' the start line has Hartree levels, and its span is theirs."""
+    w_max = HEDIN_DLR_WINDOW span: from 'H' the start line has Hartree levels, and its span is theirs. poles are the
+    start's response poles off the real axis (complex, Hartree, MatsubaraBackend.start_off_axis_poles), which step B's
+    bases hold as columns of their own. The tail's basis goes without them: it is fitted beyond the vertex box, whose
+    edge lies far outside every such pole, and there real frequencies hold them (TailResidual flags where they do not,
+    as in SG-Gamma/W with a singlet's pole almost on a boson frequency)."""
 
-    def __init__(self, grids, levels, span, n_box):
+    def __init__(self, grids, levels, span, n_box, poles=()):
         self.beta = float(grids.beta)
         self.mb, self.mv = int(grids.m_boson), int(grids.m_vertex)
         self.levels = np.asarray(levels, float)
@@ -387,6 +459,7 @@ class ClosedSums:
         self.w_max = HEDIN_DLR_WINDOW * self.span
         self.Lambda = self.beta * self.w_max
         self.n_box = np.asarray(n_box)
+        self.poles = np.asarray(poles, complex)
         self.freqs = frequencies(self.beta, self.w_max, np.arange(-self.mb, self.mb + 1))
         self._stepb = {}
         self.tail = TailBasis(self.beta, self.mb, self.mv, self.w_max)
@@ -406,7 +479,7 @@ class ClosedSums:
         """Step B's basis for the transfer O and the sum kind ('S2' or 'S3'), built once."""
         key = (int(O), kind)
         if key not in self._stepb:
-            self._stepb[key] = StepBBasis(O, kind, self.mb, self.beta, self.freqs)
+            self._stepb[key] = StepBBasis(O, kind, self.mb, self.beta, self.freqs, self.poles)
         return self._stepb[key]
 
     def reasons(self):
@@ -430,7 +503,7 @@ class ClosedSums:
         box and both sums (the check's worst transfer need not be the box's edge: on He/cc-pVDZ at m_boson 50 it is
         O = 13)."""
         freqs = frequencies(self.beta, self.w_max, np.arange(-m_boson, m_boson + 1))
-        return max(stepb_fit(StepBBasis(O, kind, m_boson, self.beta, freqs), m_boson, self.beta, self.w_max,
+        return max(stepb_fit(StepBBasis(O, kind, m_boson, self.beta, freqs, self.poles), m_boson, self.beta, self.w_max,
                              self.levels, self.n_box) for O in range(self.mv + 1) for kind in ('S2', 'S3'))
 
     def smallest_m_boson(self):

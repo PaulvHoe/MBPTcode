@@ -32,11 +32,11 @@ functional at a leaf copy of the line (Kernel.apply), and its BSE is solved by G
 
 A run of up to two cycles sums its boson sums over every integer transfer where it can (the closed boson sums, cost
 lever 2, MatsubaraBackend.closed_sums and dlr.py): the final self-energy sums' tail beyond the boson grid, and the
-self-energy tangent's S1 tail and step B's S2 and S3 on the start line, all three or none. The named flags:
+self-energy tangent's S1 tail and step B's S2 and S3 on the start line, all three or none. A start past an instability
+has response poles off the real axis, which step B holds as columns of their own (start_off_axis_poles). The named
+flags:
 - 'hedin_closed_sums_grid': the grid cannot take them (step B's grid check, or too few transfers beyond the vertex box
   for the DLR tail), and the backend sums over the boson grid with today's tails throughout.
-- 'hedin_closed_sums_unstable': the start's static response has passed an instability (start_bse_lowest below 0), its
-  summands carry poles off the real axis, and the backend sums with today's tails throughout.
 - 'hedin_dlr_tail_fit': a final sum's held-out residual (dlr.TailResidual) above HEDIN_DLR_TAIL_FIT_TOL, a summand
   that is not a pole sum in the window beyond the vertex box (a fermion grid that ends below the boson grid, for one).
 - 'hedin_closed_sums_mixed': a self-energy tangent on a line that the closed sums do not cover, in a run whose final
@@ -60,8 +60,9 @@ from scipy.special import expit, psi
 from src.Base.numerical_flags import collecting, flag, gathered
 from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_CONFLUENT_PAIR,
                                          HEDIN_DIAGNOSTICS_MAX_N, HEDIN_DLR_TAIL_FIT_TOL, HEDIN_MAX_MEMORY_MB,
-                                         HEDIN_MEMORY_ARRAYS, HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES,
-                                         HEDIN_THERMAL_FACTOR, HEDIN_THERMAL_TOL)
+                                         HEDIN_MEMORY_ARRAYS, HEDIN_OFF_AXIS_POLE, HEDIN_PAIR_WEIGHT_CUT,
+                                         HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES, HEDIN_THERMAL_FACTOR,
+                                         HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara import dlr
@@ -611,8 +612,8 @@ class MatsubaraBackend:
         self.pair_blocks_info = collections.Counter()
         self.e = self.start.e
         self.line0 = Line(self.ctx, np.diag(self.e), recipe=('line0',))
-        # the closed boson sums (cost lever 2): built here, with the grid check and the start's stability, and taken by
-        # a run of up to two cycles (closed_sums)
+        # the closed boson sums (cost lever 2): built here, with the start's poles off the real axis and the grid check,
+        # and taken by a run of up to two cycles (closed_sums)
         self._closed, self._run_cycles = None, None
         self.closed_sums_info = {'paths': collections.Counter(), 'tail_residual': None}
         if self.numerics.hedin.closed_boson_sums:
@@ -623,19 +624,17 @@ class MatsubaraBackend:
 
     def _build_closed_sums(self):
         """The closed boson sums of this backend (dlr.ClosedSums), or None where it sums over the boson grid with
-        today's tails throughout: w_order '1,4' (step B's sum S2 is written for W(4,1)), a grid that fails step B's
-        check or leaves the DLR tail too few transfers beyond the vertex box ('hedin_closed_sums_grid'), or a start
-        whose static response has passed an instability ('hedin_closed_sums_unstable': the smallest real part of an
-        eigenvalue of 1 - K chi(0) of the start's I/L or Gamma/W BSE below 0, in the triplet channel too in spatial
-        orbitals, cycle_diagnostics' start_bse_lowest). Above HEDIN_DIAGNOSTICS_MAX_N orbitals the start's stability
-        is not formed, and the held-out residual of the final sums ('hedin_dlr_tail_fit') is the only guard against a
-        pole off the real axis. The window is set by the start line's levels (from 'H' its Hartree levels)."""
+        today's tails throughout: w_order '1,4' (step B's sum S2 is written for W(4,1)), or a grid that fails step B's
+        check or leaves the DLR tail too few transfers beyond the vertex box ('hedin_closed_sums_grid'). The window is
+        set by the start line's levels (from 'H' its Hartree levels), and the start's response poles off the real axis
+        (start_off_axis_poles, kept in closed_sums_info['off_axis_poles']) are columns of step B's bases."""
         info = self.closed_sums_info
         if self.w_order != '4,1':
             info['off'] = "w_order '1,4'"
             return None
         g = self.grids
-        closed = dlr.ClosedSums(g, self.line0.x, float(np.ptp(self.e)), g.vertex_n)
+        info['off_axis_poles'] = poles = self.start_off_axis_poles()
+        closed = dlr.ClosedSums(g, self.line0.x, float(np.ptp(self.e)), g.vertex_n, poles)
         info.update(closed.info)
         reasons = closed.reasons()
         if reasons:
@@ -643,29 +642,38 @@ class MatsubaraBackend:
             flag('hedin_closed_sums_grid', 'the closed boson sums are off for this backend, which sums over the boson '
                  'grid with today\'s tails throughout: ' + ' and '.join(reasons), HedinClosedSumsWarning)
             return None
-        stable = self._start_stable()
-        info['start_stable'] = stable
-        if stable is False:
-            info['off'] = 'an unstable start'
-            flag('hedin_closed_sums_unstable', 'the closed boson sums are off for this backend, which sums over the '
-                 'boson grid with today\'s tails throughout: the start\'s static response has passed an instability '
-                 '(an eigenvalue of 1 - K chi(0) with a negative real part, start_bse_lowest), so its responses carry '
-                 'poles off the real axis, which the closed sums\' real poles do not hold', HedinClosedSumsWarning)
-            return None
         return closed
 
-    def _start_stable(self):
-        """True where every eigenvalue of 1 - K chi(0) of the start's I/L and Gamma/W BSEs (and of the triplet channel
-        in spatial orbitals) has a positive real part, False where one has passed 0 (_start_bse_spectrum), None above
-        HEDIN_DIAGNOSTICS_MAX_N orbitals, where the spectrum is not formed."""
+    def start_off_axis_poles(self):
+        """The poles off the real axis of the start's response, complex (Hartree) and none for a stable start: those of
+        its two BSEs, I/L (the TDHF excitation energies from 'HF') and Gamma/W (the exchange ladder, whose poles are the
+        triplet channel's for a closed shell in spatial orbitals), further than HEDIN_OFF_AXIS_POLE boson spacings
+        2 pi / beta from the axis. SG-Gamma/W's step B holds both kinds, each of its sums S2 and S3 the ladder's, which
+        cancel in their sum alone.
+
+        The response to a pair source at the boson frequency z = i Omega is (z - H)^-1 W with H = D + W K, W the
+        diagonal of the pairs' weights w_ab = f_b - f_a, D that of their energies x_a - x_b and K the BSE's static
+        kernel. Its poles are H's eigenvalues, taken on the pairs that carry weight (|w_ab| above
+        HEDIN_PAIR_WEIGHT_CUT) from the similar matrix D + sign(W) |W|^(1/2) K |W|^(1/2)."""
         from src.SingleReference.HedinCycles.schemes import start_level
         S0 = start_level(self, self.start_name)
-        lows = list(self._start_bse_spectrum(S0)[1])
-        if self.ctx.spin == 2:
-            lows += list(self._start_bse_spectrum(S0, True)[1])
-        if any(v is None for v in lows):
-            return None
-        return bool(min(lows) > 0)
+        x, beta = self.line0.x, self.grids.beta
+        w = fermi_difference(x, beta).ravel()
+        pairs = np.flatnonzero(np.abs(w) > HEDIN_PAIR_WEIGHT_CUT)
+        energy = np.subtract.outer(x, x).ravel()[pairs]
+        root = np.sqrt(np.abs(w[pairs]))
+        unit = np.zeros((len(pairs), len(w)))                                      # one unit source per pair
+        unit[np.arange(len(pairs)), pairs] = 1.0
+        found = [np.zeros(0, dtype=complex)]
+        for S in (lambda G: self.sigma_h(G) + S0(G), S0):
+            K = self.kernel(S, self.line0)
+            if K.coefficients != (0.0, 0.0) and len(pairs):
+                Kp = K.static_apply(unit.reshape(-1, len(x), len(x))).reshape(unit.shape)[:, pairs].T
+                H = (np.sign(w[pairs]) * root)[:, None] * Kp * root
+                H[np.diag_indices(len(pairs))] += energy
+                lam = np.linalg.eigvals(H)
+                found.append(lam[np.abs(lam.imag) > HEDIN_OFF_AXIS_POLE * 2 * np.pi / beta])
+        return np.concatenate(found)
 
     def closed_sums(self):
         """The closed boson sums of the run in flight (dlr.ClosedSums), or None where it sums over the boson grid with

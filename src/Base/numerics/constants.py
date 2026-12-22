@@ -4603,7 +4603,9 @@ HEDIN_CLOSED_BOSON_SUMS = False
 # them, 4.3e3 of 1.9e4 for CH4, whose diffuse empty levels crowd that window). A
 # pair left out has a weight below 1e-12 of the largest, so the BSE moves by about that relative, at the level of
 # HEDIN_CONFLUENT_PAIR's rounding. Off by default (2026-12-21): results and identities of the code before it stay as
-# they were, and a run asks for it (Numerics.hedin.weighted_pairs = True), which its identity then records.
+# they were, and a run asks for it (Numerics.hedin.weighted_pairs = True), which its identity then records. The search
+# for the start's response poles off the real axis (MatsubaraBackend.start_off_axis_poles) keeps the pairs with
+# |f_b - f_a| itself above the cut.
 HEDIN_WEIGHTED_PAIRS = False
 HEDIN_PAIR_WEIGHT_CUT = 1e-12
 # HEDIN_DLR_EPS, HEDIN_DLR_WINDOW, HEDIN_DLR_PANEL_POINTS, HEDIN_DLR_FINEST: the discrete Lehmann representation of the
@@ -4635,6 +4637,15 @@ HEDIN_DLR_FINEST = 1e-8
 # to 30). The check costs 2 to 3 s at those grids, beside 1 s for step B's bases, which the run needs anyway.
 HEDIN_STEPB_FIT_TOL = 1e-7
 HEDIN_STEPB_CHECK_POINTS = 8
+# HEDIN_OFF_AXIS_POLE: how far off the real axis, in boson spacings 2 pi / beta, a pole of the start's response must lie
+# to get a column of its own in step B (MatsubaraBackend.start_off_axis_poles, dlr.off_axis_kernel). A start past an
+# instability has such poles, and real frequencies alone miss the sums of a pole at i gamma, relative to their largest,
+# by 6e-10 at m* = beta gamma / (2 pi) = 0.1, 4e-9 at 0.3, 2e-8 at 0.5, 3e-7 at 0.9, 8e-7 at 1.1, 7e-6 at 1.5, 6e-4 at
+# 2.5, 2e-2 to 4e-2 at 3.5 and by all of them from about 4.5 on (2026-12-22, step B's bases of F2 and BN in 6-31+G* at
+# tier B's grids and of BN/STO-3G, the three within a factor of 2). A pole nearer than 0.1 is held as well as a real one
+# (1e-11 to 4e-9). F2, BN and C2 in 6-31+G* at beta = 30 / gap have their furthest poles, the exchange ladder's, at
+# m* = 1.3, 2.1 and 2.4.
+HEDIN_OFF_AXIS_POLE = 0.1
 # HEDIN_DLR_TAIL_FIT_TOL, HEDIN_DLR_TAIL_HELD_OUT, HEDIN_DLR_TAIL_PROBES: the held-out residual of the final sums' DLR
 # tail (dlr.TailResidual): the summand beyond the vertex box seen through HEDIN_DLR_TAIL_PROBES fixed rank-one probes,
 # fitted at the tail's nodes and compared at the other transfers beyond the box, of which a grid must leave at least

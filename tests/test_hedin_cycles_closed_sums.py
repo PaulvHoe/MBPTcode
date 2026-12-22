@@ -23,11 +23,10 @@ gap with the counts 165,14,M,14 (the fermion grid to 80 Ha, the vertex box twice
    the grid).
 5. The held-out residual of the final sums: in SG-Gamma/W at n_fermion 40 (nu_max 19 Ha below omega_M 27 Ha) it
    raises 'hedin_dlr_tail_fit', at 165 it stays below HEDIN_DLR_TAIL_FIT_TOL, and in SG-I/L it is rounding.
-6. The paths off: the switch off by default (and left out of Numerics' identity there), w_order '1,4', a run of three
-   cycles (the Hubbard dimer at U = t), and an unstable start (the dimer at U = 3t from 'HF', whose triplet response
-   has passed its instability: 'hedin_closed_sums_unstable') each sum as the switch off does, bitwise, and a later run
-   of two cycles on the same backend takes the closed sums again. From 'H' the sums take the Hartree levels' window,
-   and Sigma^(1) matches Cycle1 from 'H' to EXACT_TOL.
+6. The paths off: the switch off by default (and left out of Numerics' identity there), w_order '1,4' and a run of
+   three cycles (the Hubbard dimer at U = t) each sum as the switch off does, bitwise, and a later run of two cycles on
+   the same backend takes the closed sums again. From 'H' the sums take the Hartree levels' window, and Sigma^(1)
+   matches Cycle1 from 'H' to EXACT_TOL.
 7. Workers and time reversal: cycle 2 of SG-Gamma/W with n_workers = 2 equals n_workers = 1 bitwise, with the same
    path counts (kept in the parent) and residual, at one BLAS thread (skipped where this process may run on one CPU);
    and with the transfers -m filled from +m (tangents.USE_TRANSFER_SYMMETRY) Sigma^(2) of both SG schemes matches the
@@ -51,8 +50,17 @@ gap with the counts 165,14,M,14 (the fermion grid to 80 Ha, the vertex box twice
    changes, Tangents._triangle behind the shared triangle's cache), and W's tangents (the screened and the bare
    polarizability's) S2's nodes alone, twice in all, where each sum computing its own meets the vertex tangent at both
    sets. Sigma^(2) matches that run's to MIRROR_TOL. SG-I/L, with S3 alone, computes S3's nodes.
+11. A start past an instability, whose response has poles off the real axis. The sum of such a pole's column over every
+   integer, simple and double (dlr.off_axis_closed), against digamma sums as in check 1, at poles from 0.3 to 5 boson
+   spacings from the axis and one on a boson frequency. The poles MatsubaraBackend.start_off_axis_poles finds: none on
+   He, the singlet's pair +-i sqrt(0.21) of a two-level model (two_level) and the exchange ladder's pair of the Hubbard
+   dimer at U = 3t, the same in spin orbitals. The O = 0 identity of check 3 on the model, whose singlet poles are
+   double there. And Sigma^(2) with the closed sums against the switch off at 4 and 8 times the boson grid with a
+   Richardson step: SG-I/L on the model and SG-Gamma/W on the dimer with two unlike sites, each to OFF_AXIS_TOL, where
+   real poles alone (start_off_axis_poles returning none) miss by more than OFF_AXIS_MISS. The grid check sees the
+   poles: a basis without their columns fails it.
 
-Run: python tests/test_hedin_cycles_closed_sums.py (about 31 s on one BLAS thread, two forked workers for a second),
+Run: python tests/test_hedin_cycles_closed_sums.py (about 35 s on one BLAS thread, two forked workers for a second),
 or under pytest.
 """
 import os
@@ -70,7 +78,7 @@ from pyscf import gto, scf
 
 from test_hedin_cycles_matsubara import check
 from test_hedin_cycles_speedups import cpus
-from src.Base.numerics.constants import HARTREE_TO_EV, HEDIN_DLR_TAIL_FIT_TOL
+from src.Base.numerics.constants import HARTREE_TO_EV, HEDIN_DLR_TAIL_FIT_TOL, HEDIN_STEPB_FIT_TOL
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles import run_cycles
@@ -80,7 +88,7 @@ from src.SingleReference.HedinCycles.matsubara import dlr, tangents
 from src.SingleReference.HedinCycles.matsubara.backend import Context, Line, MatsubaraBackend, ThreePoint
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticles
-from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
+from src.SingleReference.HedinCycles.matsubara.systems import System, from_pyscf, hubbard_dimer, spin_orbital
 from src.SingleReference.HedinCycles.matsubara.tangents import Seed, Tangents
 from src.SingleReference.HedinCycles.schemes import gw_level, il_level, start_level
 
@@ -110,6 +118,15 @@ MIRROR_TOL = 1e-13
 #: 7.6 meV in cycle 2 (SG-I/L's LUMO), and ADA's Sigma^(2), within 4e-14 of the workstation's, moved SG-I/L's LUMO by
 #: 0.6 to 0.8 meV (ADA job 1002757, where this check failed at 1.27 meV against 0.15 on the workstation)
 SIGMA2_GRID_TOL = dict(sg_il=1e-9, sg_gw=1e-5)
+#: Sigma^(2) on an unstable start with the closed sums against the switch off's Richardson limit, relative to its largest
+#: value (check 11: measured 6.8e-10 for SG-I/L on the two-level model and 8.3e-7 for SG-Gamma/W on the dimer, where the
+#: Richardson limit itself is no better), and what real poles alone miss by at least (measured 4.5e-2 and 4.7e-4)
+OFF_AXIS_TOL = 5e-6
+OFF_AXIS_MISS = 5e-5
+#: the tangent at O = 0 on the two-level model against central finite differences at eta = 1e-6, relative (measured 2.1e-9
+#: with the closed sums and 1.5e-9 without them, the difference's own error, 1.3e-7 at eta = 1e-5, and 2.2e-4 with
+#: real poles alone)
+OFF_AXIS_O0_TOL = 1e-7
 #: Numerics' identity by default and with hedin=dict(beta=10.0, m_boson=56), as the code without the switch writes
 #: them: since the merge of ArnoFoerster/MBPTcode main (c66a10c), whose sections and fields moved every identity, the
 #: code of that merge with closed_boson_sums taken out (the default is his main's own)
@@ -260,9 +277,9 @@ def check_exactness():
 
 
 # ---------------------------------------------------------------------------- 3. the O = 0 identity
-def o0_errors(alg):
+def o0_errors(alg, eta=1e-5):
     """{route: error} of the tangent of Sigma^(1) along a static direction of the start line at O = 0 against central
-    finite differences of Sigma^(1) (as test_hedin_cycles_matsubara.tangent_errors)."""
+    finite differences of Sigma^(1) with the step eta (as test_hedin_cycles_matsubara.tangent_errors)."""
     g, N = alg.grids, alg.ctx.N
     S0 = start_level(alg, 'HF')
     box = g.vertex_n + g.n_fermion
@@ -275,7 +292,6 @@ def o0_errors(alg):
         def full(G):
             return alg.sigma_h(G) + level(alg, S0)(G)
         tan = Tangents(alg, Seed(alg.line0, ThreePoint(alg.ctx, False, Ys)))(full(alg.line0))
-        eta = 1e-5
         fd = [full(Line(alg.ctx, np.diag(alg.e) + s * eta * Y)).at_grid() for s in (1, -1)]
         fd = (fd[0] - fd[1]) / (2 * eta)
         ours = tan.static[g.boson_index(0), 0][None] + tan.dyn[g.m_vertex, 0]
@@ -372,16 +388,6 @@ def check_paths_off():
     again = three.closed_sums() is not None and three.closed_sums_info['paths'].get('final sum: DLR tail', 0) > before
     ok &= check(off3 and before == 0 and again, 'a run of three cycles sums as with the switch off, bitwise, and a '
                 'later run of two cycles takes the closed sums', f"paths {dict(three.closed_sums_info['paths'])}")
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        bad, bad_off = dimer_backend(3.0, True), dimer_backend(3.0, False)
-    h_bad = run_cycles(bad, 'sg_gw', 'HF', 2)
-    low = bad.cycle_diagnostics(h_bad, 0).get('start_bse_lowest_triplet')
-    ok &= check('hedin_closed_sums_unstable' in flags_of(bad.numerical_flags) and bad.closed_sums() is None
-                and bad.closed_sums_info.get('start_stable') is False
-                and same(h_bad, run_cycles(bad_off, 'sg_gw', 'HF', 2), 2),
-                'an unstable start (the dimer at U = 3t from HF) sums as with the switch off, bitwise, with its flag',
-                f'the triplet BSE\'s lowest real part {low}')
     alg = he_backend(56, start='H')
     n = np.arange(HE_COUNTS['n_fermion'])
     err = rel(backend_delta_sigma(run_cycles(alg, 'sg_il', 'H', 1), alg, 1, n),
@@ -530,6 +536,120 @@ def check_shared_nodes():
                  f'{il.get("VertexTangent")} (S3 {s3}), Sigma^(2) {err:.1e}')
 
 
+# ---------------------------------------------------------------------------- 11. a start past an instability
+def mp_off_axis_sum(lam, t, n, xi, beta, order):
+    """sum_w (beta / 2) [d / (lam - i Omega_{w+t})]^order / (i nu_{n+w} - xi), d the distance of lam from the boson
+    frequency nearest to it, by partial fractions in w as in mp_column_sum: 1 / (lam - i Omega_{w+t}) =
+    i beta / (2 pi) / (w + p) with p = t + i beta lam / (2 pi), and sum_w 1 / (w + p)^2 = psi'(p) + psi'(1 - p)."""
+    beta, lam = mp.mpf(beta), mp.mpc(lam)
+    spacing = 2 * mp.pi / beta
+    d = lam - 1j * spacing * mp.nint(lam.imag / spacing)
+    p = t + 1j * lam / spacing
+    q = mp.mpf(n) + mp.mpf(1) / 2 + 1j * mp.mpf(xi) / spacing
+    a = 1 / (q - p)
+    if order == 1:
+        total = mp_poles_sum([a, -a], [p, q])
+    else:
+        total = a * (mp.psi(1, p) + mp.psi(1, 1 - p)) + mp_poles_sum([-a ** 2, a ** 2], [p, q])
+    return beta / 2 * (1j * d / spacing) ** order / (1j * spacing) * total
+
+
+def two_level(mix, spin=2):
+    """Two orbitals i and a with two electrons: h_a - h_i = 0.3, h_ia = mix, (ii|ii) = 3, (aa|aa) = 3.5, (ii|aa) = 2 and
+    (ia|ia) = 0.5 Ha. With mix = 0 the Hartree-Fock gap is D = 0.3 + 2 * 2 - 0.5 - 3 = 0.8, the singlet's TDHF matrices
+    A - B = D - 2 + 0.5 = -0.7 and A + B = D - 2 + 3 * 0.5 = 0.3 have opposite signs, so that its energies are
+    +-i sqrt(0.21), and those of the exchange ladder, A - B = -0.7 and A + B = D - 2 - 0.5 = -1.7, stay real."""
+    L = np.linalg.cholesky(np.array([[3.0, 2.0], [2.0, 3.5]]))
+    B = np.array([np.diag(L[:, 0]), np.diag(L[:, 1]), np.sqrt(0.5) * np.array([[0.0, 1.0], [1.0, 0.0]])])
+    h = np.array([[0.0, mix], [mix, 0.3]])
+    return System(h, B, 2, 'two levels', spin=2) if spin == 2 else spin_orbital(h, B, 2, 'two levels')
+
+
+def unstable_backend(name, m_boson, closed=True, spin=2, mix=0.1):
+    """The two-level model at beta = 60 / Ha ('levels') or the dimer at U = 3t, site energies +-0.3 t and beta = 20 / t
+    ('dimer')."""
+    if name == 'levels':
+        system, grids = two_level(mix, spin), dict(beta=60.0, n_fermion=200, n_vertex=13, m_vertex=13)
+    else:
+        system = hubbard_dimer(t=1.0, U=3.0, eps=(0.3, -0.3), spin_adapted=spin == 2)
+        grids = dict(beta=20.0, n_fermion=240, n_vertex=14, m_vertex=14)
+    return MatsubaraBackend(system, 'HF', Numerics(hedin=dict(grids, m_boson=m_boson, closed_boson_sums=closed)),
+                            n_workers=1)
+
+
+def without_off_axis_poles(call):
+    """call() with the start's poles off the real axis kept from the closed sums."""
+    keep = MatsubaraBackend.start_off_axis_poles
+    MatsubaraBackend.start_off_axis_poles = lambda self: np.zeros(0, dtype=complex)
+    try:
+        return call()
+    finally:
+        MatsubaraBackend.start_off_axis_poles = keep
+
+
+def check_unstable_start():
+    mp.mp.dps = 40
+    worst, cases = 0.0, 0
+    for beta in (20.0, 166.0):
+        spacing = 2 * np.pi / beta
+        for u in (0.3j, -2.56j, 3.45j, 4.99j, 0.4 + 1.2j, -7 - 0.45j):
+            for t, n, xi in ((0, 0, -1.9), (7, -30, 0.4), (-14, 12, 2.7), (3, 0, -0.1)):
+                for order in (1, 2):
+                    lam, nu = u * spacing, dlr.nu_of(n - t, beta)
+                    d = dlr.off_axis_parts(lam, beta)[1]
+                    ours = complex(dlr.off_axis_closed(lam, xi, nu, beta, order))
+                    scale = beta / 2 * (1 + beta * abs(d) / 2) ** order / abs(lam + 1j * nu - xi)
+                    worst = max(worst, abs(ours - complex(mp_off_axis_sum(lam, t, n, xi, beta, order))) / scale)
+                    cases += 1
+    on = 2j * np.pi * 2 / 20.0                                             # a pole on the boson frequency m = 2
+    column = dlr.off_axis_kernel(np.arange(-4, 5), np.array([on]), 20.0)[:, 0]
+    delta = abs(complex(dlr.off_axis_closed(on, 0.4, dlr.nu_of(5, 20.0), 20.0)) * (1j * dlr.nu_of(7, 20.0) - 0.4) / 10 - 1)
+    ok = check(worst <= CLOSED_TOL and delta <= CLOSED_TOL and np.abs(column - 10.0 * (np.arange(-4, 5) == 2)).max()
+               <= CLOSED_TOL * 10, 'a column of a pole off the real axis, simple and double, against digamma sums, and '
+               'the Kronecker delta of a pole on a boson frequency', f'{worst:.1e} of the term scale over {cases} cases, '
+               f'the delta {delta:.1e}')
+
+    def poles(alg):
+        z = alg.start_off_axis_poles()
+        return np.unique(np.round(z.imag, 9)), float(np.abs(z.real).max(initial=0.0))
+
+    he_poles = he_backend(56).start_off_axis_poles()
+    singlet = {s: poles(unstable_backend('levels', 67, False, s, mix=0.0)) for s in (2, 1)}
+    ladder = {s: poles(unstable_backend('dimer', 96, False, s)) for s in (2, 1)}
+    ok &= check(len(he_poles) == 0 and all(len(z) == 2 and np.abs(np.abs(z) - np.sqrt(0.21)).max() < 1e-8 and re < 1e-8
+                                           for z, re in singlet.values())
+                and all(len(z) == 2 and re < 1e-8 and np.abs(z - ladder[2][0]).max() < 1e-8 for z, re in ladder.values()),
+                'the start\'s poles off the real axis: none on He, +-i sqrt(0.21) Ha in the two-level model and the '
+                'exchange ladder\'s pair on the dimer, the same in spatial and in spin orbitals',
+                f'{singlet[2][0]} and {ladder[2][0]}')
+    levels = unstable_backend('levels', 67, mix=0.0)
+    e_with = o0_errors(levels, 1e-6)
+    e_real = without_off_axis_poles(lambda: o0_errors(unstable_backend('levels', 67, mix=0.0), 1e-6))
+    ok &= check(max(e_with.values()) <= OFF_AXIS_O0_TOL and min(e_real.values()) > 1e3 * OFF_AXIS_O0_TOL,
+                'the tangent at O = 0, where the singlet\'s poles are double, is the derivative of the final sum on the '
+                'two-level model', f'{e_with}, with real poles alone {e_real}')
+    for name, scheme, M in (('levels', 'sg_il', 67), ('dimer', 'sg_gw', 96)):
+        def sigma2(m, closed=True):
+            alg = unstable_backend(name, m, closed)
+            hist = run_cycles(alg, scheme, 'HF', 2)
+            assert (alg.closed_sums() is not None) == closed
+            return (hist.sigmas[2] - hist.sigmas[0]).at_grid()[alg.grids.n_fermion:][:20], flags_of(hist.numerical_flags)
+        ours, flags = sigma2(M)
+        real = without_off_axis_poles(lambda: sigma2(M)[0])
+        limit = (8 * sigma2(8 * M, False)[0] - sigma2(4 * M, False)[0]) / 7
+        ok &= check(rel(ours, limit) <= OFF_AXIS_TOL and rel(real, limit) > OFF_AXIS_MISS
+                    and not any(f.startswith('hedin_closed') or f == 'hedin_dlr_tail_fit' for f in flags),
+                    f'Sigma^(2) of {scheme} on the {name} with the start\'s poles in step B against the switch off at '
+                    f'm_boson {4 * M} and {8 * M} with a Richardson step', f'{rel(ours, limit):.1e}, with real poles alone '
+                    f'{rel(real, limit):.1e}')
+    sums = levels.closed_sums()
+    bare = dlr.StepBBasis(5, 'S3', sums.mb, sums.beta, sums.freqs)
+    bare.poles = sums.poles
+    missed = dlr.stepb_fit(bare, sums.mb, sums.beta, sums.w_max, sums.levels, sums.n_box)
+    return ok & check(sums.fit <= HEDIN_STEPB_FIT_TOL < 1e-2 * missed, 'the grid check covers the start\'s poles',
+                      f'{sums.fit:.1e}, on a basis without their columns {missed:.1e}')
+
+
 def run():
     warnings.simplefilter('ignore')
     print('-- 1. the sums in closed form')
@@ -552,6 +672,8 @@ def run():
     ok &= check_quasiparticles()
     print('\n-- 10. step B\'s shared nodes')
     ok &= check_shared_nodes()
+    print('\n-- 11. a start past an instability')
+    ok &= check_unstable_start()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

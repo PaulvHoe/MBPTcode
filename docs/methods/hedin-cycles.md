@@ -330,10 +330,8 @@ only ever solved, never inverted. The three sums go together or not at all: at t
 derivative of the final sums to rounding (8.8e-11 against finite differences at η = 1e-5, as without them), while a
 mix misses by 5e-5 to 1e-4 (the prototype's runs). The backend takes none (it sums as the switch off, bitwise) for
 `w_order` `'1,4'` (S2 is written for W(4,1)), for a run of three cycles (the tangents on cycle 2's Dyson lines are not
-covered, so cycles 1 and 2 of such a run sum without them too), for a start whose static response has passed an
-instability (an eigenvalue of 1 − Kχ(0) of the start's I/L or Γ/W BSE with a negative real part, the triplet's
-too in spatial orbitals, flag `'hedin_closed_sums_unstable'`: its responses carry poles off the real axis, which real
-poles do not hold, checked up to `HEDIN_DIAGNOSTICS_MAX_N` = 40 orbitals), and for a boson grid too small for step B.
+covered, so cycles 1 and 2 of such a run sum without them too), and for a boson grid too small for step B. A start past
+an instability keeps them (below).
 A tangent off the start line in a run that takes them raises `'hedin_closed_sums_mixed'` (none of the schemes'
 runs of up to two cycles does). `closed_sums_info` counts the paths taken (in the parent, so workers do not lose
 them), and `cycle_diagnostics` reports `closed_sums`, `stepb_fit` and `dlr_tail_residual` at n = 0 where the switch
@@ -352,6 +350,30 @@ step B's own error from 2 to 20 times above it (S2 and S3 against the grid at m_
 2.0e-10 and 1.0e-11 at m_boson 28, 40, 52, 64 and 112, the check 1.7, 9.1e-5, 7.5e-8, 2.7e-9 and 2.4e-11), and it
 passes from m_boson 51. At tier B's own grids (6-31+G*, Λ = 209 to 438) it reads 6.7e-9 to 1.6e-8. It costs 2 to 3 s
 there, beside about 1 s for step B's bases, which the tangents need anyway.
+
+*A start past an instability (2026-12-22).* Its response has poles λ off the real axis: a pair ±iγ where an excitation
+energy of the start's I/L BSE (from `'HF'` the TDHF singlets) or of its Γ/W BSE (the exchange ladder, which for a closed
+shell has the triplets' energies) has turned imaginary, or four at ±a ± iγ. Real frequencies hold such a pole the worse
+the further out it lies. Counted in boson spacings, m* = βγ/2π, step B misses its sums by 6e-10 of their largest value
+at m* = 0.1, 2e-8 at 0.5, 8e-7 at 1.1 and 7e-4 at 2.5, and by all of them from about 4.5 on (tier B's grids). Step B
+therefore takes the start's own such poles as columns of its bases (`MatsubaraBackend.start_off_axis_poles`): the
+eigenvalues of D + W K further than `HEDIN_OFF_AXIS_POLE` = 0.1 boson spacings from the axis, on the orbital pairs that
+carry weight, with D the pairs' energies x_a − x_b, W their weights f_b − f_a and K the BSE's static kernel. A column is
+(β/2) d/(λ − iΩ_m), d the pole's distance from the boson frequency nearest to it, taken in w and in w + O, and at O = 0,
+where the two families meet, as a simple and a double pole in w. Its sum over every integer is known in closed form too
+(`dlr.off_axis_closed`, the continuation of the one above), and the grid check covers it. SG-Γ/W needs the ladder's
+poles although its self-energy tangent does not have them: S2 and S3 each hold them, and they cancel only in the sum of
+the two, which are summed apart. A stable start has no such column, and its results are bitwise those of the code
+before. On a two-level model whose singlet lies at m* = 5.0, SG-I/L's Σ^(2) is within 6.8e-10 of today's Richardson
+limit, where real poles alone miss by 4.5e-2, and on the Hubbard dimer at U = 3t with two unlike sites, whose ladder
+lies at m* = 4.4, SG-Γ/W's is within 8.3e-7, the limit's own accuracy (4.7e-4 with real poles alone). F2, BN and C2 in
+6-31+G* at β = 30/gap have the ladder's poles at m* = 1.3, 2.1 and 2.4 and real singlets. In STO-3G the columns move
+SG-Γ/W's Σ^(2) of F2, BN and C2 (at 1.36 Å) by 1.7e-9 to 1.5e-8, so at that temperature they are a safeguard. The final
+sums' tail stays without them and keeps its own check: where a pole lies almost on a boson frequency inside the vertex
+box, W^(2) is no pole sum beyond it (the two-level model at m* = 5.035 in SG-Γ/W: a held-out residual of 3.4e-3, flagged
+`'hedin_dlr_tail_fit'`, and Σ^(2) 6.6e-4 off, against 1.1e-6 and 1.5e-6 at m* = 4.78). Until 2026-12-22 the backend took
+no closed sums on a start with an eigenvalue of 1 − Kχ(0) below 0 (flag `'hedin_closed_sums_unstable'`, gone since),
+which also left out starts whose poles are real because two modes have crossed 0, as BN's and C2's singlets have.
 
 *The tail and its check.* The final sums' summand is fitted at nodes among the transfers beyond the vertex box,
 m_vertex < |m| ≤ m_boson, averaged with the fit at the mirrored nodes, so that time reversal holds to rounding (1.3e-14
@@ -1306,26 +1328,29 @@ the forked workers: the ranges, the children's rows bitwise the serial ones at 1
 the first of three ranges raising in the parent with its traceback and its tasks once the later rows are written, a
 child killed by a signal reported so, the children's named flags reaching the caller's record, and the child of a
 fork that fails partway killed and reaped.
-`tests/test_hedin_cycles_closed_sums.py` (fast, 31 s) holds the closed boson sums (cost lever 2): a pole column's sum
+`tests/test_hedin_cycles_closed_sums.py` (fast, 35 s) holds the closed boson sums (cost lever 2): a pole column's sum
 over every integer and the tail's pair sums against digamma sums in mpmath (8.4e-16 and 5.9e-14 of the terms' scale, a
 pair of levels split by 0 to 0.1 Ha), Σ^(1) on He/cc-pVDZ at m_boson 56 against the closed forms of cycle 1 (4.8e-13,
-1.1e-2 with the switch off) and SG-I/L's Σ^(2) against today's Richardson limit (8.7e-11 at the lowest ten points),
-the tangent at the transfer 0 against finite differences with and without them (8.8e-11 and 8.5e-11), the grid check
+1.1e-2 with the switch off) and SG-I/L's Σ^(2) against today's Richardson limit (8.7e-11 at the lowest ten points), the
+tangent at the transfer 0 against finite differences with and without them (8.8e-11 and 8.5e-11), the grid check
 flagging m_boson = 2 m_vertex with the switch-off run bitwise and step B's nodes on their summands' rows, the held-out
 residual flagging SG-Γ/W at n_fermion 40 (2.6e-3, 1.1e-6 at 165), the paths off bitwise (the default and its identity,
-`w_order` `'1,4'`, three cycles and a later two-cycle run taking them again, an unstable start on the Hubbard dimer at
-U = 3t), the `'H'` start's window, two workers bitwise one, the mirrored transfers against the full box (1.3e-14), the
-memory model's terms with tracemalloc's peak and step B's nodes in blocks of one position, the HOMO and LUMO at
-m_boson = 4 m_vertex, and step B's shared nodes (751 positions of the vertex tangent and of its triangle in place of
-1220 in SG-Γ/W, W's tangents at S2's 628 nodes, Σ^(2) within 1.6e-16 of each sum computing its own). For the HOMO and
-LUMO it checks cycle 2's Σ^(2) at the continuation's points against the closed sums at m_boson 112 (9.1e-11 in SG-I/L,
-5.1e-6 in SG-Γ/W, the final sums' tail floor) and that the levels are quasiparticles in both cycles, and it prints
-their energies' shifts without a bar. The AAA continuation moves a root by more than Σ moves: on He relative noise of
-1e-15 on the fit's 64 values spreads a root by up to 0.41 meV in cycle 1 and 7.6 meV in cycle 2 (SG-I/L's LUMO), and
-ADA's Σ^(2), within 4e-14 of the workstation's, moved that LUMO by 0.6 to 0.8 meV (ADA job 1002757, which failed the
-bar of 0.5 meV on the roots that the check held until 2026-12-18). Cycle 2 is not compared with the switch off, since
-on He today's sums move its HOMO and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and
-instability flags at large m_boson.
+`w_order` `'1,4'`, three cycles and a later two-cycle run taking them again), the `'H'` start's window, two workers
+bitwise one, the mirrored transfers against the full box (1.3e-14), the memory model's terms with tracemalloc's peak
+and step B's nodes in blocks of one position, the HOMO and LUMO at m_boson = 4 m_vertex, and step B's shared nodes (751
+positions of the vertex tangent and of its triangle in place of 1220 in SG-Γ/W, W's tangents at S2's 628 nodes, Σ^(2)
+within 1.6e-16 of each sum computing its own). It also holds the start past an instability: the sums of the simple and
+the double pole off the real axis against digamma sums, the poles found on He (none), on a two-level model with an
+imaginary singlet and on the Hubbard dimer with an imaginary ladder, in spatial and in spin orbitals, the tangent at
+the transfer 0 on the model against finite differences, both schemes' Σ^(2) against today's Richardson limit with the
+poles' columns and without them, and the grid check on the poles. For the HOMO and LUMO it checks cycle 2's Σ^(2) at
+the continuation's points against the closed sums at m_boson 112 (9.1e-11 in SG-I/L, 5.1e-6 in SG-Γ/W, the final sums'
+tail floor) and that the levels are quasiparticles in both cycles, and it prints their energies' shifts without a bar.
+The AAA continuation moves a root by more than Σ moves: on He relative noise of 1e-15 on the fit's 64 values spreads a
+root by up to 0.41 meV in cycle 1 and 7.6 meV in cycle 2 (SG-I/L's LUMO), and ADA's Σ^(2), within 4e-14 of the
+workstation's, moved that LUMO by 0.6 to 0.8 meV (ADA job 1002757, which failed the bar of 0.5 meV on the roots that
+the check held until 2026-12-18). Cycle 2 is not compared with the switch off, since on He today's sums move its HOMO
+and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and instability flags at large m_boson.
 
 `tests/test_hedin_cycles_point_group.py` (fast, 36 s) holds the point group's blocks (cost lever 4): the factors by
 pair irrep against `coulomb_factors`' on Ne, H2O and N2 in 6-31G (as many factors, their eigenvalues within 1.4e-15
