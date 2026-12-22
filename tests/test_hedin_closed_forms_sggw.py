@@ -36,10 +36,12 @@ Tier 1 (H4/STO-3G, spacing 1.4 Bohr, and LiH/STO-3G, bond 1.6 Bohr, with exact f
 7. [7] Route C (`SGGWContour`, contour deformation on a fixed imaginary grid) against route A on H4 and LiH: the HOMO
    and LUMO elements of Sigma^(2)_c at real points (the route-A roots, 0.05 Ha below and above them, -1 Ha, which
    crosses poles of G^(1), and 1e-4 Ha below and above the HOMO pole of G^(1), where the subtraction of that pole
-   carries the integral), and the roots and Z by route C's secant search. The design's bar for the panel labels is
-   1e-8 Ha in the roots. Measured: 2.0e-12 relative at the points, 6e-14 Ha in the roots, 3.3e-10 in Z. Route C
-   without re-screening (rescreening='none', M_D = 1) against milestone 2's exact SG-I/L roots and Z, which keep
-   every pole of the vertex (measured 4e-16 Ha and 6e-14 on He/cc-pVDZ and Ne/6-31G).
+   carries the integral), and the roots and Z of every occupied level and the LUMO by route C's Newton search from
+   SG-I/L's root, in 2 evaluations of Sigma^(2)_pp for the HOMO and the LUMO and at most 4 for LiH's Li 1s, a level
+   close to satellites (Z = 0.11). The design's bar for the panel labels is 1e-8 Ha in the roots. Measured: 2.1e-12
+   relative at the points, 6.2e-13 Ha in the roots, 1.9e-11 in Z. Route C without re-screening (rescreening='none',
+   M_D = 1), from 0.01 Ha off, against milestone 2's exact SG-I/L roots and Z, which keep every pole of the vertex
+   (measured 7e-15 Ha and 7e-12).
 8. The linearized re-screening L (rescreening='linear', M_D replaced by 1 + dchi) on H4 by route C against the same
    deformation by adaptive quadrature (scipy's quad_vec, the dense vertex, a second code path), at SG-Gamma/W's HOMO
    root and 1e-4 Ha below the HOMO pole of G^(1). L has no pole list.
@@ -70,6 +72,15 @@ Tier 1 on a complex pole of G^(1) (H2O/STO-3G, all electrons, as milestone 2's t
     0.04 Ha above it, where route C subtracts E_c by its real part and the window CLOSED_FORMS_CD_NEAR_RATIO Im E_c
     (review of 2026-12-09, finding A1). Measured 2.9e-14 relative. Without that window the point 0.01 Ha above is off
     by 2.2e-5, and with the complex distance |z - E_c| < near (the rule until the review) the point at Re E_c by 0.13.
+
+The root search on its own (sg_gw_cycle2.newton_root, no molecule)
+15. On 200 random pole sums with a root 0.05 Ha or more from every pole, from up to 0.01 Ha off: the root against
+    brentq's and Z against the pole sum's derivative to the search's own tolerance of 1e-8, in at most 4 evaluations.
+    On a polynomial g of third order, with the tolerance raised so that the search ends at its second point: the root
+    of the parabola through that point's value and both points' slopes, and Z = 1 / g' there, which the cubic through
+    both values and slopes gives exactly for such a g. A guess that is the root takes one evaluation. A guess that is
+    not finite, a g without a slope and a g without a root give NaN after 0, 1 and CLOSED_FORMS_CD_NEWTON_MAX_ITER
+    evaluations.
 """
 import os
 import sys
@@ -79,16 +90,17 @@ import warnings
 import numpy as np
 from pyscf import ao2mo, gto, scf
 from scipy.integrate import quad_vec
+from scipy.optimize import brentq
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_hedin_cycles_matsubara import check
 from src.Base.numerics.numerics import Numerics
-from src.SingleReference.HedinCycles.closed_forms import SGILCycle2, Start
+from src.SingleReference.HedinCycles.closed_forms import SGILCycle2, Start, sg_gw_cycle2
 from src.SingleReference.HedinCycles.closed_forms.compare import backend_delta_sigma, fermion_points
 from src.SingleReference.HedinCycles.closed_forms.compare import relative as rel
-from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import SGGWContour, SGGWCycle2
+from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import SGGWContour, SGGWCycle2, newton_root
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf, hubbard_dimer
 from src.SingleReference.HedinCycles.schemes import run_cycles
@@ -266,36 +278,38 @@ def check_coupling(start):
 
 
 def check_route_c(gw, name):
-    """7. Route C against route A: Sigma_c at real points, the HOMO and LUMO roots and Z."""
+    """7. Route C against route A: Sigma_c at real points, the roots and Z of the occupied levels and the LUMO."""
     il = gw.il
     cd = SGGWContour.from_cycle(il)
     full = gw.sigma_c()
     ho, lu = il.nocc - 1, il.nocc
     pole = np.sort(il.E.real[il.bright & (il.f > 0)])[-1]
-    errs, d_root, d_z, steps = [], [], [], []
-    for p, (ra, _) in zip((ho, lu), gw.quasiparticles([ho, lu])):
+    errs, d_root, d_z, counts = [], [], [], []
+    for p, (ra, _) in enumerate(gw.quasiparticles(range(lu + 1))):
         near = [pole - 1e-4, pole + 1e-4] if p == ho else []
-        for w in [ra.energy, ra.energy - 0.05, ra.energy + 0.05, -1.0] + near:
+        for w in [ra.energy, ra.energy - 0.05, ra.energy + 0.05, -1.0] + near if p >= ho else []:
             ref = full(np.array([w]))[0, p, p]
             errs.append(abs(cd.sigma_c_at(p, w) - ref) / abs(ref))
-        rc, it = cd.quasiparticle(p)
+        rc, count = cd.quasiparticle(p)
         d_root.append(abs(rc.energy - ra.energy))
         d_z.append(abs(rc.weight - ra.weight))
-        steps.append(it)
-    ok = check(max(errs) < 1e-10 and max(d_root) < 1e-10 and max(d_z) < 1e-8,
-               f'{name}: route C ({len(cd.nu)} imaginary nodes) = route A at {len(errs)} real points, the HOMO and '
-               f'LUMO roots and Z', f'{max(errs):.1e}, {max(d_root):.1e} Ha, {max(d_z):.1e}, at most {max(steps)} '
-               f'secant steps')
+        counts.append(count)
+    ok = check(max(errs) < 1e-10 and max(d_root) < 1e-10 and max(d_z) < 1e-8 and counts[ho:] == [2, 2]
+               and max(counts) <= 4,
+               f'{name}: route C ({len(cd.nu)} imaginary nodes) = route A at {len(errs)} real points and in the roots '
+               f'and Z of the {ho + 1} occupied levels and the LUMO', f'{max(errs):.1e}, {max(d_root):.1e} Ha, '
+               f'{max(d_z):.1e}, evaluations {counts}')
     none = cd.with_rescreening('none')
-    d_root, d_z = [], []
+    d_root, d_z, counts = [], [], []
     for p in (ho, lu):
         exact = il.quasiparticle(p)[0]
-        rc, _ = none.quasiparticle(p, guess=(exact.energy + 0.01, exact.weight))
+        rc, count = none.quasiparticle(p, guess=exact.energy + 0.01)
         d_root.append(abs(rc.energy - exact.energy))
         d_z.append(abs(rc.weight - exact.weight))
-    return ok & check(max(d_root) < 1e-10 and max(d_z) < 1e-8,
+        counts.append(count)                                # one evaluation would mean that the guess was not taken
+    return ok & check(max(d_root) < 1e-10 and max(d_z) < 1e-8 and min(counts) > 1,
                       f'{name}: route C without re-screening = SG-I/L\'s exact HOMO and LUMO roots and Z',
-                      f'{max(d_root):.1e} Ha, {max(d_z):.1e}')
+                      f'{max(d_root):.1e} Ha, {max(d_z):.1e}, evaluations {counts}')
 
 
 def adaptive_deformation(il, omega, M_of):
@@ -443,12 +457,11 @@ def check_blind_channel():
         refused = str(exc)
     ho = il.nocc - 1
     exact = il.quasiparticle(ho)[0]
-    rc, it = SGGWContour.from_cycle(il, rescreening='none').quasiparticle(ho, guess=(exact.energy + 0.01,
-                                                                                     exact.weight))
+    rc, count = SGGWContour.from_cycle(il, rescreening='none').quasiparticle(ho, guess=exact.energy + 0.01)
     d, dz = abs(rc.energy - exact.energy), abs(rc.weight - exact.weight)
     return check('family (iii)' in refused and d < 1e-10 and dz < 1e-8,
                  'Ne/6-31G: route A refuses by the span test, route C without re-screening = SG-I/L\'s exact HOMO root '
-                 'and Z', f'{d:.1e} Ha, {dz:.1e}, {it} secant steps')
+                 'and Z', f'{d:.1e} Ha, {dz:.1e}, {count} evaluations')
 
 
 def check_complex_pole():
@@ -466,6 +479,48 @@ def check_complex_pole():
     return check(max(errs) < 1e-10 and all(taken),
                  f'H2O/STO-3G: route C at the complex pole E_c = {il.E[c]:.4f} Ha of G^(1) (near 0.005 Ha) = SG-I/L\'s '
                  f'exact Sigma_c at Re E_c and 0.01 and 0.04 Ha above, E_c subtracted at each', f'{max(errs):.1e}')
+
+
+def check_newton_root():
+    """15. newton_root on functions known in closed form."""
+    rng = np.random.default_rng(15)
+    d_root, d_z, counts = [], [], []
+    for _ in range(200):
+        a = rng.choice([-1, 1], 30) * rng.uniform(0.3, 3.0, 30)
+        r = 0.003 * rng.uniform(-0.2, 1.0, 30)
+        level = rng.uniform(-0.2, 0.2)
+        exact = brentq(lambda w: w - level - np.sum(r / (w - a)), -0.25, 0.25, xtol=1e-15)
+        w, Z, count = newton_root(lambda z: np.sum(r / (z - a)), level, exact + rng.uniform(-0.01, 0.01))
+        d_root.append(abs(w - exact))
+        d_z.append(abs(Z - 1 / (1 + np.sum(r / (exact - a) ** 2))))
+        counts.append(count)
+    ok = check(max(d_root) < ROUNDING_TOL and max(d_z) < 1e-8 and max(counts) <= 4,
+               f'newton_root on {len(counts)} random pole sums = brentq\'s root and the pole sum\'s Z',
+               f'{max(d_root):.1e}, {max(d_z):.1e}, {np.mean(counts):.2f} evaluations, at most {max(counts)}')
+    g = np.poly1d([0.7, 0.4, 1.3, -0.02])
+    slope, x0 = g.deriv(), 0.4
+    x1 = x0 - g(x0) / slope(x0)
+    ends = np.roots([(slope(x0) - slope(x1)) / (2 * (x0 - x1)), slope(x1), g(x1)])
+    end = x1 + ends[np.abs(ends).argmin()]
+    tol = sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL
+    try:
+        sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL = 0.1
+        w, Z, count = newton_root(lambda z: z - 0.3 - g(z), 0.3, x0)
+    finally:
+        sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL = tol
+    ok &= check(abs(w - end) < ROUNDING_TOL and abs(Z - 1 / slope(end)) < ROUNDING_TOL and count == 2,
+                'newton_root closes a cubic at its second point: the parabola\'s root and the cubic\'s Z there',
+                f'{abs(w - end):.1e}, {abs(Z - 1 / slope(end)):.1e}, {count} evaluations')
+    most = sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_MAX_ITER
+    root = g.roots[np.isreal(g.roots)].real[0]
+    at_root = newton_root(lambda z: z - g(z), 0.0, root)
+    none = [newton_root(f, 0.0, x) for f, x in ((lambda z: z - g(z), np.nan), (lambda z: z + 1.0, 0.5),
+                                                (lambda z: z - z ** 2 - 1.0, 0.5))]
+    return ok & check(abs(at_root[0] - root) < ROUNDING_TOL and abs(at_root[1] - 1 / slope(root)) < ROUNDING_TOL
+                      and at_root[2] == 1 and [c for _, _, c in none] == [0, 1, most]
+                      and all(np.isnan(w) and np.isnan(Z) for w, Z, _ in none),
+                      'newton_root: one evaluation at a guess that is the root, NaN without a finite guess, a slope or '
+                      'a root', f'evaluations {at_root[2]} and {[c for _, _, c in none]}')
 
 
 def run():
@@ -487,7 +542,7 @@ def run():
     ok &= check_blind_channel()
     print('check_complex_pole')
     ok &= check_complex_pole()
-    for f in (check_backend, check_order):
+    for f in (check_newton_root, check_backend, check_order):
         print(f.__name__)
         ok &= f()
     print(f'{time.time() - t0:.1f} s')

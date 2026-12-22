@@ -371,16 +371,28 @@ the window had been the complex distance |ω − E_m| < CLOSED_FORMS_CD_NEAR, bl
 
 Δχ at the nodes is computed once, one χ^(2)_IL by milestone 2's bubble form and one N_aux × N_aux inverse per node.
 Each point ω costs one more of each per group of subtracted poles within CLOSED_FORMS_POLE_MERGE of each other
-(degenerate levels). The bubble form (`chi_at`) takes only the pairs between the N1_o occupied and the N1_v empty poles
-of G^(1), in about 2 N_aux N1 N1_o N1_v operations (lever L5 in the section on the exact cost levers).
+(degenerate levels), χ^(2)_IL then on the workers too (lever L2 in the section on the exact cost levers). The bubble
+form (`chi_at`) takes only the pairs between the N1_o occupied and the N1_v empty poles of G^(1), in about
+2 N_aux N1 N1_o N1_v operations (lever L5 there).
 `contour_grid` and `response_change_at` (Δχ at one
 frequency) may run outside the class, in parallel over the nodes, and pass the grid and Δχ at its nodes to
 `SGGWContour.from_cycle`. `with_rescreening` reuses Δχ at the nodes, the most of the build's cost. The coupling must
 be real and positive, since M_Δ(−iν) is taken as the complex conjugate of M_Δ(iν).
 
-`quasiparticle(p)` solves w = e_p + (Σ^(2) − Σ^(0))_pp(w) by the secant method, from SG-I/L's root with the first
-slope 1/Z_IL (Z_IL that root's weight). It stops when a step moves w by less than CLOSED_FORMS_CD_SECANT_TOL or after
-CLOSED_FORMS_CD_SECANT_MAX_ITER steps, and takes Z from a four-point difference with the step CLOSED_FORMS_CD_Z_STEP.
+`quasiparticle(p)` solves w = e_p + (Σ^(2) − Σ^(0))_pp(w) by Newton's method from SG-I/L's root (`newton_root`). The
+element is real at real w, so one evaluation at x + ih, with x real and h = CLOSED_FORMS_CD_NEWTON_STEP, gives its value
+at x as the real part and its slope there as the imaginary part over h, both up to order h². A step takes one
+evaluation, and Z takes none of its own. From the second point on, the parabola through the last point's value and slope
+and the slope at the point before it gives the root, and the cubic that takes in the value there too corrects the slope
+at that root, which gives Z. The search ends when this correction changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL, or
+when a step is shorter than that number in Ha. Without an end after CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations the root
+and Z are NaN.
+From SG-I/L's root a root of SG-Γ/W took 2 evaluations on the valence levels and 2 to 4 on the inner levels of H4, LiH
+and H2O in STO-3G and of Ne and HF in 6-31G (2026-12-22). The secant search with a four-point difference for Z that it
+replaced took 8 to 11, with the same roots to 6e-13 Ha, and missed Z by 5e-6 on LiH's Li 1s, close to satellites. Each
+evaluation takes one re-screening per group of subtracted poles: one for the HOMO, and more for a lower level, which has
+more poles of G^(1) between its root and μ (8 groups for HF/6-31G's 2σ level).
+
 Without a pole list this replaces the root rule of the real axis (the root of largest Z among all roots). The search
 assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, which holds for the frontier orbitals of the checks, and no
 bracket guards it. Route A checks it where it runs. Route C gives no pole list and no test of the instability (a
@@ -410,7 +422,7 @@ W2 = gw.screening_poles()                    # M^(2) - 1, a PoleSum over (N_aux,
 sigma2 = gw.sigma()                          # Sigma^(2) - Sigma^(0), a PoleSum (small systems)
 [(root, sigma_pp)] = gw.quasiparticles([p])  # one orbital: the root and the 1 x 1 PairedPoleSum it solved
 c = SGGWContour.from_cycle(il)               # route C, rescreening='resummed' (SG-Gamma/W)
-root_c, steps = c.quasiparticle(p)           # the secant root from SG-I/L's with its Z, and the number of steps
+root_c, count = c.quasiparticle(p)           # the root from SG-I/L's with its Z, and the evaluations of Sigma
 value = c.sigma_at(p, w)                     # (Sigma^(2) - Sigma^(0))_pp at a real point w
 lin = c.with_rescreening('linear')           # L on the same grid, reusing dchi at the nodes
 ```
@@ -426,11 +438,13 @@ pole list (`sigma`) and the whole χ^(2) (`chi`) build their arrays as before.
   operands.
 - **L2.** `SGILCycle2(start, coupling, workers)` forks `workers` processes over the pole list's 2 n_S unit poles (the
   TDHF poles w_ν = ±Ω_S, which the pole list takes one at a time), taken in CLOSED_FORMS_FORK_BLOCKS fixed blocks,
-  and route C (`SGGWContour(..., workers=...)`, or the cycle's `workers`) over its nodes, for Δχ and for each
-  orbital's rows (`sg_il_cycle2.each_task` over `processes.fork_ranges`). The children read R and L without copying
-  them and write their results into shared memory, each under one BLAS thread. The blocks fix the order of the sums
-  whatever the number of workers, so the workers give the serial numbers bitwise where the serial run has one BLAS
-  thread too.
+  and over the chunks of ends of χ^(2) at one frequency (the chunks of L3). Route C (`SGGWContour(..., workers=...)`,
+  or the cycle's `workers`) forks them over its nodes, for Δχ and for each orbital's rows (`sg_il_cycle2.each_task`
+  over `processes.fork_ranges`). A worker never forks again, so χ^(2)'s chunks run in turn inside the workers of the
+  nodes, and on workers of their own at the points off the grid, which the root search takes one after another. The
+  children read R and L without copying them and write their results into shared memory, each under one BLAS thread.
+  The blocks fix the order of the sums whatever the number of workers, and each chunk of ends fills its own rows, so
+  the workers give the serial numbers bitwise where the serial run has one BLAS thread too.
 - **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|··),
   χ^(2)'s ends Q and route C's re-screened ends) and its left products Lᵀ H taken a chunk of poles m of G^(1) at a
   time, about `chunk_mb` MB each in each process (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole
@@ -448,13 +462,25 @@ pole list (`sigma`) and the whole χ^(2) (`chi`) build their arrays as before.
 The pairs E_m − w_ν = D_k within CLOSED_FORMS_CONFLUENT_GAP are found before the workers start, on the satellite
 levels D_k sorted by their real parts and with the dense test's own arithmetic (`near_pairs`), and closed after them.
 
+The merge of coincident poles before a root search (`realaxis.pole_groups`, section The real axis) compares no pairs
+either. Sorted by the real and then the imaginary part, the poles fall into runs, whose real parts follow each other
+within CLOSED_FORMS_POLE_MERGE, and a run with complex poles into cells, whose sorted imaginary parts do. A run or a
+cell in which each pole lies within that distance of the one before it is one group, and only a cell with a wider step
+is searched pole by pole. The groups are those of a comparison pair by pair, whose cost grows with the square of an
+atom's degenerate sets: Ne's list in aug-cc-pVTZ has about 6e7 poles, up to about 7000 of them at one energy to
+rounding, so more than 1e10 pairs, and with that comparison a row took three hours on ADA (job 1004926).
+
 On H2O/6-31+G\* (N1 = 1449, one BLAS thread) the HOMO's pole list took 75.9 s at a peak of 773 MB before the levers,
 and with them 28.8 s at 552 MB on one worker and 18.2 s on two, with the same root to 1e-16 Ha. χ^(2) at one point
-took 27 s at a peak of 0.5 GB, where the whole sandwich held three arrays of 3.4 GB at once.
+took 27 s at a peak of 0.5 GB, where the whole sandwich held three arrays of 3.4 GB at once. On Ne/aug-cc-pVDZ
+(N1 = 1606, 2.2e6 poles, one BLAS thread) the HOMO's root took 82.5 s with the pairs of poles compared one by one and
+11.5 s without, bitwise the same, and χ^(2) at one point for 40 of its ends in 20 chunks took 14.4 s on one worker and
+4.5 s on four.
 
 `test_hedin_closed_forms_levers` checks L1 and L5 against the code they replace, and L2 and L3 against other settings
 of the new code: one worker, chunks of one end and one pole, and 3 fork blocks, which put several unit poles in a block
-where the default puts one on its molecules. The pole list and route C are checked against paths without the chunks
+where the default puts one on its molecules. The merge is checked against its rule pair by pair. The pole list and
+route C are checked against paths without the chunks
 and the forks by `test_hedin_closed_forms_cycle2` (the one-orbital path against the whole pole list's element) and
 `test_hedin_closed_forms_sggw` (route C against route A).
 
@@ -781,10 +807,13 @@ from both starts:
   0.2 and 0.1), Σ_ΓW − Σ_IL as λ⁴ (4.06 and 4.03).
 - Route C against route A on H4 and LiH. The HOMO and LUMO elements at 10 real points (the route-A roots, 0.05 Ha below
   and above them, −1 Ha, which crosses poles of G^(1), and 1e-4 Ha below and above the HOMO's pole of G^(1)) to
-  1.4e-12 relative, the roots to 6.0e-14 Ha and Z to 3.3e-10, in at most 4 secant steps. Without re-screening, from
-  0.01 Ha off, milestone 2's exact SG-I/L roots to 7.0e-15 Ha and Z to 4.5e-10, and on Ne/6-31G, which route A refuses
-  by the span test, the HOMO root to rounding and Z to 1.3e-14. L by route C against the same deformation by adaptive
-  quadrature (scipy's `quad_vec` with the dense vertex) on H4 (3.7e-13).
+  2.1e-12 relative, and the roots of the occupied levels and the LUMO to 6.2e-13 Ha and Z to 1.9e-11, in 2 evaluations
+  and in 4 for LiH's Li 1s (Z = 0.11). Without re-screening, from 0.01 Ha off, milestone 2's exact SG-I/L roots to
+  6.9e-15 Ha and Z to 6.5e-12, and on Ne/6-31G, which route A refuses by the span test, the HOMO root to rounding and Z
+  to 1.5e-11. L by route C against the same deformation by adaptive quadrature (scipy's `quad_vec` with the dense
+  vertex) on H4 (3.7e-13).
+- The root search on its own (`newton_root`): on 200 random pole sums against brentq's root and the pole sum's
+  derivative, on a cubic that its closing step carries exactly, from a guess that is the root, and without a root.
 - Route C at a complex pole of G^(1). On H2O/STO-3G, at the pair E_c with Im E_c = 0.0173 Ha, route C without
   re-screening and with CLOSED_FORMS_CD_NEAR at 0.005 Ha against SG-I/L's exact Σ^(2)_c for the O 1s orbital, at
   Re E_c and 0.01 and 0.04 Ha above it, to 2.9e-14 relative. The rule before the review of 2026-12-09 was off by 0.13
@@ -797,7 +826,7 @@ from both starts:
   backend's M^(2) is M^(1) M_Δ, not M_Δ M^(1): their antisymmetric parts differ from the backend's by 0.29 and 3.04 of
   the largest.
 
-`tests/test_hedin_closed_forms_levers.py` (fast, 23 s and 0.14 GB on one thread), the exact cost levers:
+`tests/test_hedin_closed_forms_levers.py` (fast, 28 s and 0.15 GB on one thread), the exact cost levers and the merge:
 - L1: `Blocks.left` and `left_sum` against the dense blocks to 8e-16 (H2O/STO-3G).
 - `near_pairs` against the dense test at every w_ν of H4/STO-3G: at the gap 0.02 Ha, and with the gap at its smallest
   distance and one ulp above, where the boundary decides.
@@ -806,8 +835,11 @@ from both starts:
 - L3: chunks of one end and one pole against the default ones to 5e-16, on the HOMO's pole list with its pair terms (13
   on H4/STO-3G, 137 on LiH/STO-3G with two-boson ones), χ^(2) and route C. The pole list in 3 fork blocks, with several
   unit poles in a block and a chunk, against the default 64 to 1.9e-16.
-- L2: two forked workers give one worker's pole list and route C bitwise, and `each_task` runs its tasks in child
-  processes.
+- L2: two forked workers give one worker's pole list, χ^(2) over its chunks of ends and route C bitwise, and
+  `each_task` runs its tasks in child processes that do not fork again.
+- The merge: `pole_groups` gives the groups of its rule taken pair by pair on 3000 lists of poles on and around the
+  merge distance, many with complex poles, and on the pole lists of H4 and LiH, and 2e5 poles equal to rounding one
+  group, in conjugate pairs two.
 
 `tests/test_hedin_closed_forms_mp.py` (fast, 4 s and 0.15 GB on one thread), E0 on the Hubbard dimer and seven
 molecules at ten couplings from 0.01 to 1:
@@ -989,8 +1021,8 @@ Milestone 2b's panel note (the project's notes, 2026-12-09) adds SG-Γ/W's cycle
 route C on all 72 and by route A on the 9 rows of He/cc-pVDZ, H2/cc-pVDZ, He/cc-pVTZ and BeH2/6-31G (ADA jobs 1275373
 and 1275374 at d9b51ef).
 - **Checks.** Route C minus route A is at most 1.1e-10 Ha on those 9 rows, and route C without re-screening gives
-  SG-I/L's exact roots to 3.3e-11 Ha on all 72. Every secant search of route C converged, with a residual of at most
-  1e-10 Ha and Z in (0, 1].
+  SG-I/L's exact roots to 3.3e-11 Ha on all 72. Every root search of route C (a secant search at that commit)
+  converged, with a residual of at most 1e-10 Ha and Z in (0, 1].
 - **Against FCI.** On the 47 FCI rows with a cycle-2 root the MAEs are 67.7 meV for SG-I/L (56.4 on the 42 of them the
   backend keeps, as above), 77.5 for SG-Γ/W and 82.6 for L, against 220.6 for cycle 1 and 209.9 for G0W0@HF. The MSEs
   are +43.4, −10.8, −16.5, +18.0 and +32.7 meV. SG-Γ/W is closer to FCI than SG-I/L on 19 of the 47. On the 20 HOMOs
@@ -1017,12 +1049,12 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 |---|---|---|
 | CLOSED_FORMS_CD_NEAR | 0.02 | route C subtracts each pole of G^(1) whose real part lies within this distance (Ha) of the point's, or within CLOSED_FORMS_CD_NEAR_RATIO times their imaginary distance if that is larger, and each pole the deformation crosses |
 | CLOSED_FORMS_CD_NEAR_RATIO | 3.0 | route C's window for a complex pole of G^(1), in units of its imaginary distance to the point: it keeps a pole left in the integrand at least arctan 3 = 1.25 from the grid's line in ln ν |
+| CLOSED_FORMS_CD_NEWTON_MAX_ITER | 20 | the most evaluations of Σ_pp in route C's root search |
+| CLOSED_FORMS_CD_NEWTON_STEP | 1e-7 | the imaginary part h (Ha) of the points at which that search evaluates Σ_pp, for its value and slope at once |
+| CLOSED_FORMS_CD_NEWTON_TOL | 1e-8 | the search ends when the cubic changes the parabola's Z by less than this, or when a step is below it (Ha) |
 | CLOSED_FORMS_CD_NODES | 12 | Gauss–Legendre nodes on each panel of route C's imaginary grid |
 | CLOSED_FORMS_CD_PANEL | 2.0 | the largest width of a panel of route C's grid in ln ν |
-| CLOSED_FORMS_CD_SECANT_MAX_ITER | 40 | the most secant steps of route C's root |
-| CLOSED_FORMS_CD_SECANT_TOL | 1e-12 | route C's secant search stops when a step moves the root by less than this (Ha) |
 | CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
-| CLOSED_FORMS_CD_Z_STEP | 1e-3 | step (Ha) of route C's four-point difference for Z |
 | CLOSED_FORMS_CHUNK_MB | 256 | the levers' chunks (L3, L5): the blocks of the ends, the left products, the two-boson arrays, χ^(2)'s sandwich and route C's rows are taken in chunks of about this many MB in each process |
 | CLOSED_FORMS_COMPRESS_MIN | 10000 | above this many real poles `paired_root` searches a compressed list first |
 | CLOSED_FORMS_COMPRESS_NODES | 12 | nodes of the Gauss rule that replaces one bin of far poles |
@@ -1062,7 +1094,12 @@ module's docstring.
   Listing the surviving poles and carrying near-confluent pairs are not built, and route C reaches these systems. A
   defective boson matrix, a pole of W^(2) at zero and a pole of W^(2) at one of the vertex are refused too.
 - Route C takes a real positive coupling only, and gives no pole list, no test of the instability and no root rule.
-  Its secant search assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, without a bracket. L has no pole list.
+  Its root search assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, without a bracket. On a level split among
+  satellites it takes more evaluations and may end at another root than that of largest Z, or at none, as the secant
+  search before it did. On SG-I/L's exact list of HF's 2σ level, the searches from 1000 points within 5 mHa of the
+  root of largest Z took 5 to 6 evaluations in the mean. In cc-pVDZ, where that Z is 0.069, 39 % of them ended at a
+  root with Z of 0.025 or less, and in 6-31+G\*, where it is 0.23, 4 % left the root's neighbourhood. A small Z of
+  SG-I/L's root or of this one tells such a level. L has no pole list.
 - Kernel diagrams have no evaluator, so the kernels' sets are checked by their counts and by their place in the exact
   kernels, not against the backend's kernels (TEST_PLAN section 5.3). The toy ladder and the notes' own closed forms
   are not evaluated.

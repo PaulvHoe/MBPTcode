@@ -90,10 +90,10 @@ W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^
 import numpy as np
 
 from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO, CLOSED_FORMS_CD_NODES,
-                                         CLOSED_FORMS_CD_PANEL,
-                                         CLOSED_FORMS_CD_SECANT_MAX_ITER, CLOSED_FORMS_CD_SECANT_TOL,
-                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_Z_STEP,
-                                         CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DEFECTIVE_COND,
+                                         CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_STEP,
+                                         CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_PANEL,
+                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CONFLUENT_GAP,
+                                         CLOSED_FORMS_DEFECTIVE_COND,
                                          CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
                                          CLOSED_FORMS_SPAN_TOL)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
@@ -454,6 +454,48 @@ def contour_grid(il, near=CLOSED_FORMS_CD_NEAR):
     return imaginary_grid(near / 4, 2 * scale)
 
 
+def newton_root(sigma, level, guess):
+    """(w, Z, count): the root of w = level + sigma(w) from guess by Newton's method, without a pole list, its weight
+    Z = 1 / (1 - sigma'(w)), and the number of evaluations of sigma, a function of a complex argument that is real on
+    the real axis, such as a diagonal element of a self-energy.
+
+    One evaluation at x + i h, with h = CLOSED_FORMS_CD_NEWTON_STEP (Ha), gives sigma(x) as its real part and
+    sigma'(x) as its imaginary part over h, both up to the order h^2, so a step takes one evaluation and Z takes none
+    of its own. The next point is the root of the tangent to g(w) = w - level - sigma(w) at the last point x_1. With
+    x_0 the point before it, d = x_0 - x_1 and t = w - x_1,
+    - the parabola g(x_1) + g'(x_1) t + c t^2 with the slope g'(x_0) at x_0 gives a root t closer than the tangent's,
+    - the cubic with the value g(x_0) there too adds b t^2 (t - 3 d / 2) to it, and 3 b t (t - d) to its slope, which Z
+      takes in.
+    The search ends there when that last term changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL. It also ends at the
+    root of the tangent, with Z from the slope at x_1, when that root lies closer than CLOSED_FORMS_CD_NEWTON_TOL (Ha):
+    a guess that is the root already, or a pole of sigma too close for the cubic. w and Z are NaN after
+    CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations without an end, or for a guess that is not finite."""
+    h, tol = CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL
+    x, before, count = float(guess), None, 0
+    while np.isfinite(x) and count < CLOSED_FORMS_CD_NEWTON_MAX_ITER:
+        s = complex(sigma(x + 1j * h))
+        count += 1
+        g, slope = x - level - s.real, 1.0 - s.imag / h
+        if slope == 0.0:
+            break
+        if before is not None:
+            d, g0, slope0 = before[0] - x, before[1], before[2]
+            c = (slope0 - slope) / (2 * d)
+            b = (slope0 + slope - 2 * (g0 - g) / d) / d ** 2
+            square = slope ** 2 - 4 * c * g
+            if square > 0.0:
+                t = -2 * g / (slope + np.copysign(np.sqrt(square), slope))
+                bent = slope + 2 * c * t
+                Z = 1.0 / (bent + 3 * b * t * (t - d))
+                if abs(Z - 1.0 / bent) < tol:
+                    return float(x + t), float(Z), count
+        if abs(g / slope) < tol:
+            return float(x - g / slope), float(1.0 / slope), count
+        before = (x, g, slope)
+        x -= g / slope
+    return float('nan'), float('nan'), count
+
+
 def response_change_at(il, w):
     """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form between
     the N1_o occupied and the N1_v empty poles of G^(1), about 2 N_aux N1 N1_o N1_v operations."""
@@ -476,8 +518,8 @@ class SGGWContour:
     must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu).
 
     The nodes (dchi in the build, an orbital's rows in _orbital) run on il.workers processes forked from this one (the
-    cost note's lever L2), and the rows go in chunks of the Coulomb ends t and of the poles m of about il.chunk_mb MB
-    (lever L3)."""
+    cost note's lever L2), and so do the chunks of ends of chi^(2) at each point off the grid (SGILCycle2.chi_at). The
+    rows go in chunks of the Coulomb ends t and of the poles m of about il.chunk_mb MB (lever L3)."""
 
     RESCREENINGS = ('resummed', 'linear', 'none')
 
@@ -658,34 +700,16 @@ class SGGWContour:
         """(Sigma^(2) - Sigma^(0))_pp at z: the HF change on G^(1)'s density plus sigma_c_at."""
         return complex(self.il.sigma_hf_change(hermitian)[p, p]) + self.sigma_c_at(p, z)
 
-    def quasiparticle(self, p, guess=None, hermitian=True, weight=True):
-        """The root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by the secant method from guess = (energy, Z), SG-I/L's
-        root by default, with the first slope 1 / Z, stopped when a step moves w by less than
-        CLOSED_FORMS_CD_SECANT_TOL (Ha) or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, and Z at the root by the
-        four-point difference with the step CLOSED_FORMS_CD_Z_STEP (weight=True). Returns a Root (realaxis.Root) and the
-        number of secant steps. The
-        search assumes no pole of Sigma between the guess and the root. Near the gap that holds for the frontier
-        orbitals, whose nearest poles of the families (i) and (ii) lie about the lowest excitation energy away."""
-        il = self.il
-        e_p = float(il.e[p])
-        hf = complex(il.sigma_hf_change(hermitian)[p, p]).real
+    def quasiparticle(self, p, guess=None, hermitian=True):
+        """(Root, count): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) and its weight Z by Newton's method
+        (newton_root) from the energy guess (Ha), SG-I/L's root by default, and the number of evaluations of
+        Sigma^(2)_pp, each with one re-screening per group of coinciding subtracted poles. The root is a
+        realaxis.Root, NaN where the search does not end. It assumes no pole of Sigma between the guess and the root.
+        Near the gap that holds for the frontier orbitals, whose nearest poles of the families (i) and (ii) lie about
+        the lowest excitation energy away."""
+        e_p = float(self.il.e[p])
+        hf = complex(self.il.sigma_hf_change(hermitian)[p, p]).real
         if guess is None:
-            root0 = il.quasiparticle(p, hermitian)[0]
-            guess = (root0.energy, root0.weight)
-        f = lambda x: hf + self.sigma_c_at(p, x).real                             # noqa: E731
-        w0, z0 = guess
-        r0 = w0 - e_p - f(w0)
-        w1 = w0 - z0 * r0
-        it = 0
-        while it < CLOSED_FORMS_CD_SECANT_MAX_ITER:
-            it += 1
-            r1 = w1 - e_p - f(w1)
-            if r1 == r0 or abs(w1 - w0) < CLOSED_FORMS_CD_SECANT_TOL:
-                break
-            w0, w1, r0 = w1, w1 - r1 * (w1 - w0) / (r1 - r0), r1
-        Z = np.nan
-        if weight:
-            h = CLOSED_FORMS_CD_Z_STEP
-            slope = (8 * (f(w1 + h) - f(w1 - h)) - (f(w1 + 2 * h) - f(w1 - 2 * h))) / (12 * h)
-            Z = 1.0 / (1.0 - slope)
-        return Root(p, float(w1), float(Z), e_p), it
+            guess = self.il.quasiparticle(p, hermitian)[0].energy
+        w, Z, count = newton_root(lambda z: self.sigma_c_at(p, z), e_p + hf, guess)
+        return Root(p, w, Z, e_p), count

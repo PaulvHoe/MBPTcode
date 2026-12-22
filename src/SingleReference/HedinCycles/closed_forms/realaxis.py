@@ -54,29 +54,55 @@ def diagonal(sigma, p):
     return complex(s0), z[keep], r[keep]
 
 
+def _piece_groups(s, piece):
+    """For poles s in consecutive pieces numbered 0, 1, ... by the ascending array piece: the index of the first pole of
+    each pole's piece, and whether its piece has a step of CLOSED_FORMS_POLE_MERGE or more from one pole to the next.
+    Where no two poles of different pieces lie within that distance, a piece without such a step is one group of
+    pole_groups: each pole reaches the one before it, and with it the group of the piece's first pole."""
+    head = np.diff(piece, prepend=-1) != 0
+    wide = ~head
+    wide[1:] &= ~(np.abs(np.diff(s)) < CLOSED_FORMS_POLE_MERGE)
+    return np.flatnonzero(head)[piece], np.isin(piece, piece[wide])
+
+
 def pole_groups(poles):
     """The group of each pole (an index array) and the number of groups, for poles closer than
     CLOSED_FORMS_POLE_MERGE (Ha) to share one. In the order of the real and then the imaginary part, a pole joins the
     earliest group that has a pole within that distance of it, and otherwise starts a group, so the groups are
-    numbered in that order. Only poles whose real parts lie within that distance of each other are compared. So the
-    poles of two coincident complex conjugate pairs, which alternate between the half planes in that order, give one
-    group in each half plane."""
+    numbered in that order. So the poles of two coincident complex conjugate pairs, which alternate between the half
+    planes in that order, give one group in each half plane.
+
+    The poles are not compared pair by pair, since the degenerate levels of an atom put thousands of poles at one energy
+    to rounding (up to about 7000 in Ne's list of 6e7 poles in aug-cc-pVTZ, more than 1e10 pairs in all). In that order
+    the poles fall into runs, whose real parts follow each other within the distance, and a run into cells, whose
+    imaginary parts do so when sorted. Two poles of different runs or cells are never within the distance. A run or a
+    cell without a step of the distance or more from one pole to the next is one group (_piece_groups), which leaves the
+    cells for runs of complex poles alone, and only a cell with such a step is searched pole by pole."""
     poles = np.asarray(poles)
     order = np.lexsort((poles.imag, poles.real))
     s = poles[order]
-    first = np.arange(len(s))               # the sorted index of the first pole of each pole's group
-    # runs of poles whose real parts follow each other within the distance: only inside a run can two poles be close
-    cut = np.flatnonzero(np.diff(s.real) >= CLOSED_FORMS_POLE_MERGE) + 1
-    for a, b in zip(np.concatenate([[0], cut]), np.concatenate([cut, [len(s)]])):
-        for i in range(a + 1, b):
-            reach = [first[j] for j in range(a, i) if s[i].real - s[j].real < CLOSED_FORMS_POLE_MERGE
-                     and abs(s[i] - s[j]) < CLOSED_FORMS_POLE_MERGE]
-            if reach:
-                first[i] = min(reach)
-    _, group_sorted = np.unique(first, return_inverse=True)
+    run = np.cumsum(~(np.diff(s.real, prepend=-np.inf) < CLOSED_FORMS_POLE_MERGE)) - 1
+    first, open_run = _piece_groups(s, run)     # the sorted index of the first pole of each pole's group
+    at = np.flatnonzero(open_run)
+    if len(at):
+        by_imag = at[np.lexsort((s.imag[at], run[at]))]
+        cut = (np.diff(run[by_imag], prepend=-1) != 0) | ~(np.diff(s.imag[by_imag], prepend=-np.inf)
+                                                           < CLOSED_FORMS_POLE_MERGE)
+        cell = np.empty(len(s), dtype=int)
+        cell[by_imag] = np.cumsum(cut) - 1
+        at = at[np.argsort(cell[at], kind='stable')]                    # cell by cell, each in the order of s
+        cell = cell[at]
+        first_in_cell, open_cell = _piece_groups(s[at], cell)
+        first[at] = at[first_in_cell]
+        for c in np.unique(cell[open_cell]):
+            members = at[slice(*np.searchsorted(cell, (c, c + 1)))]
+            for k in range(1, len(members)):
+                near = np.abs(s[members[:k]] - s[members[k]]) < CLOSED_FORMS_POLE_MERGE
+                first[members[k]] = first[members[:k]][near].min() if near.any() else members[k]
+    label = np.cumsum(first == np.arange(len(s))) - 1
     group = np.empty(len(s), dtype=int)
-    group[order] = group_sorted
-    return group, int(group_sorted.max(initial=-1)) + 1
+    group[order] = label[first]
+    return group, int(label.max(initial=-1)) + 1
 
 
 def _merged(z, r):

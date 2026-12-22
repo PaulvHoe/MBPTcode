@@ -1257,11 +1257,16 @@ class SGILCycle2:
         Only the pole pairs (m, n) of G^(1) with one pole occupied and the other empty enter (bubble_blocks, the cost
         note's lever L5). The ends Q and the rows m go in chunks (lever L3), each chunk's (L^T H_Q R)_mn closed at once
         with the bubble factor fac_mn and the orbital rows of R and L into Z_Q,ab = sum_mn R_am fac_mn (L^T H_Q R)_mn
-        L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab."""
+        L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab. The chunks of ends run on self.workers forked processes (lever
+        L2), each writing its own rows Q of Z. Inside a worker of a stage that is forked itself (route C's nodes) they
+        run in turn."""
         n, F, R, L, E, f = self.n, self.F, self.R, self.L, self.E, self.f
         naux = F.shape[0]
-        Z = np.zeros((naux, n, n), dtype=complex)
-        for qs in chunks(naux, self.end_bytes(), self.chunk_mb):
+        pieces = chunks(naux, self.end_bytes(), self.chunk_mb)
+        Z = task_array(forking(self.workers, len(pieces)), (naux, n, n))
+
+        def ends(i):
+            qs = pieces[i]
             H = self.blocks_at(F[qs], w)
             for a, b in self.bubble_blocks():
                 na, nb = selection_size(a), selection_size(b)
@@ -1273,6 +1278,8 @@ class SGILCycle2:
                     X = H.left(L[:, ms]) @ Rb                                           # (Q, m, len(b))
                     X *= (f[b][None, :] - f[ms][:, None]) / (w - E[ms][:, None] + E[b][None, :])
                     Z[qs] += np.einsum('am,qmn,bn->qab', R[:n, ms], X, Lb, optimize=True)
+        each_task(ends, len(pieces), self.workers,
+                  name=lambda i: f'chi^(2) at w = {w:.6g}, the ends {pieces[i][0]} to {pieces[i][-1]}')
         return self.s * np.einsum('Pba,Qab->PQ', F, Z, optimize=True)
 
     def chi(self, return_counts=False):

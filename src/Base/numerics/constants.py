@@ -4754,7 +4754,8 @@ CLOSED_FORMS_COMPRESS_TOL = 1e-8
 # CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost levers L3 and L5 (CLOSED_FORMS_COST_2026-12-21.md of the
 # Christmas sizing, 2026-12-21), in MB per process, since each forked worker holds chunks of its own. These go in
 # chunks of about this many MB of arrays each, and only the order of the sums changes:
-# - the Coulomb ends of the cycle's blocks (`sg_il_cycle2.SGILCycle2.end_bytes`, in the pole list and in chi_at),
+# - the Coulomb ends of the cycle's blocks (`sg_il_cycle2.SGILCycle2.end_bytes`, in the pole list and in chi_at, whose
+#   chunks of ends are also the tasks of its forked workers, 82 for Ne in aug-cc-pVTZ),
 # - the poles m of the unit poles' left products and of the two-boson arrays in SG-I/L's pole list
 #   (`SGILCycle2.sigma_c_diagonal`),
 # - the poles m of the density response's sandwich between occupied and empty poles of G^(1) (`SGILCycle2.chi_at`),
@@ -4808,23 +4809,21 @@ CLOSED_FORMS_DEFECTIVE_COND = 1e10
 # that span, relative to the largest of them, above this refuses the system. Measured (2026-12-08): at most 3.1e-12 on
 # H4, LiH and H2O/STO-3G. A pole of the vertex where the response change has no residue gives 1.
 CLOSED_FORMS_SPAN_TOL = 1e-8
-# CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES, CLOSED_FORMS_CD_TAIL_NODES and
-# CLOSED_FORMS_CD_Z_STEP: SG-Gamma/W's cycle 2 by contour deformation (`closed_forms.sg_gw_cycle2.SGGWContour`, route C)
-# integrates the closure over the imaginary transferred frequency i nu on a fixed grid: Gauss-Legendre with
+# CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_PANEL, CLOSED_FORMS_CD_NODES and CLOSED_FORMS_CD_TAIL_NODES: SG-Gamma/W's cycle
+# 2 by contour deformation (`closed_forms.sg_gw_cycle2.SGGWContour`, route C) integrates the closure over the imaginary
+# transferred frequency i nu on a fixed grid: Gauss-Legendre with
 # CLOSED_FORMS_CD_TAIL_NODES nodes on [0, nu_lo], CLOSED_FORMS_CD_NODES nodes on each panel of equal width at most
 # CLOSED_FORMS_CD_PANEL in ln(nu) up to nu_hi, and CLOSED_FORMS_CD_TAIL_NODES nodes in hi / nu beyond, with
 # nu_lo = CLOSED_FORMS_CD_NEAR / 4 and nu_hi twice the spread of the poles of G^(1) and its satellites. A pole of G^(1)
 # whose real part lies within CLOSED_FORMS_CD_NEAR (Ha) of the point's, or within CLOSED_FORMS_CD_NEAR_RATIO times
 # their imaginary distance if that is larger, or which the deformation crosses, is subtracted with its numerator at
-# the pole, so the grid never resolves its width. Z is the four-point difference with the step CLOSED_FORMS_CD_Z_STEP
-# (Ha). Measured on H4, LiH and H2O/STO-3G (2026-12-09, 64 to 88 nodes): Sigma_c within 1.3e-10 of the pole list at 11
-# real points each (median 4e-13 to 6e-12), the HOMO and LUMO roots within 4.0e-13 Ha and Z within 3.3e-10. With 10
-# nodes per panel the real points reach 2.4e-10 and with 8 nodes 1.6e-7.
+# the pole, so the grid never resolves its width. Measured on H4, LiH and H2O/STO-3G (2026-12-09, 64 to 88 nodes):
+# Sigma_c within 1.3e-10 of the pole list at 11 real points each (median 4e-13 to 6e-12) and the HOMO and LUMO roots
+# within 4.0e-13 Ha. With 10 nodes per panel the real points reach 2.4e-10 and with 8 nodes 1.6e-7.
 CLOSED_FORMS_CD_NEAR = 0.02
 CLOSED_FORMS_CD_PANEL = 2.0
 CLOSED_FORMS_CD_NODES = 12
 CLOSED_FORMS_CD_TAIL_NODES = 8
-CLOSED_FORMS_CD_Z_STEP = 1e-3
 # CLOSED_FORMS_CD_NEAR_RATIO: route C also subtracts a pole E_m of G^(1) whose real part lies within this many times
 # |Im(z - E_m)| of the point z's. A pole left in the integrand has its singularity at the angle
 # arctan(|Re(z - E_m)| / |Im(z - E_m)|) from the grid's line in ln(nu) (pi / 2 for a real pole at a real z), and the
@@ -4834,14 +4833,23 @@ CLOSED_FORMS_CD_Z_STEP = 1e-3
 # |Im E_m| from 0.02 to 3 Ha, against 4.1e-7 at |Im E_m| = 0.04 Ha and 6.6e-3 at 0.1 Ha with CLOSED_FORMS_CD_NEAR
 # alone at 0.02 Ha.
 CLOSED_FORMS_CD_NEAR_RATIO = 3.0
-# CLOSED_FORMS_CD_SECANT_TOL, CLOSED_FORMS_CD_SECANT_MAX_ITER: route C's quasiparticle root
-# (`SGGWContour.quasiparticle`) by the secant method from SG-I/L's root stops when a step moves the energy by less
-# than CLOSED_FORMS_CD_SECANT_TOL (Ha), or after CLOSED_FORMS_CD_SECANT_MAX_ITER steps, which only a search that
-# wanders reaches (a pole of Sigma between the guess and the root). On He/cc-pVDZ, H2/cc-pVDZ and Ne/6-31G
-# (2026-12-09, the HOMO, a deeper level and the LUMO) SG-Gamma/W, L and SG-I/L from 0.01 Ha off took 2 to 4 steps,
-# with residuals of the root's equation below 1.6e-16 Ha.
-CLOSED_FORMS_CD_SECANT_TOL = 1e-12
-CLOSED_FORMS_CD_SECANT_MAX_ITER = 40
+# CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_NEWTON_MAX_ITER: route C's quasiparticle
+# root (`sg_gw_cycle2.newton_root`). One evaluation of Sigma_pp at x + i h, h = CLOSED_FORMS_CD_NEWTON_STEP (Ha), gives
+# the value and the slope at x with the errors h^2 / 2 |Sigma_pp''| and h^2 / 6 |Sigma_pp'''|, and the slope carries a
+# rounding error of about 1e-18 / h. Against exact pole lists on H4, LiH, Ne and HF/6-31G (2026-12-22, 13 levels) the
+# value at h = 1e-7 is within 5e-15 Ha of the one at x, and 5e-12 Ha for LiH's Li 1s (|Sigma''| = 1e3 / Ha), and the
+# slope within 2.4e-10. At h = 1e-6 the value is off by up to 5e-10 Ha there, and at 1e-8 the slope by up to 1e-9. The
+# search ends when the last two points' cubic and parabola give the same Z to CLOSED_FORMS_CD_NEWTON_TOL, or when a
+# step is below that number in Ha. On 228 searches on the pole lists of seven small systems (from SG-I/L's root for
+# SG-Gamma/W, and from 3e-4 to 1e-2 Ha off for SG-I/L) this took 2 to 6 evaluations, 2.2 in the mean, and left at most
+# 1e-11 Ha in the root and 5e-10 in Z. On 160,000 random pole sums Z was off by at most 2e-9 from guesses within 4e-3
+# Ha of the root and by 1e-8 from within 0.03 Ha. With the tolerance at 1e-7 inner levels take up to 0.4 evaluations
+# less in the mean and Z is off by up to 1e-8 on the small systems. Only a search that wanders among poles of Sigma
+# comes near CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations (at most 14 from 1000 points around HF/cc-pVDZ's 2 sigma
+# level, which is split into satellites).
+CLOSED_FORMS_CD_NEWTON_STEP = 1e-7
+CLOSED_FORMS_CD_NEWTON_TOL = 1e-8
+CLOSED_FORMS_CD_NEWTON_MAX_ITER = 20
 # CLOSED_FORMS_EXP_CLUSTER, CLOSED_FORMS_EXP_TAYLOR: the evaluator of milestone 3 (`closed_forms.diagrams.evaluator`)
 # takes the time integrals of a diagram as divided differences e[x_0, ..., x_k] of e(x) = exp(-beta x) over real points
 # x >= 0 (sums of start levels). Over sorted points it uses the recurrence e[x_s..x_t] = (e[x_s+1..x_t] -
