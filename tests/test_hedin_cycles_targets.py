@@ -13,7 +13,8 @@ without targets is made once and shared by the checks that compare with it.
    line G^(2) (lines[2] None) and hist.targets the sorted targets.
 2. The engine's paths: the same with tangents.REORDERINGS reduced to 'fixed_point' (the pair operators and the chain
    without the box sums or the partial fractions), with PAIR_BLOCKS off on N2 (the dense rows), and with the closed
-   boson sums (step B and S1's tail in target columns), each against the run without targets under the same switch.
+   boson sums (step B and S1's tail in target columns, to CLOSED_TOL), each against the run without targets under the
+   same switch.
    Without 'fixed_point' a run with targets is refused (NotImplementedError): K L's tangent away from the fixed point
    of its vertex's BSE meets the vertex tangent in every pair.
 3. The quasiparticle: the HOMO's cycle-2 quasiparticle (quasiparticles.quasiparticle) from the run with targets against
@@ -69,6 +70,11 @@ from src.SingleReference.HedinCycles.zero_d import ZeroDBackend
 #: Sigma^(2) in the target columns against the run without targets, relative to the column's largest element of
 #: Sigma^(2) - Sigma^(0) (measured 8e-17 to 9e-16 on H2O/STO-3G and N2/6-31G at the masking test's grids, 2026-12-21)
 TARGET_TOL = 1e-12
+#: the same with the closed boson sums, which amplify rounding about 1e4 times on this test's small grid: factors changed
+#: in their last digit move the run without targets by 1.3e-12 in that column itself (three of four draws, and by at
+#: most 9e-14 without the closed sums, 2026-12-22). The two runs differ by 4.9e-16 on the workstation and by 1.3e-12 on
+#: ADA (job 1005849), and at the IP benchmark's grids by at most 3.7e-15 (Ar, HCl and CH4 in 6-31+G*, the same job)
+CLOSED_TOL = 1e-10
 #: the quasiparticle energies and weights of the two runs (Ha for the energies): the AAA continuation moves the HOMO's
 #: cycle-2 root on H2O/STO-3G by 4.5e-8 to 1.5e-5 Ha under noise of 1e-16 relative on Sigma^(2) (four draws,
 #: 2026-12-21), and the two runs differ by 1.9e-8 Ha without symmetry (3.2e-8 Ha with its C2v blocks, where their
@@ -138,13 +144,14 @@ def column_error(hist_t, hist, cols):
     return max(float(np.abs(t2[..., q] - s2[..., q]).max() / np.abs(s2[..., q] - s0[..., q]).max()) for q in cols)
 
 
-def matches(hist_t, hist, cols):
-    """Whether a run with targets cols matches the run without them: (ok, worst relative difference)."""
+def matches(hist_t, hist, cols, tol=TARGET_TOL):
+    """Whether a run with targets cols matches the run without them, Sigma^(2) to tol: (ok, worst relative
+    difference)."""
     N = hist.sigmas[0].static.shape[0]
     rest = [q for q in range(N) if q not in cols]
     t2 = hist_t.sigmas[2].at_grid()
     err = column_error(hist_t, hist, cols)
-    ok = (np.array_equal(hist_t.sigmas[1].at_grid(), hist.sigmas[1].at_grid()) and err <= TARGET_TOL
+    ok = (np.array_equal(hist_t.sigmas[1].at_grid(), hist.sigmas[1].at_grid()) and err <= tol
           and (not rest or np.isnan(t2[..., rest]).all()) and not np.isnan(t2[..., list(cols)]).any()
           and hist_t.lines[2] is None and hist.lines[2] is not None and hist_t.targets == tuple(sorted(cols)))
     return ok, err
@@ -205,7 +212,7 @@ def check_paths():
     good, err = matches(part, full, (homo('N2-sto'),))
     ok &= check(good and alg.pair_blocks_info['blocked'] == 0, 'PAIR_BLOCKS off on N2: the dense rows', f'{err:.1e}')
     full, part, alg = pair('H2O-sto', (h - 1,), closed_boson_sums=True, **CLOSED_COUNTS)   # HOMO without the 1s
-    good, err = matches(part, full, (h - 1,))
+    good, err = matches(part, full, (h - 1,), CLOSED_TOL)
     paths = dict(alg.closed_sums_info['paths'])
     ok &= check(good and any('step B' in k for k in paths), 'the closed boson sums: step B and S1\'s tail in target '
                 'columns', f'{err:.1e}, {paths}')

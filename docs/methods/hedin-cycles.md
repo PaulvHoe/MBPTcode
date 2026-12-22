@@ -1346,7 +1346,9 @@ without symmetry (the dense solves) and N2/STO-3G in D2h (the pair blocks) at β
 and 2 with the targets (HOMO,) and (HOMO − 1, HOMO, LUMO) against the run without targets (Σ^(1) bitwise, Σ^(2) in the
 target columns to 1e-12 of their largest element, measured 1.1e-16 to 3.4e-16, NaN elsewhere, no Dyson line of cycle
 2), through the pair blocks on N2, with the reorderings reduced to `'fixed_point'`, with the pair blocks off and with the
-closed boson sums (1.4e-16 to 3.6e-15), and the refusal without `'fixed_point'`. The HOMO's cycle-2 quasiparticle agrees
+closed boson sums (1.4e-16 to 3.6e-15), and the refusal without `'fixed_point'`. The closed sums have their own bar of
+1e-10, since on this small grid they amplify rounding: factors changed in their last digit move the run without targets
+by 1.3e-12 in the target column, the difference seen on another machine. The HOMO's cycle-2 quasiparticle agrees
 to 1e-4 Ha (measured 1.9e-8 Ha), a bar set by the continuation's amplification of rounding, and an orbital outside the
 targets is refused, also when the cycle is given as −1. The Woodbury solves agree with dense ones where the dropped
 weights are exact zeros (1.3e-15), and SG-I/L with `weighted_pairs` agrees with the run without to 1e-10 through each
