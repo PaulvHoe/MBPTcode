@@ -279,7 +279,7 @@ def other_hartree(alg, hist):
     step = []                                     # the flags of the new Hartree source and Dyson line
     with collecting(step):
         source = alg.linearized_line(hist.sigmas[1] - hist.sigmas[0]) if line else hist.lines[1]
-        sigma = hist.sigmas[2] - alg.sigma_h(hist.hartree_lines[2]) + alg.sigma_h(source)
+        sigma = _agreed(alg)(hist.sigmas[2] - alg.sigma_h(hist.hartree_lines[2]) + alg.sigma_h(source))
         G2 = alg.dyson(sigma - hist.sigmas[0])
     other = replace(hist, lines=hist.lines[:2] + [G2], sigmas=hist.sigmas[:2] + [sigma],
                     hartree_lines=hist.hartree_lines[:2] + [source], hartree='linearized' if line else 'line',
@@ -293,11 +293,18 @@ def other_hartree(alg, hist):
     return other
 
 
+def _agreed(alg):
+    """What run_cycles and other_hartree do with each self-energy they finish: rank 0's numbers on every rank that shares
+    the run, in place (the backend's agreed, where it has one), so that the ranks end with one self-energy."""
+    return getattr(alg, 'agreed', lambda sigma: sigma)
+
+
 def _run(alg, scheme, start, cycles, lag, hartree, screening='line', targets=None):
     S0 = start_level(alg, start)
     G0 = alg.line0
+    agreed = _agreed(alg)
     hartrees = [alg.sigma_h(G0)]          # hartrees[n]: the Hartree term inside Sigma^(n)
-    hist = CycleHistory(scheme, start, lines=[G0], sigmas=[hartrees[0] + S0(G0)],
+    hist = CycleHistory(scheme, start, lines=[G0], sigmas=[agreed(hartrees[0] + S0(G0))],
                         vertices=[None], screened=[None], hartree_lines=[G0], line_flags=[[]], sigma_flags=[[]])
     route = ROUTE[scheme]
     level_of = gw_level if route == 'gw' else il_level
@@ -344,7 +351,7 @@ def _run(alg, scheme, start, cycles, lag, hartree, screening='line', targets=Non
                     P = alg.polarizability(G, vertex)
                 W = alg.screen(P)
                 sigma = hartrees[n] + alg.sigma_gw(G, W, vertex)
-        hist.sigmas.append(sigma)
+        hist.sigmas.append(agreed(sigma))
         with collecting(hist.line_flags[n]):
             # no Dyson line on a self-energy in target columns alone (NaN in the others)
             hist.lines.append(None if targets is not None and n == cycles else alg.dyson(sigma - hist.sigmas[0]))

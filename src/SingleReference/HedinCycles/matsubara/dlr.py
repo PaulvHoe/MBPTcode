@@ -63,6 +63,10 @@ from src.Base.numerics.constants import (HEDIN_CONFLUENT_PAIR, HEDIN_DLR_EPS, HE
                                          HEDIN_DLR_TAIL_HELD_OUT, HEDIN_DLR_TAIL_PROBES, HEDIN_DLR_WINDOW,
                                          HEDIN_STEPB_CHECK_POINTS, HEDIN_STEPB_FIT_TOL, HEDIN_TRANSFER_SYMMETRY_TOL)
 
+#: the columns of one solve of TailBasis.node_map: as fast as all of them at once (0.14 against 0.17 s for 4e5 columns at
+#: 20 frequencies, 2026-12-22), and at the tail's 20 to 50 frequencies at most 1 MB an array
+NODE_MAP_COLUMNS = 1024
+
 
 def kernel(m, x, beta):
     """K(m, x) = tanh(beta x / 2) / (x - i Omega_m) for the integer transfers m and the real frequencies x, of shape
@@ -242,12 +246,15 @@ class TailBasis:
 
     def node_map(self, tau):
         """The node weights W[q] = sum over the fits of their weight times Bn^-T tau at the fit's nodes, for tau
-        (rank, ...)."""
+        (rank, ...). Solved NODE_MAP_COLUMNS columns at a time: the solve holds two more arrays of its right-hand side's
+        size, and tau is the largest array of a final sum (rank 2 n_fermion N^2 numbers), so that only tau and W are
+        held whole (MatsubaraBackend._final_weight_bytes counts these two)."""
         r = len(self.wl)
         flat = tau.reshape(r, -1)
         W = np.zeros((len(self.nodes), flat.shape[1]), dtype=complex)
         for pos, lu, wt in self.fits:
-            W[pos] += wt * sla.lu_solve(lu, flat)
+            for c in range(0, flat.shape[1], NODE_MAP_COLUMNS):
+                W[pos, c:c + NODE_MAP_COLUMNS] += wt * sla.lu_solve(lu, flat[:, c:c + NODE_MAP_COLUMNS])
         return W.reshape((len(self.nodes),) + tau.shape[1:])
 
     def predict(self, z, m, beta):
@@ -307,7 +314,8 @@ def tail_tau(G, n, M, wl):
             Kj = np.where(far, kernel(dm, wl[j:j + 1], beta)[..., 0], 0.0)
             tau[j] += (Kj @ D).reshape(len(n), N, N)
     if symmetric_grid(n) and line_even(G):
-        tau = 0.5 * (tau + np.conj(tau[:, ::-1]))
+        for row in tau:                                       # one at a time: tau is the largest array of a final sum
+            row[:] = 0.5 * (row + np.conj(row[::-1]))
     return tau
 
 

@@ -219,12 +219,31 @@ the number of transfers, m_vertex + 1, with little left over.
 from src.Base.utils.parallel.mpi_grid import distributed, grid_comm
 from src.SingleReference.HedinCycles import run_cycles
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
+from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle
 
 comm = grid_comm()[0]
 with distributed(comm):                # every rank makes the system from its own SCF, and takes rank 0's
     alg = MatsubaraBackend(system, 'HF', numerics, n_workers=workers)
     hist = run_cycles(alg, 'sg_il', 'HF', 2, targets=targets)    # the same bits on every rank
+    level = quasiparticle(alg, hist, 2, targets[0])              # every rank reads,
+    if comm is None or comm.Get_rank() == 0:
+        print(level.energy, level.flags)                         # and one prints
 ```
+
+Three rules keep the ranks together:
+
+- Build the backend inside the block, where every rank takes rank 0's system, start line and factors. A backend built
+  before it holds the orbitals of its own rank's SCF, and a run on it inside the block raises a ValueError on every rank.
+- Inside the block, make every reading on every rank. `quasiparticle`, `excitations` and `other_hartree` gather the
+  ranks' numerical flags there, so a call on rank 0 alone waits for the others for ever. After the block each rank
+  reads for itself, and one rank can read alone.
+- Take a decision that all ranks follow, such as whether an energy has settled, from rank 0's reading
+  (`mpi_grid.lockstep`). The ranks hold the same self-energies, but CPUs of two types round what is read off them
+  differently.
+
+At the end of each cycle every rank takes rank 0's self-energy, since every rank makes the final sums itself. Where a
+rank's own lies further from it than rounding explains (`HEDIN_RANKS_TOL`, 1e-8 of its largest element), the ranks did
+not make one calculation, and the run raises a RuntimeError on every rank.
 
 Run one rank per node, with one BLAS thread, and without binding: mpirun binds a rank to one core or one socket by
 default, and its workers would share it.
@@ -235,8 +254,9 @@ mpirun --map-by ppr:1:node --bind-to none python run.py
 ```
 
 The workers are forked after MPI has started. They never call MPI and leave without its clean-up. The memory model
-counts a job's share per rank (`SLURM_MEM_PER_NODE` over the tasks of a node), so a node of one rank gets all of it.
-`tests/test_hedin_cycles_ranks_mpi.py` checks such a run against one rank.
+counts a job's share per rank (`SLURM_MEM_PER_NODE` over the tasks of a node) and allows a run 0.6 of it
+(`ALLOCATION_MEMORY_FRACTION`), with one rank a node 0.6 of the node's. The ranks pass or refuse a run together, by the
+least of their allowances. `tests/test_hedin_cycles_ranks_mpi.py` checks such a run against one rank.
 
 A solvent continuum works the same way. `SolventScreening.mean_field`
 converges the solvated SCF through `distributed_mean_field`; the reaction

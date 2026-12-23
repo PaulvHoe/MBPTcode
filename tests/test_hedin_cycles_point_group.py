@@ -88,9 +88,10 @@ MOLECULES = {'Ne': ('Ne 0 0 0', '6-31g'), 'He': ('He 0 0 0', 'cc-pvdz'),
              'H2O': ('O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692', '6-31g'),
              'H2O-sto': ('O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692', 'sto-3g'),
              'N2': ('N 0 0 0; N 0 0 1.0977', '6-31g'), 'N2-sto': ('N 0 0 0; N 0 0 1.0977', 'sto-3g'),
+             'H2-sto': ('H 0 0 0; H 0 0 0.74', 'sto-3g'), 'LiH-sto': ('Li 0 0 0; H 0 0 1.5957', 'sto-3g'),
              'CH4': ('C 0 0 0; H 1.0879 0 0; H -0.3626 1.0257 0; H -0.3626 -0.5128 -0.8883; '
                      'H -0.3626 -0.5128 0.8883', '6-31g')}
-_CACHE = {}
+_CACHE, _SYSTEMS = {}, {}
 
 
 def mean_field(label, symmetry=True):
@@ -102,14 +103,25 @@ def mean_field(label, symmetry=True):
     return _CACHE[label, symmetry]
 
 
+def system_of(label, symmetry=True, spin_adapted=True, ncore=0):
+    """from_pyscf's system of mean_field(label, symmetry), made once. Two calls of from_pyscf need not give the same
+    bits: with frozen orbitals it asks pyscf for a Fock build, whose threads add their parts in whatever order they end,
+    so h can differ in its last digit (GitHub's runs on two threads, 2026-12-22). Runs that a check compares therefore
+    share one system."""
+    key = label, symmetry, spin_adapted, ncore
+    if key not in _SYSTEMS:
+        _SYSTEMS[key] = from_pyscf(mean_field(label, symmetry), label, spin_adapted=spin_adapted, ncore=ncore)
+    return _SYSTEMS[key]
+
+
 def backend(label, symmetry=True, spin_adapted=True, n_workers=1, ncore=0, system=None, **hedin):
     """The backend on the HF start at beta = 30 / gap (pyscf's gap of the label's mean field) and COUNTS, on `system`
-    where one is given (spin_adapted and ncore then unused), else on from_pyscf's system of that mean field."""
+    where one is given (spin_adapted and ncore then unused), else on the one system_of keeps for that mean field."""
     mf = mean_field(label, symmetry)
     nocc = mf.mol.nelectron // 2
     beta = 30.0 / (mf.mo_energy[nocc] - mf.mo_energy[nocc - 1])
     if system is None:
-        system = from_pyscf(mf, label, spin_adapted=spin_adapted, ncore=ncore)
+        system = system_of(label, symmetry, spin_adapted, ncore)
     return MatsubaraBackend(system, 'HF', Numerics(hedin=dict(dict(COUNTS, beta=beta), **hedin)), n_workers=n_workers)
 
 

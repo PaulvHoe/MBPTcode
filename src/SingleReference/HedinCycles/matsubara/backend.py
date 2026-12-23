@@ -52,10 +52,11 @@ One run can be split over MPI ranks, one a node, inside mpi_grid.distributed(com
 rank runs the whole cycle loop on rank 0's settings, system and start line (MatsubaraBackend.__init__), and the ranks
 share the two parts that carry the cost: the tangent engine's transfers (tangents.Tangents._sigma_terms) and the start's
 static vertex in a run with targets (_pair_vertex), each rank over its own forked workers. The sums are the same for any
-number of ranks and workers, bitwise at one BLAS thread on one type of CPU. A run with targets also holds its large
-objects once and small: the start's vertex as its pair density on the pairs that carry weight (PairVertex, with
-Numerics.hedin.weighted_pairs), the vertex-box part of cycle 2's X already met by the self-energy's line (BoxSum), and
-the final sums on the diagonal start line without a four-index map (_diagonal_sigma).
+number of ranks and workers, bitwise at one BLAS thread on one type of CPU, and each cycle's self-energy ends as rank 0's
+on every rank (agreed). A run with targets also holds its large objects once and small: the start's vertex as its pair
+density on the pairs that carry weight (PairVertex, with Numerics.hedin.weighted_pairs), the vertex-box part of cycle
+2's X already met by the self-energy's line (BoxSum), and the final sums on the diagonal start line without a four-index
+map (_diagonal_sigma).
 """
 import collections
 import contextlib
@@ -71,11 +72,11 @@ from src.Base.numerical_flags import collecting, flag, gathered
 from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HEDIN_CONFLUENT_PAIR,
                                          HEDIN_DIAGNOSTICS_MAX_N, HEDIN_DLR_TAIL_FIT_TOL, HEDIN_MAX_MEMORY_MB,
                                          HEDIN_MEMORY_ARRAYS, HEDIN_OFF_AXIS_POLE, HEDIN_PAIR_WEIGHT_CUT,
-                                         HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES, HEDIN_THERMAL_FACTOR,
-                                         HEDIN_THERMAL_TOL)
+                                         HEDIN_RANKS_TOL, HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES,
+                                         HEDIN_THERMAL_FACTOR, HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
-from src.Base.utils.parallel.mpi_grid import (allgather_ranges, contiguous_block, current_comm, distributed, lockstep,
-                                               n_ranks)
+from src.Base.utils.parallel.mpi_grid import (agreement, allgather_ranges, contiguous_block, current_comm, distributed,
+                                               lockstep, n_ranks)
 from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
@@ -189,6 +190,16 @@ FINAL_SUM_CHUNKS = 16
 #: in blocks of the box's frequencies, Tangents._sigma_terms)
 TARGET_BOX_ARRAYS = 3
 
+#: the arrays of N_aux 2 n_vertex N^2 complex numbers that a transfer of a run with targets holds for the tails of its
+#: sums over the boson grid, where no closed boson sums replace them: the perturbed line's tail on the box's frequencies,
+#: and the static vertex times the line's tail at both ends of the grid with one copy in the order of the product
+#: (Tangents._sigma_terms). They reach over all N^2 pairs, whatever the target columns
+TARGET_TAIL_ARRAYS = 4
+
+#: the arrays of 2 n_fermion N^2 complex numbers of cycle 1 that a run with targets keeps through cycle 2: Sigma^(1), the
+#: two partial sums that its recipe holds, and the Dyson line G^(1)
+TARGET_CYCLE1_ARRAYS = 4
+
 #: the tangent arrays (N_aux^2 N n_t complex numbers per boson position) of one block that a transfer of a run with
 #: targets holds: the vertex tangent made, the one kept from the block before it (PerTransfer) and the copy that the
 #: sums over the vertex box reorder, and one more for the margin. H2O/6-31G's measured peak grows by 3.7 blocks per
@@ -244,6 +255,17 @@ def _rank0_start(start):
         None if start.irreps is None else np.array(start.irreps),
         [start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped]])
     start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped = rest
+
+
+def _apart(mine, x):
+    """The largest difference of two arrays relative to x's largest element, with the elements that are NaN in both left
+    out (the columns that a run with targets does not make), and infinite where one of them alone is NaN or a number is
+    infinite."""
+    held = ~np.isnan(x)
+    if not np.array_equal(held, ~np.isnan(mine)) or not (np.isfinite(x[held]).all() and np.isfinite(mine[held]).all()):
+        return float('inf')
+    off = float(np.abs(mine[held] - x[held]).max(initial=0.0))
+    return 0.0 if off == 0 else off / max(float(np.abs(x[held]).max()), np.finfo(float).tiny)
 
 
 class Context:
@@ -498,7 +520,12 @@ class ThreePoint:
         return self.static[ctx.grids.boson_index(m)]
 
     def dyn_at(self, m):
+        """The part on the vertex box at the transfer m, (N_aux, 2 n_vertex, N, N), or None beyond the box and where
+        there is none. Refused where a BoxSum stands for it."""
         g = self.ctx.grids
+        if self.box_sum is not None:
+            raise ValueError('the part of this three-point on the vertex box was met by the line and the bare '
+                             'interaction as it was made (BoxSum), so it is not held')
         if self.dyn is None or abs(m) > g.m_vertex:
             return None
         return self.dyn[m + g.m_vertex]
@@ -744,6 +771,8 @@ class MatsubaraBackend:
             numerics = Numerics(hedin=numerics.section())
         self.numerics = Numerics() if numerics is None else numerics
         self.w_order = w_order
+        # the ranks this backend is built on, which hold rank 0's numbers below: the only ones that may share its runs
+        self._ranks = n_ranks()
         if n_ranks() > 1:
             # one Hamiltonian and one set of grids for one run: each rank's own SCF ends in orbitals of other signs, or
             # rotated among degenerate levels, and a beta taken from its gap differs in the last digits, while the
@@ -786,6 +815,40 @@ class MatsubaraBackend:
             if n_ranks() > 1:                  # one set of nodes: pivoted QR may break near ties another way elsewhere
                 self._closed = lockstep(self._closed)
             self.numerical_flags = gathered(flags + closed_flags)
+
+    def run_comm(self):
+        """(communicator, ranks, this rank) of the ranks that share the work of a run on this backend: those of the
+        enclosing mpi_grid.distributed, and (None, 1, 0) outside one. Refused where several ranks share a run on a
+        backend that was built on another number of them, as one built before the block was entered: each rank then holds
+        the orbitals and grids of its own SCF, and the ranks' parts are not parts of one calculation."""
+        comm = current_comm()
+        if comm is None or comm.Get_size() == 1:
+            return None, 1, 0
+        if comm.Get_size() != self._ranks:
+            raise ValueError(f'{comm.Get_size()} ranks share a run on a backend that was built on {self._ranks}: build '
+                             f'it inside mpi_grid.distributed(comm) too, where every rank takes rank 0\'s system and '
+                             f'start line (docs/parallel.md)')
+        return comm, comm.Get_size(), comm.Get_rank()
+
+    def agreed(self, sigma):
+        """The self-energy sigma of a cycle with rank 0's numbers on every rank that shares the run, written into sigma,
+        which it returns (run_cycles, other_hartree). Every rank makes the final sums, their tails and the Hartree and
+        exchange terms on its own, and CPUs of two types round them differently, so without this the ranks would end
+        with other last digits, which a quasiparticle energy's continuation amplifies. Raises a RuntimeError on every
+        rank where the static or the frequency-dependent part of one differs from rank 0's by more than
+        HEDIN_RANKS_TOL of its largest element: more than rounding, so that the ranks did not make one calculation."""
+        comm, size, _ = self.run_comm()
+        parts = [part for part in (sigma.static, sigma.dyn) if part is not None]
+        if size == 1 or agreement(parts, comm):
+            return sigma
+        mine = [part.copy() for part in parts]
+        lockstep(parts, comm)
+        apart = np.array(comm.allgather(max(_apart(a, b) for a, b in zip(mine, parts))))
+        if apart.max() > HEDIN_RANKS_TOL:
+            raise RuntimeError(f'the ranks of this run disagree: the self-energy of rank {int(apart.argmax())} differs '
+                               f'from rank 0\'s by {apart.max():.1e} of its largest element, above HEDIN_RANKS_TOL = '
+                               f'{HEDIN_RANKS_TOL:g}, so they did not make parts of one calculation')
+        return sigma
 
     def _build_closed_sums(self):
         """The closed boson sums of this backend (dlr.ClosedSums), or None where it sums over the boson grid with
@@ -899,14 +962,16 @@ class MatsubaraBackend:
         vertex box, N_aux n_box N n_t complex numbers TARGET_BOX_ARRAYS times (its sums, its tails, itself, its mirror
         image and what the closing line makes of them), the self-energy tangent's working arrays in n_t columns
         (tangents.sigma_working_bytes, its static map in blocks of the box's frequencies) and the closed sums'
-        (_closed_bytes), or the static direction's pass over the row orbitals after the transfers where that holds more
+        (_closed_bytes) or, without them, the arrays of the tails beyond the boson grid (TARGET_TAIL_ARRAYS of N_aux
+        n_box N^2), or the static direction's pass over the row orbitals after the transfers where that holds more
         (tangents.row_pass_bytes: this rank's m_vertex + 1 transfers, or its share of them). Fixed, for the whole run:
         no pair maps (the start line's solves take its pair weights), the static kernel and the exchange map (N^4 real
         numbers each, and once more while the kernel is made), cycle 1's static vertex, with weighted_pairs as its pair
         density on the |P| pairs at half the boson frequencies, once (PairVertex: 16 N_aux |P| bytes a frequency and 8
         N^2 |P| for the kernel's columns), without them n_b N_aux N^2 for the n_b boson frequencies
         HEDIN_TARGET_VERTEX_COPIES times (the start's L^(1), cycle 1's own solve of it and its X^(1), which Sigma^(1)
-        keeps, and the seed that along_maps stacks). With them the larger of two phases that never meet: the engine's
+        keeps, and the seed that along_maps stacks), and cycle 1's self-energies and Dyson line on the fermion grid
+        (TARGET_CYCLE1_ARRAYS of 2 n_fermion N^2). With them the larger of two phases that never meet: the engine's
         transfers (the static vertex and the static tangents in n_t columns, five of n_b N_aux N n_t, the pass's own
         arrays and the closed sums' summand at the tail's nodes), and a final sum (cycle 1's parts, FINAL_SUM_CHUNKS of
         2 n_fermion N^2, or cycle 2's in n_t columns with the closed sums' node weights, _final_weight_bytes, and two
@@ -927,6 +992,8 @@ class MatsubaraBackend:
         split = 'fractions' in tangents.REORDERINGS
         nus = tangents.static_map_frequencies(self.numerics, N, n_box, nt) if split else n_box
         closed_transfer, closed_fixed = self._closed_bytes(nt, nus)
+        if self.closed_sums() is None:
+            closed_transfer = TARGET_TAIL_ARRAYS * 16 * naux * n_box * N ** 2
         per_transfer = (TARGET_TANGENT_ARRAYS * block * position + triangle + rows + solve
                         + 16 * naux * N * (block * N + TARGET_BOX_ARRAYS * n_box * nt)
                         + tangents.sigma_working_bytes(self.numerics, N, naux, n_box, bosons, nq=nt, blocked=split)
@@ -944,7 +1011,8 @@ class MatsubaraBackend:
         engine = 5 * columns + pass_fixed + closed_fixed - weights
         final = (max(FINAL_SUM_CHUNKS * lines * N, FINAL_SUM_CHUNKS * lines * nt + weights + 2 * columns)
                  + 2 * (16 * N ** 3 * nt + lines * N))
-        fixed = (3 * 8 * N ** 4 + vertex + max(engine, final - 1e6 * per_transfer)) / 1e6
+        fixed = (3 * 8 * N ** 4 + vertex + TARGET_CYCLE1_ARRAYS * lines * N
+                 + max(engine, final - 1e6 * per_transfer)) / 1e6
         box = 3 * (2 * g.m_vertex + 1) * n_box * N * nt * 16 / 1e6
         return per_transfer, fixed, box, float(allocation_max_memory_mb(default=HEDIN_MAX_MEMORY_MB))
 
@@ -1077,15 +1145,24 @@ class MatsubaraBackend:
         cycle-based scheme's (scheme, None for an SG scheme) the inner BSE's (_inner_gmres_bytes). Once a run has
         passed, the model keeps them for this backend's later runs and the workers are counted again. A refusal leaves
         the model as it was. targets: the target columns of a run with targets (run_cycles' targets), whose model is
-        _target_memory_parts, kept for that run alone: the next run without targets counts the whole model again."""
+        _target_memory_parts, kept for that run alone: the next run without targets counts the whole model again. Ranks
+        that share a run (run_comm) pass or refuse it together, by the least of their allowances: on nodes of unlike
+        memory one rank would otherwise refuse alone, and the others would wait for it where a caller goes on after the
+        refusal. Each rank still counts its workers from its own (transfer_workers)."""
         if cycles < 2:
             return
+        comm, size, _ = self.run_comm()
+
+        def least(allowed):
+            return allowed if size == 1 else min(comm.allgather(allowed))
+
+        this_job = 'this job may use' if size == 1 else f'every one of the {size} ranks may use'
         if targets is not None:
             per_transfer, fixed, box, allowed = self._target_memory_parts(len(targets))
-            total = per_transfer + fixed + box
+            total, allowed = per_transfer + fixed + box, least(allowed)
             if total > allowed:
                 raise ValueError(f'{cycles} cycles of {self.system.name!r} in the target columns {list(targets)} would '
-                                 f'hold about {total / 1e3:.3g} GB, above the {allowed / 1e3:.3g} GB this job may use: '
+                                 f'hold about {total / 1e3:.3g} GB, above the {allowed / 1e3:.3g} GB {this_job}: '
                                  f'{per_transfer / 1e3:.3g} GB for one transfer (the vertex tangent in '
                                  f'{len(targets)} columns, its triangle and solve, and its sums), {fixed / 1e3:.3g} GB '
                                  f'fixed (the static kernel and exchange map, {self.ctx.N}^4 each, cycle 1\'s static '
@@ -1106,7 +1183,7 @@ class MatsubaraBackend:
         model_cycles = max(cycles, self._cycles)
         fixed_form3 = self._fixed_form3 or (cycles >= 3 and scheme in ('cb_gw', 'cb_il'))
         per_transfer, pair_maps, box, allowed = self._memory_parts(model_cycles, fixed_form3)
-        total = per_transfer + pair_maps + box
+        total, allowed = per_transfer + pair_maps + box, least(allowed)
         if total > allowed:
             second = (self._second_order_bytes(model_cycles) + self._inner_gmres_bytes(model_cycles, fixed_form3)) / 1e6
             smallest = (HEDIN_MEMORY_ARRAYS * naux ** 2 * N ** 2 * 16
@@ -1115,7 +1192,7 @@ class MatsubaraBackend:
             third = (f', and {second / 1e3:.3g} GB of the second-order tangents of cycle 3 and, at fixed form, its '
                      'inner BSE' if second else '')
             raise ValueError(f'{cycles} cycles of {self.system.name!r} would hold about {total / 1e3:.3g} GB, above the '
-                             f'{allowed / 1e3:.3g} GB this job may use: {per_transfer / 1e3:.3g} GB for one transfer '
+                             f'{allowed / 1e3:.3g} GB {this_job}: {per_transfer / 1e3:.3g} GB for one transfer '
                              f'({HEDIN_MEMORY_ARRAYS} tangent arrays of one block of boson frequencies x {naux}^2 '
                              f'Coulomb factors x {N}^2 orbitals, and its sums on the vertex box{third}), '
                              f'{pair_maps / 1e3:.3g} '
@@ -1131,7 +1208,9 @@ class MatsubaraBackend:
         """Refuse, before any work, the cycles whose tangents the engine does not have: every scheme runs up to cycle 3.
         Cycle 4 differentiates cycle 3's objects: along the map (the SG schemes) a third order with second-order
         tangents of objects on G^(1), at fixed form (the cycle-based schemes) the kernel of a kernel of a kernel. The
-        run's cycles decide whether it takes the closed boson sums (closed_sums)."""
+        run's cycles decide whether it takes the closed boson sums (closed_sums). Ranks that share the run must share
+        its backend's build too (run_comm)."""
+        self.run_comm()
         if cycles > 3:
             raise NotImplementedError(f'the Matsubara backend runs {scheme!r} up to cycle 3: cycle 4 differentiates '
                                       'the objects of cycle 3 (along-map results, or kernels of kernels at fixed form), '
@@ -1267,8 +1346,7 @@ class MatsubaraBackend:
         blocks = [(p, KP[np.ix_(P[p], p)]) for p in parts]
         rhs = ctx.B.reshape(naux, N * N)[:, P].T
         F = F[:, P]
-        comm = current_comm()
-        size, rank = (1, 0) if comm is None else (comm.Get_size(), comm.Get_rank())
+        comm, size, rank = self.run_comm()
         shares = [contiguous_block(len(F), r, size) for r in range(size)]
         first, end = shares[rank]
         S = shared_or_private(self, end - first)((len(F), len(P), naux), dtype=complex)
@@ -1456,8 +1534,9 @@ class MatsubaraBackend:
 
         Every route reads the closure term of Sigma^(n) (sigma_gw or sigma_il), the one such term among its sums,
         so it serves other_hartree's histories too, whose cycle 2 shares its screening with the run they come
-        from. Refused: n outside 1 .. the run's cycles, a self-energy without one closure term, and a Gamma/W closure
-        term whose screening was not built by screen."""
+        from. Refused: n outside 1 .. the run's cycles, a self-energy without one closure term, a Gamma/W closure
+        term whose screening was not built by screen, and the last cycle of a run with targets, whose tangent along the
+        map holds the target columns alone (its cycle 1 is that of the run without them)."""
         closure = self._closure(hist, n, 'density_response')
         ctx = self.ctx
         if closure.recipe[0] == 'sigma_gw':
@@ -1471,6 +1550,10 @@ class MatsubaraBackend:
             legs = X.recipe[2]
             P = self.polarizability(legs.line, legs.vertex)
             return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
+        if X.cols is not None:
+            raise ValueError(f'density_response: cycle {n} of this run holds its tangent along the map in the target '
+                             f'columns {[int(q) for q in X.cols]} alone, and the response reads every column: run the '
+                             f'cycles without targets')
         vertex = self._map_vertex(hist, G, X.recipe[1], X, X.recipe[2])
         P = self.polarizability(G, vertex)
         return Boson(ctx, 'chi', P.data, ('density_response', hist, n))
@@ -1711,7 +1794,7 @@ class MatsubaraBackend:
             out -= apply_sandwich(sandwich(C, X), Gm if p is None else Gm + W[p])     # sum_Q C^Q G(nu + Omega) X^Q
             if probes is not None:
                 probes[i] = check.probe(C, X, cols)
-            d = vertex.dyn_at(m)
+            d = None if vertex.box_sum is not None else vertex.dyn_at(m)
             if d is not None:
                 out[box] -= ((C[:, None] @ Gm[box][None]) @ d).sum(axis=0)
 
@@ -1748,8 +1831,8 @@ class MatsubaraBackend:
     def _sum_transfers(self, count, shape, add):
         """The sum of `count` tasks' parts of a final sum, add(i, out) adding task i's to out (an array of `shape`): in
         FINAL_SUM_CHUNKS fixed ranges over the workers (tangents.run_ranges), each summed on its own and then added in
-        order, so that the sum has the same bits for any number of workers. Every rank makes it, and takes rank 0's
-        where two disagree."""
+        order, so that the sum has the same bits for any number of workers. Every rank makes it, and the self-energy of
+        the cycle then takes rank 0's numbers (agreed)."""
         from src.SingleReference.HedinCycles.matsubara.tangents import run_ranges
         chunks = min(FINAL_SUM_CHUNKS, count)
         ranges = np.linspace(0, count, chunks + 1).round().astype(int)
@@ -1764,7 +1847,7 @@ class MatsubaraBackend:
         out = np.zeros(shape, dtype=complex)
         for part in parts[:chunks]:
             out += part
-        return lockstep(out, check=True)
+        return out
 
     def _check_tail(self, check):
         """Record the held-out residual of a final sum's DLR tail (dlr.TailResidual) and flag one above its bar."""

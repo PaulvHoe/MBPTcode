@@ -174,8 +174,9 @@ def check_continuation_option():
     """Numerics.hedin.qp_continuation picks the fit: the default gives the root of the AAA fit as ADA job 1273616
     built it (relative tolerance AAA_RTOL, at most half the points as support points) and 'pade' that of the
     Thiele-Pade fit, each built here through the same lowest points, on SG-I/L's cycle 2 of H2/STO-3G from 'HF',
-    where the two fits' roots differ by more than 1e-7 Ha (on cycle 1 they are equal to the last bit). An unknown
-    fit and a grid of 3 Matsubara points with nu > 0 (the half fit would hold one) are refused."""
+    where the two fits' roots differ by more than 1e-9 Ha (by 7e-6 on the workstation and 5.8e-8 on one of GitHub's
+    machines, as the last digits of Sigma^(2) decide, and on cycle 1 not at all). An unknown fit and a grid of 3
+    Matsubara points with nu > 0 (the half fit would hold one) are refused."""
     mol = molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G')
     ok = True
     fits = {'aaa': lambda z, f: AAAFit(z, f, rtol=AAA_RTOL, max_terms=len(z) // 2), 'pade': PadeFit}
@@ -192,7 +193,7 @@ def check_continuation_option():
             vals = d_sigma.dyn[n + g.n_fermion, p, p]
             w = qp_module._solve(a, fits[kind](z, vals))[0]
             other = qp_module._solve(a, fits['pade' if kind == 'aaa' else 'aaa'](z, vals))[0]
-            ok &= check(q.energy == w and abs(w - other) > 1e-7,
+            ok &= check(q.energy == w and abs(w - other) > 1e-9,
                         f"qp_continuation = {kind!r}{' (the default)' if kind == 'aaa' else ''}: orbital {p} has the "
                         f'root of that fit through the lowest {len(n)} points, apart from the other fit\'s',
                         f'{q.energy:.10f} against {w:.10f} Ha, the other fit {other - w:+.1e} Ha away, flags '

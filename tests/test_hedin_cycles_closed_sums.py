@@ -58,7 +58,12 @@ gap with the counts 165,14,M,14 (the fermion grid to 80 Ha, the vertex box twice
    double there. And Sigma^(2) with the closed sums against the switch off at 4 and 8 times the boson grid with a
    Richardson step: SG-I/L on the model and SG-Gamma/W on the dimer with two unlike sites, each to OFF_AXIS_TOL, where
    real poles alone (start_off_axis_poles returning none) miss by more than OFF_AXIS_MISS. The grid check sees the
-   poles: a basis without their columns fails it.
+   poles: a basis without their columns fails it. Those poles lie 4.4 and more boson spacings from the axis, where F2, BN
+   and C2 have theirs at 1.3 to 2.4 spacings. The model at beta = 20 / Ha has them at 1.7: there SG-I/L's Sigma^(2) does
+   not move with the boson grid to NEAR_POLE_TOL, and real poles alone miss it by more than NEAR_POLE_MISS. SG-I/L's
+   cycle 2 on the model gives the plain run's Sigma^(2) to PATHS_TOL in a target column, on the pairs that carry weight
+   (two of its four) and in the blocks of its two irreps, and with one of its three factors cut it does not move with the
+   boson grid to PATHS_TOL, where the poles of the whole kernel would miss it by more than NEAR_POLE_MISS.
 
 Run: python tests/test_hedin_cycles_closed_sums.py (about 35 s on one BLAS thread, two forked workers for a second),
 or under pytest.
@@ -123,6 +128,12 @@ SIGMA2_GRID_TOL = dict(sg_il=1e-9, sg_gw=1e-5)
 #: Richardson limit itself is no better), and what real poles alone miss by at least (measured 4.5e-2 and 4.7e-4)
 OFF_AXIS_TOL = 5e-6
 OFF_AXIS_MISS = 5e-5
+#: the same with the poles 1.7 boson spacings from the axis, at m_boson 96 against 192 (measured 9.9e-14), and what real
+#: poles alone miss by at least there (measured 1.0e-9 at 96)
+NEAR_POLE_TOL = 1e-11
+NEAR_POLE_MISS = 1e-10
+#: the same start's Sigma^(2) through the other paths of a run against the plain one, relative to its largest value
+PATHS_TOL = 1e-10
 #: the tangent at O = 0 on the two-level model against central finite differences at eta = 1e-6, relative (measured 2.1e-9
 #: with the closed sums and 1.5e-9 without them, the difference's own error, 1.3e-7 at eta = 1e-5, and 2.2e-4 with
 #: real poles alone)
@@ -554,27 +565,32 @@ def mp_off_axis_sum(lam, t, n, xi, beta, order):
     return beta / 2 * (1j * d / spacing) ** order / (1j * spacing) * total
 
 
-def two_level(mix, spin=2):
+def two_level(mix, spin=2, irreps=None, upper=3.5):
     """Two orbitals i and a with two electrons: h_a - h_i = 0.3, h_ia = mix, (ii|ii) = 3, (aa|aa) = 3.5, (ii|aa) = 2 and
     (ia|ia) = 0.5 Ha. With mix = 0 the Hartree-Fock gap is D = 0.3 + 2 * 2 - 0.5 - 3 = 0.8, the singlet's TDHF matrices
     A - B = D - 2 + 0.5 = -0.7 and A + B = D - 2 + 3 * 0.5 = 0.3 have opposite signs, so that its energies are
-    +-i sqrt(0.21), and those of the exchange ladder, A - B = -0.7 and A + B = D - 2 - 0.5 = -1.7, stay real."""
-    L = np.linalg.cholesky(np.array([[3.0, 2.0], [2.0, 3.5]]))
+    +-i sqrt(0.21), and those of the exchange ladder, A - B = -0.7 and A + B = D - 2 - 0.5 = -1.7, stay real. irreps: the
+    two orbitals' irreps, which mix = 0 allows. upper: another (aa|aa), which none of these numbers holds. At 1.35 the
+    smallest of the three factors has 0.3 % of the largest one's norm squared."""
+    L = np.linalg.cholesky(np.array([[3.0, 2.0], [2.0, upper]]))
     B = np.array([np.diag(L[:, 0]), np.diag(L[:, 1]), np.sqrt(0.5) * np.array([[0.0, 1.0], [1.0, 0.0]])])
     h = np.array([[0.0, mix], [mix, 0.3]])
-    return System(h, B, 2, 'two levels', spin=2) if spin == 2 else spin_orbital(h, B, 2, 'two levels')
+    if spin == 2:
+        return System(h, B, 2, 'two levels', spin=2, irreps=irreps)
+    return spin_orbital(h, B, 2, 'two levels')
 
 
-def unstable_backend(name, m_boson, closed=True, spin=2, mix=0.1):
-    """The two-level model at beta = 60 / Ha ('levels') or the dimer at U = 3t, site energies +-0.3 t and beta = 20 / t
-    ('dimer')."""
+def unstable_backend(name, m_boson, closed=True, spin=2, mix=0.1, beta=60.0, irreps=None, upper=3.5, **hedin):
+    """The two-level model at beta = 60 / Ha unless one is given ('levels') or the dimer at U = 3t, site energies +-0.3 t
+    and beta = 20 / t ('dimer'). hedin: more of Numerics.hedin's fields."""
     if name == 'levels':
-        system, grids = two_level(mix, spin), dict(beta=60.0, n_fermion=200, n_vertex=13, m_vertex=13)
+        system = two_level(mix, spin, irreps, upper)
+        grids = dict(beta=beta, n_fermion=200, n_vertex=13, m_vertex=13)
     else:
         system = hubbard_dimer(t=1.0, U=3.0, eps=(0.3, -0.3), spin_adapted=spin == 2)
         grids = dict(beta=20.0, n_fermion=240, n_vertex=14, m_vertex=14)
-    return MatsubaraBackend(system, 'HF', Numerics(hedin=dict(grids, m_boson=m_boson, closed_boson_sums=closed)),
-                            n_workers=1)
+    hedin = dict(grids, m_boson=m_boson, closed_boson_sums=closed, **hedin)
+    return MatsubaraBackend(system, 'HF', Numerics(hedin=hedin), n_workers=1)
 
 
 def without_off_axis_poles(call):
@@ -642,6 +658,47 @@ def check_unstable_start():
                     f'Sigma^(2) of {scheme} on the {name} with the start\'s poles in step B against the switch off at '
                     f'm_boson {4 * M} and {8 * M} with a Richardson step', f'{rel(ours, limit):.1e}, with real poles alone '
                     f'{rel(real, limit):.1e}')
+
+    def near(m):
+        alg = unstable_backend('levels', m, beta=20.0)
+        out = run_cycles(alg, 'sg_il', 'HF', 2).sigmas[2].at_grid()
+        assert alg.closed_sums() is not None
+        return out, np.abs(alg.start_off_axis_poles().imag).max(initial=0.0) * 20.0 / (2 * np.pi)
+    (fine, spacings), (ours, _) = near(192), near(96)
+    real = without_off_axis_poles(lambda: near(96)[0])
+    ok &= check(1.3 < spacings < 2.4 and rel(ours, fine) <= NEAR_POLE_TOL and rel(real, fine) > NEAR_POLE_MISS,
+                f'poles {spacings:.2f} boson spacings from the axis: Sigma^(2) of sg_il on the levels at m_boson 96 '
+                f'against 192', f'{rel(ours, fine):.1e}, with real poles alone {rel(real, fine):.1e}')
+
+    def path(m, targets=None, **kwargs):
+        alg = unstable_backend('levels', m, mix=0.0, **kwargs)
+        out = run_cycles(alg, 'sg_il', 'HF', 2, targets=targets).sigmas[2].at_grid()
+        assert alg.closed_sums() is not None and len(alg.closed_sums().poles)
+        return out if targets is None else out[..., list(targets)], alg
+    # at beta = 80 the pairs (i, i) and (a, a) weigh less than HEDIN_PAIR_WEIGHT_CUT of the others
+    plain = path(90, beta=80.0)[0]
+    paths = {'a target column': path(90, (0,), beta=80.0),
+             'the pairs that carry weight': path(90, (0,), beta=80.0, weighted_pairs=True),
+             'the blocks of two irreps': path(90, beta=80.0, irreps=[0, 1])}
+    errors = {k: rel(out, plain[..., :out.shape[-1]]) for k, (out, _) in paths.items()}
+    pairs = paths['the pairs that carry weight'][1]._weighted_pair_count()
+    ok &= check(max(errors.values()) <= PATHS_TOL and pairs == 2
+                and paths['the blocks of two irreps'][1].pair_blocks_info['blocked'] > 0,
+                'Sigma^(2) of sg_il on an unstable start through the other paths of a run against the plain one',
+                ', '.join(f'{e:.1e} ({k})' for k, e in errors.items()) + f', {pairs} of 4 pairs')
+    cut = dict(beta=30.0, upper=1.35, factor_cut=1e-2)
+    (few, alg), (more, _) = path(67, **cut), path(134, **cut)
+    whole = unstable_backend('levels', 67, mix=0.0, beta=30.0, upper=1.35).start_off_axis_poles()
+    keep = MatsubaraBackend.start_off_axis_poles
+    MatsubaraBackend.start_off_axis_poles = lambda self: whole
+    try:
+        other = path(67, **cut)[0]
+    finally:
+        MatsubaraBackend.start_off_axis_poles = keep
+    ok &= check(alg.ctx.naux == 2 and len(alg.ctx.B_hf) == 3 and rel(few, more) <= PATHS_TOL
+                and rel(other, more) > NEAR_POLE_MISS,
+                'and with one of three factors cut, at m_boson 67 against 134',
+                f'{rel(few, more):.1e}, with the poles of all three factors {rel(other, more):.1e}')
     sums = levels.closed_sums()
     bare = dlr.StepBBasis(5, 'S3', sums.mb, sums.beta, sums.freqs)
     bare.poles = sums.poles

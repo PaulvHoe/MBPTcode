@@ -4646,6 +4646,14 @@ HEDIN_STEPB_CHECK_POINTS = 8
 # (1e-11 to 4e-9). F2, BN and C2 in 6-31+G* at beta = 30 / gap have their furthest poles, the exchange ladder's, at
 # m* = 1.3, 2.1 and 2.4.
 HEDIN_OFF_AXIS_POLE = 0.1
+# HEDIN_RANKS_TOL: how far the self-energy that one MPI rank finished may lie from rank 0's, relative to its largest
+# element, before a run shared by the ranks is refused (MatsubaraBackend.agreed). Below it the ranks take rank 0's.
+# Ranks that make parts of one calculation differ by rounding alone, which the closed boson sums amplify the most
+# (2026-12-22): factors changed in their last digit move SG-I/L's Sigma^(2) by up to 1.3e-12 (H2O/STO-3G), and two orders
+# of the same sums gave SG-Gamma/W's Sigma^(2) up to 4.8e-12 apart (N2/STO-3G, two frozen orbitals, factor cut 1e-3).
+# Ranks that hold orbitals of other signs differ by order one. 1e-8 leaves a factor 2000 above the rounding for larger
+# molecules and for starts near an instability.
+HEDIN_RANKS_TOL = 1e-8
 # HEDIN_DLR_TAIL_FIT_TOL, HEDIN_DLR_TAIL_HELD_OUT, HEDIN_DLR_TAIL_PROBES: the held-out residual of the final sums' DLR
 # tail (dlr.TailResidual): the summand beyond the vertex box seen through HEDIN_DLR_TAIL_PROBES fixed rank-one probes,
 # fitted at the tail's nodes and compared at the other transfers beyond the box, of which a grid must leave at least

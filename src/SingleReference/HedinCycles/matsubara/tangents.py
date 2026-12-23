@@ -92,8 +92,7 @@ from src.Base.numerics.constants import HEDIN_CONFLUENT as _CONFLUENT
 from src.Base.numerics.constants import HEDIN_CONFLUENT_BETA
 from src.Base.numerics.constants import HEDIN_PARTIAL_FRACTION_GAP, HEDIN_TILE_GB, HEDIN_TRANSFER_SYMMETRY_TOL
 from src.Base.numerics.constants import HEDIN_PAIR_WEIGHT_CUT
-from src.Base.utils.parallel.mpi_grid import (allgather_ranges, contiguous_block, current_comm, distributed,
-                                               lockstep)
+from src.Base.utils.parallel.mpi_grid import allgather_ranges, contiguous_block, distributed, lockstep
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded, row_map
 
@@ -803,6 +802,7 @@ class Tangents:
         if (kept is not None and kept[0] is t and kept[1] == key and kept[2].shape == vertex_static.shape
                 and np.array_equal(kept[2], vertex_static)):
             return kept[3]
+        kept = None                           # dropped before the next one is built, so that two are never held
         out = compute()
         out.flags.writeable = False
         parts.shared = (t, key, vertex_static, out)
@@ -1350,7 +1350,8 @@ class Tangents:
 
         Inside mpi_grid.distributed(comm) each rank computes a contiguous share of those transfers over its own workers,
         and every rank ends with every rank's rows, moved verbatim (allgather_ranges): one run over several nodes, one
-        rank a node, the same bits for any number of ranks where their inputs are (the backend locksteps the start).
+        rank a node, the same bits for any number of ranks where their inputs are (the backend locksteps the start, and
+        run_comm refuses one that was built outside the ranks' block).
         With a closing line (the engine's, in target columns) a transfer's part is met by that line and the bare
         interaction before it is dropped, and the result is that sum (BoxSum) in place of the part itself.
 
@@ -1438,8 +1439,7 @@ class Tangents:
             return 1.0 / (iv[:, None, :] - x[None, :, None])
 
         self.mirrored = self._mirrored(G, None if coupling is None else C, gam, tG, Xd, vertex)
-        comm = current_comm()
-        size, rank = (1, 0) if comm is None else (comm.Get_size(), comm.Get_rank())
+        comm, size, rank = self.backend.run_comm()
         if size > 1:                          # the ranks' shares follow from it: every rank takes rank 0's verdict
             self.mirrored = lockstep(self.mirrored)
         ks = [k for k, m in enumerate(self.transfers) if m >= 0] if self.mirrored else list(range(len(self.transfers)))

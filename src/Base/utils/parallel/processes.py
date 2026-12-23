@@ -13,13 +13,14 @@ serial call makes, so the results are the same bits at every count where BLAS ru
 and in the serial call alike: the caller holds it for the children (`threads.blas_single_threaded`), and a serial
 run of the same tasks is bitwise the forked one only at one BLAS thread too. A named numerical flag raised in a child
 (`numerical_flags.flag`, which warns in the child) is handed back and recorded in the caller's `collecting` block
-(`numerical_flags.record`), as the worker threads of `threads.row_map` raise into it. A child that raises makes
-`fork_ranges` raise RuntimeError, with the child's traceback and the tasks of its range, after every child has
-ended, so the caller sees a RuntimeError where a serial loop would raise the task's own exception. If the parent
-itself fails while its children run (a pipe or fork that fails partway, an interrupt or an error while it waits),
-it kills and reaps the children it started before the error goes on, and on Linux the kernel kills a child whose
-parent dies (PR_SET_PDEATHSIG), so no worker outlives its call. Where fork does not exist (`fork_available`),
-callers use threads.
+(`numerical_flags.record`), as the worker threads of `threads.row_map` raise into it. A child that raises, or that a
+signal kills (the kernel's, when a node runs out of memory), makes `fork_ranges` raise RuntimeError, with the child's
+traceback and the tasks of its range, so the caller sees a RuntimeError where a serial loop would raise the task's own
+exception. It raises as soon as that child has ended: the children still at work are killed and reaped first, since
+their ranges can take hours and their results are lost with the call. If the parent itself fails while its children
+run (a pipe or fork that fails partway, an interrupt or an error while it waits), it kills and reaps the children it
+started before the error goes on, and on Linux the kernel kills a child whose parent dies (PR_SET_PDEATHSIG), so no
+worker outlives its call. Where fork does not exist (`fork_available`), callers use threads.
 
 The children leave by os._exit, so they run no atexit handler and flush no buffer the parent still holds, and the
 parent flushes stdout and stderr before it forks, so nothing it printed is written twice. A child inherits the
@@ -30,6 +31,7 @@ import ctypes
 import json
 import mmap
 import os
+import selectors
 import signal
 import sys
 import traceback
@@ -99,14 +101,27 @@ def _child(fn, i0, i1, read_end, write_end, parent):
         os._exit(code)
 
 
-def _read_all(fd):
-    """Everything written to the pipe's read end fd until its writer closes it."""
-    data = b''
-    while True:
-        chunk = os.read(fd, 65536)
-        if not chunk:
-            return data
-        data += chunk
+def _wait(running):
+    """The reports (range, wait status, what it wrote down its pipe) of the children in `running`, each child reaped and
+    taken off the list as it ends, in whatever order they end, until all have ended or one has failed. After a failure
+    the list holds those still at work."""
+    reports, data = [], {read_end: b'' for _, read_end, _ in running}
+    with selectors.DefaultSelector() as selector:
+        for child in running:
+            selector.register(child[1], selectors.EVENT_READ, child)
+        while running and not any(status for _, status, _ in reports):
+            for key, _ in selector.select():
+                pid, read_end, span = child = key.data
+                chunk = os.read(read_end, 65536)
+                if chunk:
+                    data[read_end] += chunk
+                    continue
+                selector.unregister(read_end)      # its end of the pipe is closed: the child has ended, or is leaving
+                _, status = os.waitpid(pid, 0)
+                running.remove(child)
+                os.close(read_end)
+                reports.append((span, status, data.pop(read_end)))
+    return reports
 
 
 def _status_text(status):
@@ -137,15 +152,15 @@ def _stop(running):
 def fork_ranges(fn, count, workers, name=None):
     """fn(i0, i1) for contiguous ranges of range(count), one forked child per range (at most `workers`), and wait for
     all of them. The named flags the children raised are recorded in the caller's `collecting` block. Raises
-    RuntimeError with the first failed child's traceback (or how it died), naming the tasks of its range by name(i)
-    ('task i' when name is None), once every child has ended. If the parent fails while children run, it kills and
-    reaps them before the error goes on."""
+    RuntimeError as soon as a child fails, with its traceback (or how it died), naming the tasks of its range by name(i)
+    ('task i' when name is None). The children still at work then, or when the parent itself fails, are killed and
+    reaped before the error goes on."""
     name = name or (lambda i: f'task {i}')
     parent = os.getpid()
     running = []                                   # (pid, read end, range) of the children not yet reaped
-    reports = []
+    ranges = contiguous_ranges(count, workers)
     try:
-        for i0, i1 in contiguous_ranges(count, workers):
+        for i0, i1 in ranges:
             sys.stdout.flush()
             sys.stderr.flush()
             read_end, write_end = os.pipe()
@@ -159,18 +174,11 @@ def fork_ranges(fn, count, workers, name=None):
                 _child(fn, i0, i1, read_end, write_end, parent)
             os.close(write_end)
             running.append((pid, read_end, (i0, i1)))
-        while running:
-            pid, read_end, span = running[0]
-            data = _read_all(read_end)
-            _, status = os.waitpid(pid, 0)
-            running.pop(0)
-            os.close(read_end)
-            reports.append((span, status, data))
-    except BaseException:
-        _stop(running)
-        raise
+        reports = _wait(running)
+    finally:
+        _stop(running)                             # none, unless a child or this process failed
     failures = []
-    for (i0, i1), status, data in reports:
+    for (i0, i1), status, data in sorted(reports):
         try:
             report = json.loads(data.decode(errors='replace')) if data else {}
         except ValueError:
@@ -180,4 +188,5 @@ def fork_ranges(fn, count, workers, name=None):
             tasks = name(i0) if i1 - i0 == 1 else f'{name(i0)} to {name(i1 - 1)}'
             failures.append(f'{tasks}: ' + (report.get('traceback') or _status_text(status)))
     if failures:
-        raise RuntimeError(f'{len(failures)} of {len(reports)} forked workers failed. The first:\n{failures[0]}')
+        stopped = f', and {len(running)} still at work were stopped' if running else ''
+        raise RuntimeError(f'{len(failures)} of {len(ranges)} forked workers failed{stopped}. The first:\n{failures[0]}')

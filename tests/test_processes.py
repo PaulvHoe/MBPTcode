@@ -8,10 +8,11 @@ because its threads stop gaining at about two. What the module must hold, checke
 2. fork_ranges with shared_zeros: children that write their rows of a shared array (each row a few matrix products
    of its own) give the parent exactly the rows a serial loop makes, bitwise, at 1, 2 and 3 workers, with BLAS at
    one thread in both (threads.blas_single_threaded, as the engine holds it).
-3. A child that raises, in the first of three ranges: fork_ranges raises RuntimeError naming how many children
-   failed, carrying the child's traceback and naming the tasks of its range (by `name`), and only after every child
-   has ended: the later ranges' rows are written. A child killed by a signal is reported as such ('killed by signal
-   9'), not by its raw wait status.
+3. A child that raises, in each of three ranges in turn, beside two that would sleep 60 s: fork_ranges raises
+   RuntimeError within seconds, naming how many children failed, carrying the child's traceback and naming the tasks of
+   its range (by `name`), and the two sleepers are killed and reaped. A child killed by a signal is reported as such
+   ('killed by signal 9'), not by its raw wait status. A child that fails after the others have ended leaves their rows
+   in the shared array.
 4. Named numerical flags raised in a child (numerical_flags.flag) reach the caller's collecting block, one entry per
    child that raised it, as a worker thread's do.
 5. A parent that fails while its children run (here a fork that fails at the second child) kills and reaps the
@@ -74,25 +75,55 @@ def check_shared_rows():
                  f'1, 2, 3 workers: {same}')
 
 
-def check_failure():
-    count = 6
-    out = shared_zeros((count,), dtype=float)
-
-    def fill(i0, i1):
-        for i in range(i0, i1):
-            if i == 0:
-                raise ValueError('task zero refuses')
-            time.sleep(0.2)                            # the later children end after the failed one
-            out[i] = i + 1.0
+def alive(pid):
+    """Whether the process exists, a child that ended and was not reaped included."""
     try:
-        fork_ranges(fill, count, 3, name=lambda i: f'item {i}')
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def check_failure():
+    ok = True
+    for failing in range(3):
+        pids = shared_zeros((3,), dtype=np.int64)
+
+        def work(i0, i1):
+            pids[i0 // 2] = os.getpid()
+            if i0 // 2 == failing:
+                while not pids.all():                  # until the other two are at work
+                    time.sleep(0.01)
+                raise ValueError(f'range {failing} refuses')
+            time.sleep(60)
+        t0 = time.time()
+        try:
+            fork_ranges(work, 6, 3, name=lambda i: f'item {i}')
+            raised = ''
+        except RuntimeError as err:
+            raised = str(err)
+        seconds, left = time.time() - t0, [int(pid) for pid in pids if alive(int(pid))]
+        ok &= check('1 of 3 forked workers failed' in raised and f'range {failing} refuses' in raised
+                    and f'item {2 * failing} to item {2 * failing + 1}' in raised and '2 still at work' in raised
+                    and seconds < 20 and not left,
+                    f'a child that raises in range {failing} beside two that sleep: fork_ranges raises at once with its '
+                    f"traceback and its tasks' names, and leaves no child", f'{seconds:.1f} s, left {left}')
+
+    out = shared_zeros((4,), dtype=float)
+
+    def last(i0, i1):
+        if i0 == 0:
+            time.sleep(0.5)                            # the other child has ended by then
+            raise ValueError('task zero refuses')
+        out[i0:i1] = 1
+    try:
+        fork_ranges(last, 4, 2)
         raised = ''
     except RuntimeError as err:
         raised = str(err)
-    ok = check('1 of 3 forked workers failed' in raised and 'task zero refuses' in raised and 'item 0 to item 1' in raised
-               and list(out) == [0.0, 0.0, 3.0, 4.0, 5.0, 6.0],
-               "a child that raises in the first range makes fork_ranges raise with its traceback and its tasks' names, "
-               "after the later ranges' rows are written", f'{list(out)}')
+    ok &= check('1 of 2 forked workers failed. The first' in raised and list(out) == [0, 0, 1, 1],
+                'a child that fails last: the rows of the one before it are written, and none is stopped',
+                f'{list(out)}')
 
     def killed(i0, i1):
         if i0 == 0:
