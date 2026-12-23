@@ -22,7 +22,7 @@ the occupied ones, and both have poles that do not reach the orbitals.
 | 4. Against the dense paths on the same cycle: chi^(2) at w = 0.7i and 0.31 = the bubble form with the whole sandwich L^T H R, the pole lists of the HOMO and the LUMO = Sigma^(2)_c's body form at three points, and route C's closures (`_closed`), those of three points by the resolvent and those of all bright poles, = the sums over the rows of the dense vertex, which vanish on the columns left out (N2, CO). The same lists of LiH with the pairs E_m - w_nu = D_k within 0.02 Ha kept whole (124 pair terms, 48 of them with two bosons) | 2e-14 | 1e-11 |
 | 5. Against one block, the same factors without irreps: the roots and Z of the HOMO and the LUMO by the pole list and by route C, and route C's element at two points, one with subtracted poles (N2, CO) | 1e-14 Ha, 7e-9 (Z), 2.4e-12 | 1e-11 Ha, 1e-7, 1e-10 |
 | 6. The pole list holds the combinations that symmetry allows and no other: its length counted from the irreps of the poles and of the excitations (N2, CO) | equal | equal |
-| 7. Spin orbitals, whose labels hold the spin as one more bit: the HOMO's and the LUMO's pole lists and route C's elements = those in spatial orbitals (LiH) | 6e-14 | 1e-11 |
+| 7. Spin orbitals, whose labels hold the spin as one more bit: the HOMO's and the LUMO's pole lists and route C's elements = those in spatial orbitals (LiH) | 2e-14, 9e-12 (the noise of chi^(2) by resolvents, 1.2e-11 on GitHub's machines) | 1e-11, 1e-10 |
 | 8. Two forked workers = one, bitwise: the eigenvectors, chi^(2), the HOMO's pole list and route C's element (N2) | equal | equal |
 """
 import os
@@ -309,14 +309,14 @@ def check_spin(starts):
     spatial, spin = SGILCycle2(starts[name]), SGILCycle2(start_of(name, spin_adapted=False))
     ok = spin.s == 1 and spin.n == 2 * spatial.n and max(spin.irreps) > 7
     routes = [SGGWContour.from_cycle(c2, grid=GRID) for c2 in (spatial, spin)]
-    errs = []
+    lists, elements = [], []
     for p in frontier(spatial):
         for q in (2 * p, 2 * p + 1):                                # the two spins of p, their levels equal
-            errs += [rel(list_at(spin.sigma_c_diagonal(q), POINTS), list_at(spatial.sigma_c_diagonal(p), POINTS)),
-                     abs(routes[1].sigma_c_at(q, POINTS[0]) / routes[0].sigma_c_at(p, POINTS[0]) - 1)]
-    return check(ok and max(errs) < PATH_TOL,
+            lists.append(rel(list_at(spin.sigma_c_diagonal(q), POINTS), list_at(spatial.sigma_c_diagonal(p), POINTS)))
+            elements.append(abs(routes[1].sigma_c_at(q, POINTS[0]) / routes[0].sigma_c_at(p, POINTS[0]) - 1))
+    return check(ok and max(lists) < PATH_TOL and max(elements) < RESOLVENT_TOL,
                  f'{name} in spin orbitals = in spatial ones: the HOMO\'s and the LUMO\'s pole lists and route C\'s '
-                 'elements', f'{max(errs):.1e}')
+                 'elements', f'{max(lists):.1e}, {max(elements):.1e}')
 
 
 def check_forks(starts):

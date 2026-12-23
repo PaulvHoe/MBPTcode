@@ -50,6 +50,7 @@ from test_hedin_closed_forms_levers import with_module  # noqa: E402
 from test_hedin_cycles_matsubara import check  # noqa: E402
 from src.Base.numerics.constants import CLOSED_FORMS_Z_MAX, HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN  # noqa: E402
 from src.Base.numerics.numerics import Numerics  # noqa: E402
+from src.Base.utils.parallel.threads import blas_single_threaded  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms import SGILCycle2, Start, realaxis  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms import sg_il_cycle2 as module  # noqa: E402
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf  # noqa: E402
@@ -233,12 +234,15 @@ def compared(c2, p):
 
 
 def rows_of(c2):
-    """`compared` for every orbital, and whether two forked workers give one worker's list bitwise."""
-    rows, short, c2.workers = [compared(c2, p) for p in range(c2.n)], c2.sigma_near(c2.nocc - 1), 2
-    try:
-        return rows, same_bits(short, c2.sigma_near(c2.nocc - 1))
-    finally:
-        c2.workers = 1
+    """`compared` for every orbital, and whether two forked workers give one worker's list bitwise, with one BLAS thread
+    in both (a forked worker has one, and products on several threads differ in their last digit)."""
+    rows = [compared(c2, p) for p in range(c2.n)]
+    with blas_single_threaded(min_threads=1):
+        short, c2.workers = c2.sigma_near(c2.nocc - 1), 2
+        try:
+            return rows, same_bits(short, c2.sigma_near(c2.nocc - 1))
+        finally:
+            c2.workers = 1
 
 
 def check_molecules(cycles):

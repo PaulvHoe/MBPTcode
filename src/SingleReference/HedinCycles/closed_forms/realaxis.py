@@ -11,7 +11,7 @@ poles are real, and so are the residues (real orbitals), of either sign: the ver
 some negative ones. `qp_root` solves the equation exactly by the closed forms' one root search
 (`sg_il_cycle2.paired_root`), after dropping the residues of rounding size (`diagonal`), and keeps the root nearest
 the level among those of weight Z = 1/(1 - dSigma_pp/dw) between QP_WINDOW_Z_MIN and CLOSED_FORMS_Z_MAX (since
-2026-12-23), or with z_max = 1 the root of largest Z in (0, 1], the backend's rule. A
+2026-12-23, as the backend does), or with z_max = 1 the root of largest Z in (0, 1], the rule of both until then. A
 start whose Casida problem is unstable (a complex TDHF pair, MgO/6-31G) gives complex poles: the root is then
 not defined and `qp_root` returns NaN with the complex poles listed.
 

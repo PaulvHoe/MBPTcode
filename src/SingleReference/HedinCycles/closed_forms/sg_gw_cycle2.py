@@ -87,7 +87,16 @@ does, and no eigenvector of H1 (2026-12-23), since the sum over m is a resolvent
 
 with Y_t the vertex Y of the end G_t. As a function of z its poles are the E_m - i nu of the nodes +-i nu and the
 satellites D_k, so that one pass over the nodes gives it around a level (`SGGWContour._window`). Route C gives no pole
-list and no test of the instability (a complex pair of W^(2) changes nothing on the imaginary axis).
+list. A complex pair of W^(2) adds no residue, but one close to the imaginary axis needs a finer grid than the default
+one, and nothing here says so.
+
+Unstable screening. An eigenvalue of dchi(0) above 1 means a complex pole of W^(2) beside the imaginary axis, on it for
+a symmetric dchi: det(1 - dchi(i nu)) is negative at nu = 0 where there is one such eigenvalue and 1 at infinity.
+Sigma^(2) keeps a limit T -> 0 as long as the pole's real part is not zero, but it stands on a screening that has passed
+through a divergence at zero frequency, and only temperatures far below that real part come near the limit. Both routes
+raise the named flag 'hedin_screening_unstable' (`static_eigenvalue`), a RuntimeWarning. BN/6-31+G* has the eigenvalue
+1.20 and the pole 0.0014 + 0.0167i Ha.
+
 The option rescreening='linear' replaces M_D by 1 + dchi, the linearized re-screening L,
 W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^6 and with no boson matrix (notes of
 2026-12-09 in m2b_dev/complex_poles).
@@ -97,6 +106,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.polynomial.chebyshev import chebinterpolate, chebpts1, chebval
 
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO, CLOSED_FORMS_CD_NODES,
                                          CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_REACH,
                                          CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL,
@@ -139,15 +149,28 @@ def _min_distance(a, b, chunk=4096):
     return min(float(np.abs(a[i:i + chunk, None] - b[None, :]).min()) for i in range(0, len(a), chunk))
 
 
+def static_eigenvalue(dchi, warn=True):
+    """The largest real part of the eigenvalues of dchi (N_aux, N_aux) at zero frequency or close to it. Above 1 the
+    screening of SG-Gamma/W's cycle 2 is unstable (module docstring), which raises the named flag
+    'hedin_screening_unstable' where warn is set."""
+    top = float(np.linalg.eigvals(dchi).real.max())
+    if warn and top > 1.0:
+        flag('hedin_screening_unstable', f'SG-Gamma/W\'s cycle 2 has an unstable screening: dchi has the eigenvalue '
+             f'{top:.3f} > 1 at zero frequency, so W^(2) has a pole beside the imaginary axis', RuntimeWarning,
+             stacklevel=4)
+    return top
+
+
 class SGGWCycle2:
     """SG-Gamma/W's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), on the SG-I/L cycle il
     of the same start and coupling.
 
     Attributes: Omega (n_P,) the eigenvalues Omega2_x in the order of their real and then imaginary parts, p and q
     (N_aux, n_P) M_D's residue factors, h (n_P,) the boson occupations, A, B and d dchi's factors, n_P, n_complex (the
-    Omega2_x with |Im| above CLOSED_FORMS_REAL_TOL), cond (the eigenvectors' condition number in the 1-norm),
-    vertex_gap (the least |Omega2_x - zeta_nu|), span_residual (the span test), and the counts n_dchi (dchi's poles),
-    n_merged (after merging), most_merged (the most poles in one) and ranks (the rank of each merged residue)."""
+    Omega2_x with |Im| above CLOSED_FORMS_REAL_TOL), cond (the eigenvectors' condition number in the 1-norm), static
+    (static_eigenvalue, with its warning for a real positive coupling), vertex_gap (the least |Omega2_x - zeta_nu|),
+    span_residual (the span test), and the counts n_dchi (dchi's poles), n_merged (after merging), most_merged (the most
+    poles in one) and ranks (the rank of each merged residue)."""
 
     def __init__(self, start, coupling=1.0):
         self._build(SGILCycle2(start, coupling))
@@ -170,6 +193,7 @@ class SGGWCycle2:
         self._response_change()
         self._vertex()
         self._boson()
+        self.static = static_eigenvalue(self.dchi_factored(0.0), not np.iscomplexobj(il.coupling) and il.coupling > 0)
 
     # ------------------------------------------------------------------------------- the response change
     def _response_change(self):
@@ -565,9 +589,10 @@ class SGGWContour:
 
     Attributes: il (the SG-I/L cycle), rescreening, near (CLOSED_FORMS_CD_NEAR by default), nu and wt (the nodes and
     weights of the imaginary grid on (0, infinity)), dchi_nodes and M_nodes (n_nu, N_aux, N_aux) dchi and the
-    re-screening at the nodes i nu, and evaluations (the re-screenings at points off the grid so far, one per group
-    of coinciding subtracted poles). The coupling
-    must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu).
+    re-screening at the nodes i nu, static (static_eigenvalue at the node nearest zero, None without dchi, with its
+    warning for 'resummed' alone), and evaluations (the re-screenings at points off the grid so far, one per group of
+    coinciding subtracted poles). The coupling must be real and positive, since M_D(-i nu) is taken as the complex
+    conjugate of M_D(i nu).
 
     The nodes (dchi in the build, an orbital's closures in _nodes) run on il.workers processes forked from this one (the
     cost note's lever L2), and so do the chunks of ends of chi^(2) at each point off the grid (SGILCycle2.chi_at). An
@@ -604,6 +629,8 @@ class SGGWContour:
         if dchi_nodes is None and rescreening != 'none':
             dchi_nodes = self._dchi_nodes()
         self.dchi_nodes = dchi_nodes                # None for 'none' built on its own (dchi is not needed)
+        self.static = None if dchi_nodes is None else static_eigenvalue(dchi_nodes[np.argmin(self.nu)],
+                                                                        rescreening == 'resummed')
         self.M_nodes = (np.broadcast_to(np.eye(naux), (len(self.nu), naux, naux)) if rescreening == 'none'
                         else np.array([self._rescreen(d) for d in dchi_nodes]))
         self._windows = {}
@@ -732,7 +759,7 @@ class SGGWContour:
         x = mid + t
         ks = np.flatnonzero(np.abs(Dp - mid) < 2 * half)
         ms = np.flatnonzero(il.bright & (np.abs(il.E.real - mid) < 2 * half))
-        unit = np.zeros((dst.size, len(ks)))
+        unit = np.zeros((dst.size, len(ks)), dtype=Cp.dtype)
         unit[dst.n + ks, np.arange(len(ks))] = Cp[ks]
         s, r = self._nodes(p, np.concatenate([x, Dp[ks]]), np.concatenate([self._legs(p, x), unit], axis=1), ms)
         values = -self.wt @ s.real / np.pi

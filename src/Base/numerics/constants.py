@@ -4873,7 +4873,9 @@ CLOSED_FORMS_RANK_TOL = 1e-13
 # below this (Hartree). A stable start's poles come out of the non-Hermitian pair-space eigensolver real to rounding
 # (below 1e-14 Ha on the dimer, H2/6-31G and He/cc-pVDZ), a TDHF instability (MgO/6-31G) gives a purely imaginary pair
 # at +-0.0201i Ha. The quasiparticle root needs real poles and residues (Ha^2 for these), so a self-energy with any
-# above this has none, and at T = 0 such a response pole stops Delta Sigma^(1) (`Cycle1.sigma`).
+# above this has none, and at T = 0 such a response pole stops Delta Sigma^(1) (`Cycle1.sigma`). In Ha^2 it also bounds
+# the imaginary part of a squared excitation energy of a start with excitations of negative norm, and what its equation
+# may leave (`casida.signed_casida`, 2e-13 at most on C2 and BN, in 6-31+G* and aug-cc-pVTZ).
 CLOSED_FORMS_REAL_TOL = 1e-8
 # CLOSED_FORMS_RESIDUE_TOL: the real axis of a closed form drops the pp residues below this fraction of the largest
 # before a root search. Symmetry-forbidden poles carry residues of rounding (1e-30 on H2O/6-31G's HOMO), and below each

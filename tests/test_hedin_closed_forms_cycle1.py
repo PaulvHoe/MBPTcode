@@ -543,9 +543,9 @@ def check_real_axis_synthetic():
     """qp_root and the T = 0 refusal on cases built by hand. Two coincident poles with complex conjugate residues (a
     degenerate level in an arbitrary eigenbasis) are one real pole. A complex pair of poles, or a real pole with a
     complex residue, gives a NaN root with those poles listed. Of a root with Z above one beside the level and a
-    satellite, qp_root keeps the first, and with z_max = 1, as in qp_row, the second. A two-level start, levels -0.05
-    and 0.05 Ha, with one auxiliary function B = [[1, 0.6], [0.6, 1]], is unstable from (HF) (A - B = -0.54 Ha): its
-    Casida problem and its T = 0 Delta Sigma^(1) are refused, and at beta = 20/Ha its roots are NaN with the complex
+    satellite, qp_root and qp_row keep the first, and with z_max = 1 qp_root keeps the second. A two-level start, levels
+    -0.05 and 0.05 Ha, with one auxiliary function B = [[1, 0.6], [0.6, 1]], is unstable from (HF) (A - B = -0.54 Ha):
+    its Casida problem and its T = 0 Delta Sigma^(1) are refused, and at beta = 20/Ha its roots are NaN with the complex
     poles listed."""
     ok = True
     one = types.SimpleNamespace(e=np.zeros(1))
@@ -572,9 +572,10 @@ def check_real_axis_synthetic():
     err = max(abs(r.energy - w[k]) + abs(r.weight - Z[k]) for r, k in zip(got, (near, house)))
     row = qp_row(one, line, 0)
     ok &= check(err < 1e-10 and Z[near] > 1.0 and Z[house] < 0.5 and notes['quasiparticle'] and notes['z_above_one']
-                and (row['energy'], row['weight']) == (got[1].energy, got[1].weight),
-                'a residue of negative sign beside the level: qp_root keeps the root beside the level at Z above one, '
-                'and with z_max = 1, as in qp_row, the satellite', f'{err:.1e}, Z {Z[near]:.3f} and {Z[house]:.3f}')
+                and (row['energy'], row['weight']) == (got[0].energy, got[0].weight),
+                'a residue of negative sign beside the level: qp_root and qp_row keep the root beside the level at Z '
+                'above one, and with z_max = 1 qp_root keeps the satellite',
+                f'{err:.1e}, Z {Z[near]:.3f} and {Z[house]:.3f}')
     B = np.array([[[1.0, 0.6], [0.6, 1.0]]])
     st = Start('HF', [-0.05, 0.05], 0.0, 1, B, B, 2, 'unstable two-level start')
     refused = []

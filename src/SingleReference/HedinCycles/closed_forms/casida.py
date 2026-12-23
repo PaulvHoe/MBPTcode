@@ -31,14 +31,22 @@ w_ab = 0, but at Omega = 0 the backend gives it the limit F_ab(0) = -beta f_a (1
 Omega_m = 0 alone, it is not a pole, and it vanishes at T = 0. Evaluations at a point (`PairResponse.at`) include it,
 the pole form leaves it out.
 
-`casida_t0` is the T = 0 Casida problem in its Hermitian form, for a stable start: the amplitudes X, Y of each
-excitation, normalized as X^T X - Y^T Y = 1, with A = D + s J - X_ab and B = s J - X_ib from (HF) (the exchange
-terms absent from (H)), J_ia,jb = (ia|jb), (X_ab)_ia,jb = (ij|ab), (X_ib)_ia,jb = (ib|ja), (pq|rs) of the response
-factors.
+`casida_t0` is the T = 0 Casida problem in its Hermitian form: the amplitudes X, Y of each excitation, normalized as
+X^T X - Y^T Y = 1, with A = D + s J - X_ab and B = s J - X_ib from (HF) (the exchange terms absent from (H)),
+J_ia,jb = (ia|jb), (X_ab)_ia,jb = (ij|ab), (X_ib)_ia,jb = (ib|ja), (pq|rs) of the response factors.
+
+Excitations of negative norm. The Hermitian form needs A - B positive. Along an excitation that softens, one of A - B
+and A + B gets a negative eigenvalue first, and the energy is imaginary. Once the other has one there too, the energy is
+real again, and X^T X - Y^T Y is negative for real amplitudes. C2 and BN have such an excitation from (HF), a degenerate
+pi pair. chi(w) then has the poles +-Omega_S with residues of the opposite sign, and its T = 0 limit exists: the Bose
+function of a real pole goes to its step by the sign of the pole's energy, whatever its residue. `signed_casida` solves
+this case. It gives the amplitudes of such an excitation a factor i, with which X^T X - Y^T Y = 1 (without a complex
+conjugate) holds for them too, so that every formula that takes the amplitudes of one excitation in pairs, as those of
+the closed forms do, holds as it stands.
 """
 import numpy as np
 
-from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_PAIR
+from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_PAIR, CLOSED_FORMS_REAL_TOL
 from src.SingleReference.HedinCycles.matsubara.backend import fermi_difference, fermi_slope
 
 
@@ -117,10 +125,59 @@ class PairResponse:
         return self.lam, R, LW
 
 
+def signed_casida(A, Bm, what='the start'):
+    """(Omega, X + Y, X - Y) of the Casida problem of real A and B (n_ov, n_ov) whose A - B has negative eigenvalues,
+    ascending. The amplitudes of an excitation of negative norm are imaginary (module docstring). Raises UnstableStart
+    where an energy is not real and positive.
+
+    With A - B = Q S Q^T, S the signs of its eigenvalues, and K = Q^T (A + B) Q the problem reads S K y = Omega^2 y,
+    X + Y = c Q y, X - Y = c Omega Q^-T S y and X^T X - Y^T Y = c^2 Omega y^T S y. As many excitations have a negative
+    y^T S y as S has negative signs (Sylvester). The space of those is taken from the eigenvectors of S K, a matrix
+    that is not symmetric. In it and in its S-orthogonal complement the problem is symmetric and definite, so that the
+    energies come out real and degenerate excitations S-orthogonal."""
+    ev, U = np.linalg.eigh(A - Bm)
+    size, S = np.sqrt(np.abs(ev)), np.where(ev > 0, 1.0, -1.0)
+    count = int(np.count_nonzero(S < 0))
+
+    def refuse(why):
+        raise UnstableStart(f'{what}, whose A - B has the eigenvalue {ev.min():.3e}, has {why}')
+    if not size.min() > 0:
+        refuse('an excitation at its instability')
+    Q, Q_inv = U * size, U / size                                               # Q^-T
+    K = Q.T @ (A + Bm) @ Q
+    om2, y = np.linalg.eig(S[:, None] * K)
+    off = np.abs(om2.imag)
+    if off.max() > CLOSED_FORMS_REAL_TOL or om2.real.min() <= 0:
+        refuse(f'the squared excitation energy '
+               f'{om2[off.argmax()] if off.max() > CLOSED_FORMS_REAL_TOL else om2.real.min():.3e}')
+    norm = np.sum(y.conj() * (S[:, None] * y), axis=0).real
+    low = y[:, np.argsort(norm)[:count]]
+    # a real basis, also of a degenerate pair that rounding makes a complex conjugate one
+    low = np.linalg.svd(np.hstack([low.real, low.imag]), full_matrices=False)[0][:, :count]
+    rest = np.linalg.qr(S[:, None] * low, mode='complete')[0][:, count:]
+    parts = []
+    for sign, V in ((-1.0, low), (1.0, rest)):
+        try:
+            half = np.linalg.cholesky(sign * V.T @ (S[:, None] * V))
+        except np.linalg.LinAlgError:
+            refuse('two excitations of opposite norm at one energy')
+        V = np.linalg.solve(half, V.T).T                                        # V^T S V = sign
+        w, z = np.linalg.eigh(sign * V.T @ K @ V)
+        parts.append((w, V @ z, np.full(len(w), 1j if sign < 0 else 1.0)))
+    om2, c = (np.concatenate([part[i] for part in parts]) for i in (0, 2))
+    order = np.argsort(om2)
+    om2, c, y = om2[order], c[order], np.hstack([part[1] for part in parts])[:, order]
+    if not np.abs(K @ y - S[:, None] * y * om2).max() < CLOSED_FORMS_REAL_TOL:
+        refuse('two excitations of opposite norm too close in energy to be told apart')
+    om = np.sqrt(om2)
+    return om, (Q @ y) * (c / np.sqrt(om)), (Q_inv @ (S[:, None] * y)) * (c * np.sqrt(om))
+
+
 def casida_t0(start):
     """(Omega (n_ov,), X, Y (n_ov, n_o, n_v)) of the start's Casida problem at T = 0, ascending, from the Hermitian
     form (A - B)^(1/2) (A + B) (A - B)^(1/2) Z = Omega^2 Z, X + Y = (A - B)^(1/2) Z / sqrt(Omega),
-    X - Y = (A - B)^(-1/2) Z sqrt(Omega). Raises UnstableStart where A - B or the product is not positive."""
+    X - Y = (A - B)^(-1/2) Z sqrt(Omega), or from `signed_casida` where A - B is not positive. Raises UnstableStart
+    where an energy is not real and positive."""
     o = np.arange(start.nocc)
     v = np.arange(start.nocc, start.N)
     no, nv = len(o), len(v)
@@ -136,15 +193,16 @@ def casida_t0(start):
         Bm = Bm - np.einsum('Qib,Qja->iajb', Bov, Bov).reshape(no * nv, no * nv)
     ev, U = np.linalg.eigh(A - Bm)
     if ev.min() <= 0:
-        raise UnstableStart(f'A - B of the {start.kind} start has the eigenvalue {ev.min():.3e}')
-    sq = (U * np.sqrt(ev)) @ U.T
-    isq = (U / np.sqrt(ev)) @ U.T
-    om2, Z = np.linalg.eigh(sq @ (A + Bm) @ sq)
-    if om2.min() <= 0:
-        raise UnstableStart(f'the {start.kind} start has the squared excitation energy {om2.min():.3e}')
-    om = np.sqrt(om2)
-    XpY = (sq @ Z) / np.sqrt(om)[None, :]
-    XmY = (isq @ Z) * np.sqrt(om)[None, :]
+        om, XpY, XmY = signed_casida(A, Bm, f'the {start.kind} start')
+    else:
+        sq = (U * np.sqrt(ev)) @ U.T
+        isq = (U / np.sqrt(ev)) @ U.T
+        om2, Z = np.linalg.eigh(sq @ (A + Bm) @ sq)
+        if om2.min() <= 0:
+            raise UnstableStart(f'the {start.kind} start has the squared excitation energy {om2.min():.3e}')
+        om = np.sqrt(om2)
+        XpY = (sq @ Z) / np.sqrt(om)[None, :]
+        XmY = (isq @ Z) * np.sqrt(om)[None, :]
     X = ((XpY + XmY) / 2).T.reshape(-1, no, nv)
     Y = ((XpY - XmY) / 2).T.reshape(-1, no, nv)
     return om, X, Y

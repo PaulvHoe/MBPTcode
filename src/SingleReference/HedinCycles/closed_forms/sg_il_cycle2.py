@@ -13,7 +13,8 @@ whose (HF) start keeps its levels and orbitals), (pq|rs) = sum_Q F^Q_pq F^Q_rs a
 spatial orbitals, 1 in spin orbitals).
 
 - The start's kernel: (K rho)_pq = sum_rs [s (pq|rs) - (pr|qs)] rho_rs.
-- TDHF: excitations S with energies Omega_S and amplitudes X^S_ia, Y^S_ia, X^T X - Y^T Y = 1 (bilinear). rho+_S has
+- TDHF: excitations S with energies Omega_S and amplitudes X^S_ia, Y^S_ia, X^T X - Y^T Y = 1 (bilinear, so that the
+  amplitudes of an excitation of negative norm, as C2 and BN have one, are imaginary: casida's docstring). rho+_S has
   the (a, i) elements X^S_ia and the (i, a) elements Y^S_ia, rho-_S the same with X and Y swapped,
   kappa^S = K rho+_S, kappa~^S = K rho-_S and (pq|S) = sum_ia (pq|ia) (X + Y)^S_ia. For a one-body matrix g,
   <S|g> = sum_ia X^S_ia g_ai + Y^S_ia g_ia, and <S~|g> the same with X and Y swapped.
@@ -93,7 +94,7 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COM
                                          HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
-from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart
+from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart, signed_casida
 from src.SingleReference.HedinCycles.closed_forms.point_group import (IrrepPoles, IrrepVertex, RowIrreps, VertexTables,
                                                                       product)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
@@ -128,13 +129,17 @@ def _bilinear_normalize(vecs, what):
     return vecs
 
 
-def casida_from_matrices(A, Bm):
+def casida_from_matrices(A, Bm, negative_norm=False):
     """(Omega, X + Y, X - Y) of the Casida problem with A and B (n_ov, n_ov), ascending in Re Omega, X^T X - Y^T Y = 1.
     Real matrices: the Hermitian form (A - B)^(1/2) (A + B) (A - B)^(1/2) as casida.casida_t0, raising UnstableStart.
-    Complex symmetric ones (complex coupling): the same form continued with the bilinear product."""
+    Where A - B is not positive, negative_norm=True takes the excitations of negative norm with imaginary amplitudes
+    (casida.signed_casida, which raises UnstableStart where an energy is not real), and False raises it at once.
+    Complex symmetric matrices (complex coupling): the same form continued with the bilinear product."""
     if not (np.iscomplexobj(A) or np.iscomplexobj(Bm)):
         ev, vecs = np.linalg.eigh(A - Bm)
         if ev.min() <= 0:
+            if negative_norm:
+                return signed_casida(A, Bm)
             raise UnstableStart(f'A - B has the eigenvalue {ev.min():.3e}')
         sq, isq = (vecs * np.sqrt(ev)) @ vecs.T, (vecs / np.sqrt(ev)) @ vecs.T
         om2, Z = np.linalg.eigh(sq @ (A + Bm) @ sq)
@@ -892,13 +897,15 @@ class SGILCycle2:
     #: the irreps of the orbitals (Start.irreps) and of the excitations, None for one irrep, and the poles of G^(1) by
     #: irrep, as they are for a subclass that does not set them (CBB2Cycle2)
     irreps = exc = poles = None
+    #: whether the TDHF may have excitations of negative norm (casida_from_matrices), not in such a subclass
+    negative_norm = False
 
     def __init__(self, start, coupling=1.0, workers=1):
         if start.kind != 'HF':
             raise ValueError(f"SGILCycle2 takes an (HF) start, got {start.kind!r}")
         self.start, self.coupling = start, coupling
         self.irreps = start.irreps
-        self.workers, self.chunk_mb = workers, CLOSED_FORMS_CHUNK_MB
+        self.workers, self.chunk_mb, self.negative_norm = workers, CLOSED_FORMS_CHUNK_MB, True
         lam = coupling
         root = np.sqrt(complex(lam)) if (np.iscomplexobj(lam) or lam < 0) else np.sqrt(lam)
         self.F = root * start.B
@@ -936,7 +943,8 @@ class SGILCycle2:
         orb = self.orbital_irreps()
         pair = (orb[o][:, None] ^ orb[v][None, :]).ravel()
         parts = [(y, np.flatnonzero(pair == y)) for y in np.unique(pair)]
-        solved = [casida_from_matrices(self.A[np.ix_(ov, ov)], self.Bm[np.ix_(ov, ov)]) for _, ov in parts]
+        solved = [casida_from_matrices(self.A[np.ix_(ov, ov)], self.Bm[np.ix_(ov, ov)], self.negative_norm)
+                  for _, ov in parts]
         om = np.concatenate([got[0] for got in solved])
         order = np.argsort(om.real, kind='stable')
         XpY, XmY = np.zeros((2, no * nv, no * nv), dtype=np.result_type(*[got[1] for got in solved]))

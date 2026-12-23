@@ -42,9 +42,9 @@ def richardson(coarse, fine, order):
 def qp_row(start, sigma, p, backend_qp=None):
     """The exact quasiparticle of orbital p beside the backend's (a `matsubara.quasiparticles.Quasiparticle`, or
     None): a dict with the root and Z, the negative-weight integral on the exact self-energy, the negative residues
-    near the root, and the backend's root, weight and flags. Both take the root of largest Z in (0, 1], the backend's
-    rule."""
-    root = qp_root(start, sigma, p, z_max=1.0)
+    near the root, and the backend's root, weight and flags. Both keep the root nearest the level among those of weight
+    Z between QP_WINDOW_Z_MIN and CLOSED_FORMS_Z_MAX (the backend since 2026-12-23)."""
+    root = qp_root(start, sigma, p)
     row = dict(orbital=p, energy=root.energy, weight=root.weight, level=root.level,
                complex_poles=[[float(z.real), float(z.imag)] for z in root.complex_poles])
     if np.isfinite(root.energy):

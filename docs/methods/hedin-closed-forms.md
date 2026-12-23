@@ -24,8 +24,9 @@ and N orbitals, nocc of them occupied. B^Q_pq (Q = 1 … N_aux) are the real Cou
 with (pq|rs) = Σ_Q B^Q_pq B^Q_rs, and B' is B transposed in its orbital indices. s is the factor of a closed loop (2
 for a closed shell in spatial orbitals, 1 in spin orbitals). w is a complex boson frequency and z a complex energy,
 so that the backend's points are z = iν_n + μ and w = iΩ_m. Ω_S are the start's excitation energies, with amplitudes
-X and Y normalized as XᵀX − YᵀY = 1. ΔΣ = Σ^(1) − Σ^(0) is cycle 1's self-energy against the start's. A pole sum is
-S(z) = S_∞ + Σ_k R_k / (z − z_k) with constant S_∞, poles z_k and residue matrices R_k.
+X and Y normalized as XᵀX − YᵀY = 1, without a complex conjugate (section Excitations of negative norm). ΔΣ = Σ^(1) −
+Σ^(0) is cycle 1's self-energy against the start's. A pole sum is S(z) = S_∞ + Σ_k R_k / (z − z_k) with constant S_∞,
+poles z_k and residue matrices R_k.
 
 ## Running it
 
@@ -101,7 +102,8 @@ poles), and in spatial orbitals the combinations of degenerate excitations whose
 with n_B the Bose function. At T = 0 the weight is f_r for λ_k > 0 and f_r − 1 for λ_k < 0, so the poles are
 e_i − Ω_S for occupied i and e_a + Ω_S for empty a. A pole of χ off the real axis (an unstable start) has no T = 0
 limit of n_B, which oscillates with β there, so `Cycle1.sigma` raises UnstableStart at T = 0 and keeps the pole at
-finite β. At finite β the pairs of a level with itself (and of exactly
+finite β. A start whose excitations all have real energies has the limit, also where one has a negative norm (section
+Excitations of negative norm). At finite β the pairs of a level with itself (and of exactly
 degenerate levels) add the backend's term at Ω = 0 alone, F = −β f (1 − f), which gives a pole at each e_r with the
 residue −D0[:, r, :]/β, where D0 is T(0) minus its pole form at 0.
 
@@ -120,15 +122,15 @@ The matrix is not Hermitian (ΔΣ from `'HF'` carries its vertex at one end), an
 
 `realaxis.qp_root` solves the diagonal equation w = e_p + ΔΣ_pp(w) of the backend's quasiparticles exactly, by the
 closed forms' one root search (`paired_root`, next section). Of the roots whose weight Z = 1/(1 − dΔΣ_pp/dw) lies
-between QP_WINDOW_Z_MIN = 0.5 and CLOSED_FORMS_Z_MAX = 2 it keeps the one nearest the level (since 2026-12-23). With
-`z_max=1` it keeps the root of largest Z in (0, 1], the backend's rule, and `compare.qp_row` asks for that one to set
-the two side by side. Before the search it merges poles closer than CLOSED_FORMS_POLE_MERGE (degenerate excitations come
-out of the non-Hermitian eigensolver with complex eigenvectors, so that only their summed residue is real) and drops
-residues below CLOSED_FORMS_RESIDUE_TOL of the largest, which counts as CLOSED_FORMS_RESIDUE_MAX at most
-(symmetry-forbidden poles carry residues of rounding size, and the root below each is one whose weight floating point
-cannot resolve). A start whose Casida problem is unstable has complex response poles. At finite β the root is then NaN,
-with the complex poles of ΔΣ_pp (and the real ones with a complex residue) listed. This NaN root is the closed forms'
-flag, and no named warning is raised.
+between QP_WINDOW_Z_MIN = 0.5 and CLOSED_FORMS_Z_MAX = 2 it keeps the one nearest the level. The backend does so too,
+both since 2026-12-23, and `compare.qp_row` sets the two roots side by side. With `z_max=1` it keeps the root of largest
+Z in (0, 1], the rule of both until then. Before the search it merges poles closer than CLOSED_FORMS_POLE_MERGE
+(degenerate excitations come out of the non-Hermitian eigensolver with complex eigenvectors, so that only their summed
+residue is real) and drops residues below CLOSED_FORMS_RESIDUE_TOL of the largest, which counts as
+CLOSED_FORMS_RESIDUE_MAX at most (symmetry-forbidden poles carry residues of rounding size, and the root below each is
+one whose weight floating point cannot resolve). A start whose Casida problem is unstable has complex response poles. At
+finite β the root is then NaN, with the complex poles of ΔΣ_pp (and the real ones with a complex residue) listed. This
+NaN root is the closed forms' flag, and no named warning is raised.
 
 `negative_weight` takes the integral of the backend's flag 'hedin_qp_negative_weight' (the positive part of
 Im ΔΣ_pp(w + iη) over |Im|, within HEDIN_QP_WINDOW of the root, η = HEDIN_QP_ETA) on the exact ΔΣ_pp, and
@@ -368,6 +370,16 @@ exceeds CLOSED_FORMS_DEFECTIVE_COND, and a failed span test raise ValueError. Fa
 Ω^(2)_x is a ratio of two small numbers that loses about 1e-16/|Ω^(2)_x − w_ν| of its digits. LiH/STO-3G has an
 Ω^(2)_x 1.3e-8 Ha from a pair sum Ω_V + Ω_T, and H2O/STO-3G one 1.2e-8 Ha from one.
 
+Unstable screening. Δχ(0) is a real matrix. Where one of its eigenvalues lies above 1, det(1 − Δχ(iν)) is negative at
+ν = 0 and 1 at ν → ∞, so W^(2) has a complex pole beside the imaginary axis (on it, were Δχ symmetric). The transferred
+frequency's integral, and with it the limit T → 0 of Σ^(2), exists as long as that pole's real part is not zero. But it
+stands on a screening that has passed through a divergence at zero frequency, and only temperatures far below that real
+part come near it. Both routes keep the largest eigenvalue (`static`) and raise the named flag
+`'hedin_screening_unstable'` where it exceeds 1 (`static_eigenvalue`, since 2026-12-23). BN/6-31+G\* has the eigenvalue
+1.20 and the pole 0.0014 + 0.0167i Ha. C2 has 0.66 in that basis, with a real pole at 0.0637 Ha, and CH2O/6-31+G\*, HF
+and Ne in aug-cc-pVTZ have 0.10, 0.02 and 0.01. Of 269 random four-level models 30 had such an eigenvalue, each with a
+complex pair of poles, among them all 12 with a pole w of |Re w| < 0.15 |w|.
+
 Ne and Ar, where the span test fails. Ne/6-31G and Ar/6-31G with the IP panel's frozen cores (1s, and 1s to 2p) have a
 threefold TDHF multiplet of excitations from the occupied p shell to the virtual one, coupled to the angular momentum 1
 (Ω = 1.84643 Ha on Ne and 0.91927 Ha on Ar). With the p orbitals x_i R(r) and x_j R′(r) of the two shells (x_i the
@@ -454,9 +466,10 @@ more poles of G^(1) between its root and μ (8 groups for HF/6-31G's 2σ level).
 
 Without a pole list this replaces the root rule of the real axis (the root of largest Z among all roots). The search
 assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, which holds for the frontier orbitals of the checks, and no
-bracket guards it. Route A checks it where it runs. Route C gives no pole list and no test of the instability (a
-complex pair of W^(2) changes nothing on the imaginary axis). It makes no assumption on the vertex's poles, so it
-reaches Ne and Ar unchanged. With `rescreening='none'` (M_Δ = 1) it is SG-I/L's cycle 2 by the same deformation, a
+bracket guards it. Route A checks it where it runs. Route C gives no pole list. A complex pair of W^(2) adds no residue,
+but one close to the imaginary axis makes M_Δ(iν) sharper there than the default grid resolves, and only an unstable
+screening gives a warning (last section). Route C makes no assumption on the vertex's poles, so it reaches Ne and Ar
+unchanged. With `rescreening='none'` (M_Δ = 1) it is SG-I/L's cycle 2 by the same deformation, a
 check against milestone 2's exact pole list that keeps every pole of the vertex.
 
 The linearized re-screening L (`rescreening='linear'`, an option of route C). L keeps the first two terms of M_Δ = 1 +
@@ -650,6 +663,48 @@ and after):
 
 For HF in aug-cc-pVTZ the pair irreps a₁ and b₁ were timed (40 and 27 s) and the other two counted from them.
 `test_hedin_closed_forms_resolvent` checks both forms where they would lose digits.
+
+## Excitations of negative norm
+
+The TDHF equations are (A + B)(X + Y) = Ω (X − Y) and (A − B)(X − Y) = Ω (X + Y), with A and B the matrices over the
+pairs (i, a), and their Hermitian form needs A − B positive. Along an excitation that softens, one of A − B and A + B
+gets a negative eigenvalue first, and Ω is imaginary (MgO/6-31G). Once the other has one there too, Ω is real again, but
+the norm XᵀX − YᵀY is negative for real amplitudes. C2 and BN have such an excitation from `'HF'`, a degenerate π pair,
+at 1.41 and 0.52 eV in 6-31+G\* and at 1.51 and 0.58 eV in aug-cc-pVTZ (factor cut 1e-4).
+
+The T = 0 limit exists there. χ(w) has the poles ±Ω_S with residues of the opposite sign, and the Bose function of a
+real pole goes to its step by the sign of the pole's energy, whatever its residue. The amplitudes of such an excitation
+get a factor i (since 2026-12-23), with which XᵀX − YᵀY = 1 holds for them too. Every formula of this page takes the
+amplitudes of one excitation in pairs, so all of them hold as they stand, and the residues at real poles stay real.
+
+`casida.signed_casida` solves the problem. With A − B = Q S Qᵀ, S the signs of its eigenvalues, and K = Qᵀ (A + B) Q it
+reads S K y = Ω² y, with a vector y per excitation, X + Y = c Q y, X − Y = c Ω Q^−ᵀ S y and the norm XᵀX − YᵀY =
+c² Ω yᵀS y, which fixes c. As many excitations have a negative yᵀS y as S has negative signs. The space of those comes
+from the eigenvectors of S K, a matrix that is not symmetric. In it and in its S-orthogonal complement the problem is
+symmetric and definite, so that the energies come out real and degenerate excitations orthogonal. An energy that is not
+real and positive raises UnstableStart, and so do two coupled excitations of opposite norm that lie too close to be told
+apart (they meet in a double pole).
+
+Cycle 1, SG-I/L and SG-Γ/W take these starts, and a start without such an excitation takes the path it took before, bit
+for bit. CB-B2 still refuses them (`CBB2Cycle2.negative_norm`). The arithmetic is complex then, at hardly any cost:
+χ^(2) at one frequency takes 1.1 s for C2 and 2.8 s for BN in 6-31+G\*, and 2.1 s for N2 and 4.8 s for CO, which have
+about their sizes and point groups (one BLAS thread of a workstation, three runs side by side).
+
+C2's IP in 6-31+G\* (factor cut 1e-3) against the Matsubara backend, whose β₀ is 30 over the start's gap:
+
+| scheme | T = 0 (eV) | Z | backend at β₀ | backend at 2β₀ |
+|---|---|---|---|---|
+| SG-I/L | 13.0060 | 0.839 | 13.0323 | 13.0043 |
+| SG-Γ/W | 12.7979 | 0.800 | 12.8214 | not run |
+
+Both schemes lie about 25 meV higher at β₀. For SG-I/L that is gone at 2β₀, so it is the temperature. From this factor
+cut to 1e-4 C2's root in SG-I/L moves by 9 meV, and from there to 1e-5 by 0.6 meV.
+
+BN runs too but has no row to use in this basis. SG-I/L has the complex pair 13.10 ± 0.80i eV of weight 0.77 in place of
+the highest level's quasiparticle, and at the second level only a satellite (12.85 eV with Z = 0.20). SG-Γ/W's screening
+is unstable (above). The backend finds no root of SG-I/L with Z above 0.5 for either level, and in SG-Γ/W one for the
+highest level alone, 13.54 eV with Z = 0.82, which it flags as unstable. The checks are in
+`test_hedin_closed_forms_negative_norm`.
 
 ## The diagram sets
 
@@ -1059,8 +1114,8 @@ complex, and both have poles that do not reach the orbitals:
 - Against the same factors on one block: the roots of both routes to 1.1e-14 Ha and Z to 7e-9 (the noise that complex
   poles leave in route C's slope). The lists have the length counted from the irreps, for N2's HOMO 1530 poles in place
   of 11595.
-- Spin orbitals give the lists and route C's elements of spatial ones to 6e-14 (LiH), and two forked workers those of
-  one bitwise (N2).
+- Spin orbitals give the lists of spatial ones to 2e-14 and route C's elements to 9e-12 (LiH), and two forked workers
+  those of one bitwise (N2).
 
 `tests/test_hedin_closed_forms_near.py` (fast, 20 s and 0.66 GB on one thread), SG-I/L's quasiparticle root from the
 poles near its level alone:
@@ -1084,6 +1139,26 @@ they would lose digits:
   and CO), and from one pass around a level against a pass at each of 888 points, to 7e-13 Ha, and to 8e-10 within 3e-4
   Ha of a pole E_m ∓ iν (LiH, H2O with all electrons, CO). A root search takes one pass. Two forked workers give the
   bits of one.
+
+`tests/test_hedin_closed_forms_negative_norm.py` (fast, 11 s and 0.2 GB on one thread), starts whose TDHF has
+excitations of norm −1:
+- The solver on 300 random problems with a known solution, one to three excitations of norm −1 below, between and above
+  the others, some degenerate: energies, equations and norms to 8e-14, and imaginary amplitudes for just those. A stable
+  problem gives the bits of the path without them.
+- Refused, each with its reason: imaginary and complex energies, two coupled excitations of opposite norm at one
+  energy, a start on its instability, and CB-B2 on C2.
+- A closed shell of four levels whose excitation of norm −1 lies above one of norm 1. The density response equals that
+  of the linear response equations, which hold no amplitudes, to 3e-15, and every route gives the same Σ^(2), routes A
+  and C to 2e-11.
+- The same model against the backend at β = 40/Ha: Σ^(2) − Σ^(0) of SG-I/L and SG-Γ/W to 8.3e-4 and 1.5e-3 at the vertex
+  box 36, falling with the box as its power −2.96 and −2.75. With real amplitudes SG-I/L is off by twice its size.
+- C2/STO-3G, whose excitation of norm −1 is a degenerate π pair, in D2h and without a point group: every level's list,
+  χ^(2) from the occupied poles against all pairs, the short list's root, route C without re-screening against the list
+  in the root and Z, and two forked workers against one, bitwise.
+- The named flag of an unstable screening: routes A and C raise it for just those of three four-level starts whose
+  largest eigenvalue of Δχ(0) exceeds 1 (0.985, 1.229 and 19.96, the last with an excitation of norm −1), which are
+  those with a pole of W^(2) beside the imaginary axis, and route C raises it on C2/STO-3G (1.59), but not without the
+  re-summation.
 
 `tests/test_hedin_closed_forms_mp.py` (fast, 4 s and 0.15 GB on one thread), E0 on the Hubbard dimer and seven
 molecules at ten couplings from 0.01 to 1:
@@ -1336,7 +1411,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles, unless its term at the root is at most CLOSED_FORMS_COMPRESS_TOL |
 | CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
 | CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, the singular values of Δχ's residues kept by SG-Γ/W, and the couplings C_b of CB-B2's closure that enter its gap check (relative to the largest) |
-| CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real |
+| CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real, and so does a squared excitation energy (Ha²) of `signed_casida`, whose equation S K y = Ω² y must hold to this |
 | CLOSED_FORMS_RESIDUE_MAX | 1.0 | the largest pp residue (Ha²) counts as this at most in the cut below and in the test of a pair term against it |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
 | CLOSED_FORMS_ROW_BATCH | 16 | the response's bosons whose two-boson couplings CB-B2's diagonal elements add up in one matrix product |
@@ -1357,7 +1432,8 @@ module's docstring.
 - The cycle-based schemes' cycle 2 and every scheme's cycle 3 as closed expressions (milestone 4 for the cycle-based
   cycle 2). Their diagram sets are milestone 3's, valued diagram by diagram. At cycle 1 the backend's two
   readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 from `'HF'` only,
-  so an unstable start (MgO/6-31G) has none. Their full residue matrices refuse confluent partial fractions. The
+  so a start with an imaginary excitation energy (MgO/6-31G) has none. Excitations of negative norm with real energies
+  are taken (C2 and BN), but not by CB-B2. Their full residue matrices refuse confluent partial fractions. The
   one-orbital paths keep the pairs E_m − w_ν = D_k whole as pair terms, and refuse Ω_S = Ω_V + Ω_T only within
   CLOSED_FORMS_TRIPLE_GAP. At complex coupling both refuse a Casida spectrum with degenerate levels of one irrep, or
   with any without the point group.
@@ -1374,13 +1450,21 @@ module's docstring.
   closest pairs of H2O/6-31G and NaF/6-31G lie 3.7e-8 and 6.7e-8 Ha apart, so route A stays a check on small systems.
   Listing the surviving poles and carrying near-confluent pairs are not built, and route C reaches these systems. A
   defective boson matrix, a pole of W^(2) at zero and a pole of W^(2) at one of the vertex are refused too.
-- Route C takes a real positive coupling only, and gives no pole list, no test of the instability and no root rule.
+- Route C takes a real positive coupling only, and gives no pole list and no root rule.
   Its root search assumes no pole of Σ between SG-I/L's root and SG-Γ/W's, without a bracket. On a level split among
   satellites it takes more evaluations and may end at another root than that of largest Z, or at none, as the secant
   search before it did. On SG-I/L's exact list of HF's 2σ level, the searches from 1000 points within 5 mHa of the
   root of largest Z took 5 to 6 evaluations in the mean. In cc-pVDZ, where that Z is 0.069, 39 % of them ended at a
   satellite's root with Z = 0.025, and in 6-31+G\*, where it is 0.23, 4 % left the root's neighbourhood. A small Z of
   SG-I/L's root or of this one tells such a level. L has no pole list.
+- Route C's default grid does not resolve a pole w of W^(2) close to the imaginary axis, and no flag says so. The
+  warning of an unstable screening does not cover it: of the two models with an error of 3e-3 Ha below one gives it. On
+  random four-level models with excitations of negative norm the default grid left errors of Σ^(2)_pp of 1e-10 Ha at
+  |Re w|/|w| = 0.87, 8e-9 and 7e-7 Ha at about 0.6 and 3e-3 Ha at 0.23, against route A (2026-12-23). A grid of about
+  940 nodes leaves 1e-11 Ha at most there, and halving only the panels concerned leaves 1e-10 Ha with at most 48 nodes
+  more. The stored nodes show which panels those are: with the re-screening M_Δ on a panel expanded in Legendre
+  polynomials, the square of the last two coefficients over the largest was 7 to 165 times the error. On C2/6-31+G\*,
+  CH2O and Ne these coefficients are 1.2e-6 at most.
 - SG-Γ/W can have no real root for a level at all, whatever the search. Its Σ is no positive sum, and beside a pole of
   negative weight w = e_p + (Σ^(2) − Σ^(0))_pp(w) can have a complex pair in place of a real root. Ne's 2s level is such
   a case (2026-12-22). In aug-cc-pVDZ a pole of weight −5.5e-4 lies at −1.8239 Ha, a scan from −1.850 to −1.780 Ha finds
@@ -1396,11 +1480,10 @@ module's docstring.
   2026-12-23 `quasiparticle` took the largest Z up to one and gave a satellite at 22.43 eV with Z = 0.14 for it. That
   rule could also take a second good root far from the level: HF/3-21G's 2σ level at 42.28 eV has roots at 40.79 eV with
   Z = 0.857 and at 27.14 eV with Z = 0.867, and without the factor cut of 1e-4 the second has Z = 0.799.
-- The Matsubara backend still takes the largest Z up to one, and `compare.qp_row` sets its root beside the closed form's
-  by that rule. `realaxis.qp_root` (cycle 1) and `SGGWCycle2.quasiparticles` (SG-Γ/W's pole list) took it too until
-  2026-12-23. In cycle 1 the two rules differ on 1 of 149 levels of eleven small systems (CH2O/6-31G's at 23.77 eV has
-  its root at 22.12 eV, and the largest Z up to one is a satellite at 27.64 eV), in SG-Γ/W on none of 28 levels of five
-  in STO-3G.
+- The Matsubara backend, `realaxis.qp_root` (cycle 1) and `SGGWCycle2.quasiparticles` (SG-Γ/W's pole list) took the
+  largest Z up to one too until 2026-12-23. In cycle 1 the two rules differ on 1 of 149 levels of eleven small systems
+  (CH2O/6-31G's at 23.77 eV has its root at 22.12 eV, and the largest Z up to one is a satellite at 27.64 eV), in SG-Γ/W
+  on none of 28 levels of five in STO-3G.
 - Kernel diagrams have no evaluator, so the kernels' sets are checked by their counts and by their place in the exact
   kernels, not against the backend's kernels (TEST_PLAN section 5.3). The toy ladder and the notes' own closed forms
   are not evaluated.
@@ -1416,7 +1499,7 @@ module's docstring.
   systems.
 - The split of the backend's cycle-2 difference on the panel into the transfer box, the boson grid and the
   temperature. It needs backend runs at larger boxes.
-- The notes' form (`notes_residues`) needs a stable Casida problem, so a spin-orbital start past a triplet
+- The notes' form (`notes_residues`) needs excitation energies that are real, so a spin-orbital start past a triplet
   instability raises UnstableStart there, while the pair-space form runs. At the onset of such an instability
   (Ω_T = 0) the pair eigenproblem is defective, and Σ^(1) in spin orbitals keeps about 5e-10 of its eigenvectors'
   lost digits.
