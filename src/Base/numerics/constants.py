@@ -4749,60 +4749,76 @@ CLOSED_FORMS_SCAN_INTERVALS = 64
 CLOSED_FORMS_SCAN_NODES = 16
 # CLOSED_FORMS_SCAN_CELL and CLOSED_FORMS_SCAN_DEGREE: with weights above one allowed (the next constant) the root's
 # search looks at every interval within HEDIN_QP_WINDOW of the level, sampled at the points of the two constants above
-# but without their cap (`sg_il_cycle2._good_roots`). CLOSED_FORMS_SCAN_CELL neighbouring intervals share one short sum:
+# but without their cap (`sg_il_cycle2._roots_near`). CLOSED_FORMS_SCAN_CELL neighbouring intervals share one short sum:
 # the poles within the cell's length of its middle as they are, and the sum of the farther ones as its Chebyshev
-# interpolant of degree CLOSED_FORMS_SCAN_DEGREE, whose error for the nearest of them is about (2 + sqrt(3))^-24 =
-# 2e-14 of its term. One thread searches 4000, 16000 and 65000 poles within 2 Ha of the level in 0.09, 0.39 and 1.8 s
-# (2026-12-22). Against the eigenvalues of the upfolded matrix the search missed none of the 1111 roots with Z in
-# [0.5, 2] of 1500 random lists and found no other. Every root is polished on the whole sum, so the two constants set
-# the time and which brackets are seen, not the roots.
+# interpolant of degree CLOSED_FORMS_SCAN_DEGREE, whose error for the nearest of them is about (2 + sqrt(3))^-24 = 2e-14
+# of its term. Of a long list the poles more than twice HEDIN_QP_WINDOW from the level enter in the same way, through
+# the interpolant of their sum about the level (`sg_il_cycle2._FarSum`, 2026-12-23). One thread searches 4000, 16000 and
+# 65000 poles within 2 Ha of the level in 0.09, 0.39 and 1.8 s (2026-12-22). Against the eigenvalues of the upfolded
+# matrix the search missed none of the 1111 roots with Z in [0.5, 2] of 1500 random lists and found no other, nor any of
+# the 3754 of 4000 lists with complex poles, pair terms and far poles (2026-12-23). Every root is polished on the whole
+# sum, so the two constants set the time and which brackets are seen, not the roots.
 CLOSED_FORMS_SCAN_CELL = 256
 CLOSED_FORMS_SCAN_DEGREE = 24
-# CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) that a one-orbital root of cycle 1's levels for CB-B2
-# (`cb_b2_cycle2.cycle1_levels`), of CB-B2's cycle 2 (`CBB2Cycle2.quasiparticle`) and of SG-I/L's
-# (`SGILCycle2.quasiparticle`, since 2026-12-23) may carry (`sg_il_cycle2.paired_root` with z_max). All three
-# self-energies have negative residues, since the two ends of their terms
-# differ, so the quasiparticle root can lie at Z > 1, where the house rule (`quasiparticle_weight`, the largest Z in
-# (0, 1]) rejects it for a satellite. On the IP panel (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost
-# roots at Z 1.012 to 1.205 to satellites at Z 0.022 to 0.106, 17 to 21 eV away, and cycle 1's level of CH2O's 1b2
+# CLOSED_FORMS_OCCUPIED_GAP, CLOSED_FORMS_SATELLITE_GAP and CLOSED_FORMS_ON_POLE: SG-I/L's chi^(2) at one frequency w is
+# summed over the occupied poles E_m of G^(1) alone (`SGILCycle2.chi_at`, 2026-12-23), the partner's sum over all poles
+# being a resolvent (`resolvent.Resolvent`). The pairs (m, n) of two occupied poles enter it twice with opposite signs,
+# each about 1 / |w - E_m + E_n| large, and the errors of about 1e-13 Ha in the E_m keep them from cancelling, by that
+# error over the distance squared: 4e-5 of chi^(2) at w = 1e-4 i. Pairs closer than CLOSED_FORMS_OCCUPIED_GAP (Ha) are
+# left out of both sums. On H4, LiH and H2O/STO-3G and Ne, HF and H2O/6-31G the largest error of chi^(2) against the sum
+# over pairs of poles is 4e-5 without the gap, 4e-9 at 0.01, 2e-10 at 0.03 and 7e-12 at 0.1 Ha, where that of the slope
+# is 7e-8, and a wider gap gains nothing but costs more (2026-12-23). CLOSED_FORMS_SATELLITE_GAP (Ha) is the distance
+# from the resolvent's frequency within which a satellite stays an unknown of the linear system, so that the inverse
+# distances elsewhere stay below 1e3. CLOSED_FORMS_ON_POLE (Ha) is the distance by which a frequency on a satellite or
+# on a pole left out is moved, where the linear system would be singular.
+CLOSED_FORMS_OCCUPIED_GAP = 0.1
+CLOSED_FORMS_SATELLITE_GAP = 1e-3
+CLOSED_FORMS_ON_POLE = 1e-12
+# CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) that a one-orbital root of the closed forms may carry
+# (`sg_il_cycle2.paired_root` with z_max): cycle 1's (`realaxis.qp_root`, and `cb_b2_cycle2.cycle1_levels` for CB-B2),
+# SG-I/L's (`SGILCycle2.quasiparticle`), SG-Gamma/W's from its pole list (`SGGWCycle2.quasiparticles`) and CB-B2's
+# (`CBB2Cycle2.quasiparticle`), all since 2026-12-23. These self-energies have negative residues, since the two ends of
+# their terms differ, so the quasiparticle root can lie at Z > 1, where the house rule (`quasiparticle_weight`, the
+# largest Z in (0, 1]) rejects it for a satellite. On the IP panel (ADA job 1004883, 2026-12-21) six rows of NaF and LiF
+# lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to 0.106, 17 to 21 eV away, and cycle 1's level of CH2O's 1b2
 # orbital in aug-cc-pVTZ lost one at Z 1.146 to one at Z 0.102, 4.2 eV away (2026-12-22). The root kept is the one
-# nearest the level among those with Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX]. Nearest and not largest, because F
-# can nearly touch zero anywhere on the axis: two roots of opposite weights, which grow without bound as the two meet.
-# The largest Z up to one fails the same way: HF/3-21G's 2 sigma level at 42.28 eV has roots at 40.79 eV (Z 0.857) and
-# 27.14 eV (Z 0.867 with factor_cut 1e-4 and 0.799 without a cut, so the cut alone moved SG-I/L's row by 13.7 eV).
-# The largest Z above one gave up LiCl/6-31G's quasiparticle at Z 0.935 for one of two such roots at Z 1.244 and
-# -1.228, 0.46 Ha below the level (ADA job 1005850, 2026-12-22). The cap keeps out the closest pairs. 2 is a choice:
-# twice the largest weight of a positive self-energy, and above every quasiparticle weight on the panel.
+# nearest the level among those with Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX]. Nearest and not largest, because F can
+# nearly touch zero anywhere on the axis: two roots of opposite weights, which grow without bound as the two meet. The
+# largest Z up to one fails the same way: HF/3-21G's 2 sigma level at 42.28 eV has roots at 40.79 eV (Z 0.857) and 27.14
+# eV (Z 0.867 with factor_cut 1e-4 and 0.799 without a cut, so the cut alone moved SG-I/L's row by 13.7 eV). The largest
+# Z above one gave up LiCl/6-31G's quasiparticle at Z 0.935 for one of two such roots at Z 1.244 and -1.228, 0.46 Ha
+# below the level (ADA job 1005850, 2026-12-22). The cap keeps out the closest pairs. 2 is a choice: twice the largest
+# weight of a positive self-energy, and above every quasiparticle weight on the panel.
 CLOSED_FORMS_Z_MAX = 2.0
 # CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
 # CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more
-# than CLOSED_FORMS_COMPRESS_MIN real poles searches a compressed sum. The poles within CLOSED_FORMS_COMPRESS_WINDOW
-# (Ha) of the level stay exact. The farther ones are grouped per side, per sign of the residue and per geometric bin of
-# the distance from the level, each bin CLOSED_FORMS_COMPRESS_RATIO times as far out as the last, and a bin with more
-# than CLOSED_FORMS_COMPRESS_NODES poles becomes the Gauss rule of that many nodes of its residues. The complex poles
-# within CLOSED_FORMS_PAIR_DISTANCE of the axis enter the search's starting value the same way, and those beyond the
-# window bound no interval of it (2026-12-22): the search over all intervals takes a time that grows as their number to
-# the power 1.8, 22 minutes for HF's HOMO in aug-cc-pVTZ with a million of them and 5.9 hours for N2's (ADA job
-# 1006006). A root found within half the window is polished by Newton's method on the whole sum. The search falls back
-# to the whole sum when the polish moves the root by more than CLOSED_FORMS_COMPRESS_TOL (Ha), leaves its interval or
-# finds no root. Measured on NH3/6-31G (2026-12-08): the compressed sum differs from the whole by at most 4.5e-13 Ha
-# within 1 Ha of the level, and both rows' roots equal the whole sum's in every digit, in 0.07 s against 112 s.
+# than CLOSED_FORMS_COMPRESS_MIN real poles searches a compressed sum, and with weights above one allowed (z_max > 1)
+# the poles near the level alone (CLOSED_FORMS_SCAN_CELL above). The poles within CLOSED_FORMS_COMPRESS_WINDOW (Ha) of
+# the level stay exact. The farther ones are grouped per side, per sign of the residue and per geometric bin of the
+# distance from the level, each bin CLOSED_FORMS_COMPRESS_RATIO times as far out as the last, and a bin with more than
+# CLOSED_FORMS_COMPRESS_NODES poles becomes the Gauss rule of that many nodes of its residues. The complex poles within
+# CLOSED_FORMS_PAIR_DISTANCE of the axis enter the search's starting value the same way, and those beyond the window
+# bound no interval of it (2026-12-22): the search over all intervals takes a time that grows as their number to the
+# power 1.8, 22 minutes for HF's HOMO in aug-cc-pVTZ with a million of them and 5.9 hours for N2's (ADA job 1006006). A
+# root found within half the window is polished by Newton's method on the whole sum. The search falls back to the whole
+# sum when the polish moves the root by more than CLOSED_FORMS_COMPRESS_TOL (Ha), leaves its interval or finds no root.
+# Measured on NH3/6-31G (2026-12-08): the compressed sum differs from the whole by at most 4.5e-13 Ha within 1 Ha of the
+# level, and both rows' roots equal the whole sum's in every digit, in 0.07 s against 112 s.
 CLOSED_FORMS_COMPRESS_MIN = 10000
 CLOSED_FORMS_COMPRESS_WINDOW = 2.0
 CLOSED_FORMS_COMPRESS_RATIO = 1.5
 CLOSED_FORMS_COMPRESS_NODES = 12
 CLOSED_FORMS_COMPRESS_TOL = 1e-8
 
-# CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost levers L3 and L5 (CLOSED_FORMS_COST_2026-12-21.md of the
+# CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost lever L3 (CLOSED_FORMS_COST_2026-12-21.md of the
 # Christmas sizing, 2026-12-21), in MB per process, since each forked worker holds chunks of its own. These go in
 # chunks of about this many MB of arrays each, and only the order of the sums changes:
 # - the ends of the vertex's blocks (`point_group.RowIrreps.vertex_bytes`, in the pole list and in chi_at, whose
 #   chunks of ends are also the tasks of its forked workers, 82 for Ne in aug-cc-pVTZ without its point group),
 # - the poles m of the unit poles' left products and of the two-boson arrays in SG-I/L's pole list
 #   (`SGILCycle2.sigma_c_diagonal`),
-# - the occupied (or the empty) poles of the density response's sandwich between occupied and empty poles of G^(1)
-#   (`SGILCycle2.chi_at`),
-# - the rows of route C (`sg_gw_cycle2.SGGWContour._row_pieces` and `_orbital_node`).
+# - the occupied poles of G^(1) whose products with the vertex give the density response (`SGILCycle2.chi_at`),
+# - the re-screened Coulomb ends of route C (`sg_gw_cycle2.SGGWContour._closed`).
 # 256 MB keeps the chunks of 32 workers near 8 GB and still gives 150 to 360 rows of the pole list per chunk in
 # aug-cc-pVTZ (N1 = 7425 for Ne to 17476 for HF and HCl), where the matrix products run near the BLAS rate (on one
 # thread of the workstation a complex product of 150 rows or more ran within 5 % of its rate at 1000 rows in two runs,
@@ -4815,6 +4831,11 @@ CLOSED_FORMS_CHUNK_MB = 256
 # fixed. 64 blocks keep up to 64 workers busy and split evenly over 32 workers at two CPUs each, the most an ADA tc node
 # (64 CPUs) takes.
 CLOSED_FORMS_FORK_BLOCKS = 64
+# CLOSED_FORMS_LIST_MAX: SG-I/L's quasiparticle search (`SGILCycle2.quasiparticle`) holds the whole pole list of an
+# orbital up to this many poles (32 bytes each), and of a longer one the poles near the level alone (`sigma_near`): one
+# row takes 1.4e8 poles for HF, 2.5e9 for NH3 and 8.9e9 for CO2 in aug-cc-pVTZ, 4.6, 80 and 284 GB. 1e7 keeps the rows
+# of the 6-31G family whole.
+CLOSED_FORMS_LIST_MAX = 10 ** 7
 # CLOSED_FORMS_ROW_CUT: the pole lists of CB-B2's diagonal elements (`closed_forms.cb_b2_rows`) leave out the residues
 # below this fraction of their largest, the symmetry-forbidden ones, which are rounding.
 CLOSED_FORMS_ROW_CUT = 1e-18
@@ -4847,7 +4868,8 @@ CLOSED_FORMS_REAL_TOL = 1e-8
 # before a root search. Symmetry-forbidden poles carry residues of rounding (1e-30 on H2O/6-31G's HOMO), and below each
 # lies a true root within 1e-32 Ha of the pole whose weight Z (about 1e-33) floating point cannot resolve: the pole-sum
 # solver read one as Z = 0.95 and kept it over the quasiparticle (2026-12-07). Dropped residues move a root by less than
-# their size over its distance to their poles, below 1e-10 Ha on the panel and in lists of 4e6 poles (HF/aug-cc-pVDZ).
+# their size over its distance to their poles, below 1e-10 Ha on the panel and in lists of 4e6 poles (HF/aug-cc-pVDZ),
+# and by 1.2e-10 Ha in one of 1.3e8 poles (HF/aug-cc-pVTZ, 2026-12-23), a length that is no longer held whole.
 # The largest residue counts as CLOSED_FORMS_RESIDUE_MAX (Ha^2) at most: two poles a distance d apart whose residues
 # cancel carry about 1 / d, and a cut relative to these dropped enough small residues to move a row by 3e-7 Ha at d =
 # 1e-8 Ha (HF/aug-cc-pVDZ, 2026-12-22).
@@ -4890,11 +4912,20 @@ CLOSED_FORMS_CD_TAIL_NODES = 8
 # |Im E_m| from 0.02 to 3 Ha, against 4.1e-7 at |Im E_m| = 0.04 Ha and 6.6e-3 at 0.1 Ha with CLOSED_FORMS_CD_NEAR
 # alone at 0.02 Ha.
 CLOSED_FORMS_CD_NEAR_RATIO = 3.0
+# CLOSED_FORMS_CD_WINDOW: route C takes the imaginary grid's part of one orbital's element in one pass over the nodes
+# for all points within this (Ha) of a real point, the first one asked for (`sg_gw_cycle2.SGGWContour._window`,
+# 2026-12-23): from its values at the CLOSED_FORMS_SCAN_DEGREE + 1 interpolation points there, each a sum over all poles
+# of G^(1) without their eigenvectors, and the residues of its poles within twice this of that point. A wider window
+# holds more poles, each a vector more at every node, and a narrower one may lose a root search, whose steps are at most
+# CLOSED_FORMS_CD_NEWTON_REACH, so that a second pass is needed.
+CLOSED_FORMS_CD_WINDOW = 0.25
 # CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_NEWTON_MAX_ITER,
 # CLOSED_FORMS_CD_NEWTON_REACH, CLOSED_FORMS_CD_NEWTON_Z_MIN: route C's quasiparticle root
 # (`sg_gw_cycle2.newton_root`). One evaluation of Sigma_pp at x + i h, h = CLOSED_FORMS_CD_NEWTON_STEP (Ha), gives the
 # value and the slope at x with the errors h^2 / 2 |Sigma_pp''| and h^2 / 6 |Sigma_pp'''|, and the slope carries a
-# rounding error of about 1e-18 / h. Against exact pole lists on H4, LiH, Ne and HF/6-31G (2026-12-22, 13 levels) the
+# rounding error of about 1e-18 / h. Where G^(1) has complex poles, whose conjugate terms cancel in the imaginary part,
+# it is up to 1e-15 / h (Z then differs by up to 7e-9 between two ways of summing, CO/STO-3G). Against exact pole lists
+# on H4, LiH, Ne and HF/6-31G (2026-12-22, 13 levels) the
 # value at h = 1e-7 is within 5e-15 Ha of the one at x, and 5e-12 Ha for LiH's Li 1s (|Sigma''| = 1e3 / Ha), and the
 # slope within 2.4e-10. At h = 1e-6 the value is off by up to 5e-10 Ha there, and at 1e-8 the slope by up to 1e-9. The
 # search ends when the last two points' cubic and parabola give the same Z to CLOSED_FORMS_CD_NEWTON_TOL of its value,

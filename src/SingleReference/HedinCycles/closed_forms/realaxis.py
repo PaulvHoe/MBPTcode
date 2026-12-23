@@ -8,9 +8,10 @@ For a start orbital p, the diagonal quasiparticle equation of a cycle is the bac
 
 with z_k the poles of Delta Sigma and r_k their pp residues. For a stable start at T = 0 (or at finite beta) the
 poles are real, and so are the residues (real orbitals), of either sign: the vertex of Sigma^(1) from (HF) gives
-some negative ones. `qp_root` solves the equation exactly with `Solvers.qp_equation.solve_qp_equation_poles`
-(every root bracketed between neighbouring poles, the one of largest weight Z = 1/(1 - dSigma_pp/dw) kept), after
-dropping the residues of rounding size (`diagonal`). A
+some negative ones. `qp_root` solves the equation exactly by the closed forms' one root search
+(`sg_il_cycle2.paired_root`), after dropping the residues of rounding size (`diagonal`), and keeps the root nearest
+the level among those of weight Z = 1/(1 - dSigma_pp/dw) between QP_WINDOW_Z_MIN and CLOSED_FORMS_Z_MAX (since
+2026-12-23), or with z_max = 1 the root of largest Z in (0, 1], the backend's rule. A
 start whose Casida problem is unstable (a complex TDHF pair, MgO/6-31G) gives complex poles: the root is then
 not defined and `qp_root` returns NaN with the complex poles listed.
 
@@ -25,8 +26,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from src.Base.numerics.constants import (CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_MAX,
-                                         CLOSED_FORMS_RESIDUE_TOL, HEDIN_QP_ETA, HEDIN_QP_WINDOW)
-from src.Solvers.qp_equation import solve_qp_equation_poles
+                                         CLOSED_FORMS_RESIDUE_TOL, CLOSED_FORMS_Z_MAX, HEDIN_QP_ETA, HEDIN_QP_WINDOW)
 
 
 @dataclass
@@ -125,15 +125,18 @@ def is_real(poles, residues):
                 and np.all(np.abs(residues.imag) <= CLOSED_FORMS_REAL_TOL))
 
 
-def qp_root(start, sigma, p):
-    """The Root of start orbital p for the line e + sigma (sigma = Delta Sigma, a PoleSum)."""
+def qp_root(start, sigma, p, z_max=CLOSED_FORMS_Z_MAX, out=None):
+    """The Root of start orbital p for the line e + sigma (sigma = Delta Sigma, a PoleSum) by `paired_root`: of the
+    roots with Z in [QP_WINDOW_Z_MIN, z_max] the one nearest the level, or with z_max = 1 the one of largest Z in
+    (0, 1]. out (a dict) receives its notes, 'quasiparticle' False where no root has such a Z."""
+    from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import PairedPoleSum, paired_root
     s0, z, r = diagonal(sigma, p)
     level = float(start.e[p] + s0.real)
     if not is_real(z, r):
         bad = z[(np.abs(z.imag) > CLOSED_FORMS_REAL_TOL) | (np.abs(r.imag) > CLOSED_FORMS_REAL_TOL)]
         return Root(p, float('nan'), float('nan'), level, bad)
-    w, Z = solve_qp_equation_poles(r.real, z.real, level)
-    return Root(p, float(w), float(Z), level)
+    line = PairedPoleSum(np.array([[s0.real]]), z.real, r.real[:, None, None], (np.zeros(0),) * 3)
+    return paired_root(p, float(start.e[p]), line, out=out, z_max=z_max)
 
 
 def sigma_pp(sigma, p, w):

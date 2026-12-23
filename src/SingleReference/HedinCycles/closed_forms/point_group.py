@@ -239,6 +239,19 @@ class IrrepPoles:
         at = np.flatnonzero(place >= 0)
         return at, place[at]
 
+    def right_columns(self, ms):
+        """The right eigenvectors R_m of the poles ms as columns (rows, ms), real where all these poles are."""
+        out = self.R[:, ms]
+        at, i = self._complex(ms)
+        if len(at):
+            out = out.astype(complex)
+            out.imag[:, at] = self.R_im[:, i]
+        return out
+
+    def left_columns(self, ms):
+        """The left eigenvectors L_m of the poles ms as columns (rows, ms) (left_rows)."""
+        return self.left_rows(ms).T
+
     def left_rows(self, ms):
         """The left eigenvectors L_m of the poles ms as rows (ms, rows), real where all these poles are."""
         out = self.LT[ms]
@@ -283,11 +296,7 @@ class IrrepPoles:
 
     def vectors(self):
         """(R, L) of all poles as columns (rows, m) each."""
-        R = self.R
-        if len(self.cx):
-            R = R.astype(complex)
-            R.imag[:, self.cx] = self.R_im
-        return R, self.left_rows(slice(None)).T
+        return self.right_columns(slice(None)), self.left_columns(slice(None))
 
 
 def _join(parts, axis=0):

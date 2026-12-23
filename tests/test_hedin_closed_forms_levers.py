@@ -1,10 +1,10 @@
-"""Closed forms of the Hedin cycles: the exact cost levers of SG-I/L's cycle 2 (`closed_forms.SGILCycle2`) and of
-route C (`closed_forms.sg_gw_cycle2.SGGWContour`), and the merge of coincident poles before a root search
+"""Closed forms of the Hedin cycles: the exact cost levers of SG-I/L's cycle 2 (`closed_forms.SGILCycle2`) and of route
+C (`closed_forms.sg_gw_cycle2.SGGWContour`), and the merge of coincident poles before a root search
 (`closed_forms.realaxis.pole_groups`). The levers change the order of the sums and nothing else, and the merge gives the
-groups of a comparison pair by pair. L1 and L5 are checked here against the code they replace, L2 and L3 against other
-settings of the new code (one worker, chunks of one end and one pole, fewer fork blocks), and the merge against its rule
-taken pair by pair. The checks of the pole list and of route C against paths without the chunks and the forks are
-test_hedin_closed_forms_cycle2's check_diagonal (the one-orbital path against the whole pole list's element) and
+groups of a comparison pair by pair. L1 and chi^(2) are checked here against the forms they replace, L2 and L3 against
+other settings of the new code (one worker, chunks of one end and one pole, fewer fork blocks), and the merge against
+its rule taken pair by pair. The checks of the pole list and of route C against paths without the chunks and the forks
+are test_hedin_closed_forms_cycle2's check_diagonal (the one-orbital path against the whole pole list's element) and
 test_hedin_closed_forms_sggw's check_route_c (route C against route A).
 
 L1: `Blocks.left` takes the term of the boson block (one matrix per side, occupied or virtual satellite orbital) as one
@@ -13,10 +13,12 @@ nodes and, at a point off its grid, the chunks of ends of chi^(2) (`chi_at`) run
 from the caller (`sg_il_cycle2.each_task` over processes.fork_ranges), each writing its results into shared memory. A
 worker does not fork again, so chi_at's chunks run in turn inside the workers of route C's nodes. L3: the blocks of the
 vertex H are built a chunk of ends at a time and its left products L^T H taken a chunk of poles m of G^(1) at a time
-(SGILCycle2.chunk_mb MB), and the start's part of the pole list sums over the poles first, W = L diag(-f) R_n^T. L5:
-chi^(2)(w) takes the sandwich L^T H R only between occupied and empty poles of G^(1), where the bubble factor f_n - f_m
-is nonzero, and closes each chunk at once with that factor and the orbital rows of R and L. L4, the point group's
-blocks, has a test of its own (test_hedin_closed_forms_irreps), and the molecules here run without a point group, as one
+(SGILCycle2.chunk_mb MB), and the start's part of the pole list sums over the poles first, W = L diag(-f) R_n^T. L5
+took the sandwich L^T H R of chi^(2)(w) only between occupied and empty poles of G^(1), where the bubble factor f_n -
+f_m is nonzero. Since 2026-12-23 chi_at sums over the occupied poles alone and takes the partner's sum as a resolvent
+(test_hedin_closed_forms_resolvent). Its rounding is that of the energies E_m, about 1e-14 of the largest (20 Ha for
+H2O's 1s), over the distance |w - E_m + E_n|, so its bar here is RESOLVENT_TOL. L4, the point group's blocks, has a test
+of its own (test_hedin_closed_forms_irreps), and the molecules here run without a point group, as one
 block. The pairs of near-confluent poles E_m - w_nu = D_k (within CLOSED_FORMS_CONFLUENT_GAP), which the pole list keeps
 whole as pair terms, are found on the satellites D_k sorted (`sg_il_cycle2.near_pairs`). The merge takes poles closer
 than CLOSED_FORMS_POLE_MERGE as one group without comparing all pairs, whose number grows as the square of an atom's
@@ -29,8 +31,8 @@ BLAS thread, 2026-12-21 and 2026-12-22):
 |---|---|---|
 | 1. L1: left = L^T H.dense(), H's blocks at w = 0.7i (H2O/STO-3G) | 3e-16 | 1e-13 |
 | 2. near_pairs = the dense test at every w_nu of H4/STO-3G: at the gap 0.02 Ha, at the gap equal to w_nu's smallest distance between a D_k and an E_m - w_nu (the pair there is out) and one ulp above it (the pair is in) | equal, 13 pairs, 8 on the edge | equal |
-| 3. L5: chi_at = the bubble form with the whole sandwich (H2O/STO-3G, w = 0.7i and 0.05i) | 3.5e-16 | 1e-13 |
-| 4. L3: chunks of 1e-3 MB (one end and one pole a chunk) = the default ones: the HOMO's pole list with its pair terms at the gap 0.02 Ha (H4/STO-3G, 13 pairs of unit poles, and LiH/STO-3G, 137 pairs of which 24 two-boson ones) and chi_at (H2O/STO-3G), and at 0.02 MB (one end and about 11 poles a chunk) route C's HOMO element at five points (H2O/STO-3G) | 5e-17, 2e-18, 5e-16, 3e-16 | 1e-13 |
+| 3. chi_at = the bubble form with the whole sandwich (H2O/STO-3G, w = 0.7i and 0.05i) | 2.3e-12 | 1e-10 |
+| 4. L3: chunks of 1e-3 MB (one end and one pole a chunk) = the default ones: the HOMO's pole list with its pair terms at the gap 0.02 Ha (H4/STO-3G, 13 pairs of unit poles, and LiH/STO-3G, 137 pairs of which 24 two-boson ones) and chi_at (H2O/STO-3G), and at 0.02 MB (one end a chunk) route C's HOMO element at five points (H2O/STO-3G) | 9e-17, 1e-16, 6e-15, 2e-14 | 1e-13, 1e-13, 1e-10, 1e-10 |
 | 5. L3 within a fork block: the HOMO's pole list in 3 fork blocks (several unit poles a block and a piece) = in CLOSED_FORMS_FORK_BLOCKS = 64 (one a block on these molecules, which have 8 and 16 unit poles), H4/STO-3G and LiH/STO-3G | 1.9e-16, 1.3e-16 | 1e-13 |
 | 6. L2: two forked workers = one, bitwise: the pole list with its pair terms (H4), and in the chunks of check 4 chi_at, which forks once over its chunks of ends, and route C's element (H2O). each_task's two tasks on two workers ran in two child processes, neither of which would fork again | equal | equal |
 | 7. The merge: pole_groups = its rule pair by pair on MERGE_LISTS lists of up to 24 poles on and around the merge distance (lattices, real chains, conjugate pairs, clusters and levels in three half planes) and on the pole lists of check 4, and one group for MERGE_LONG poles equal to rounding and two for as many in conjugate pairs, whose pairs would take hours one by one | equal | equal |
@@ -57,6 +59,7 @@ from src.SingleReference.HedinCycles.closed_forms.realaxis import pole_groups  #
 from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import SGGWContour  # noqa: E402
 
 LEVER_TOL = 1e-13                           # the levers change the order of the sums only
+RESOLVENT_TOL = 1e-10                       # what goes through a resolvent instead of a sum over the poles
 PAIR_GAP = 0.02                             # Ha, the gap of test_hedin_closed_forms_cycle2's pair terms on H4
 TINY_CHUNK_MB = 1e-3                        # one end and one pole a chunk on these molecules
 ROUTE_C_CHUNK_MB = 0.02                     # route C: one end and about 11 poles a chunk (H2O/STO-3G)
@@ -125,7 +128,7 @@ def route_c(c2, chunk_mb=None, workers=1):
 
 
 def chi_whole(c2, w):
-    """chi^(2)(w) by the bubble form with the whole sandwich L^T H R (the code before lever L5)."""
+    """chi^(2)(w) by the bubble form with the whole sandwich L^T H R (the code of milestone 2)."""
     n, F, R, L, E, f = c2.n, c2.F, c2.R, c2.L, c2.E, c2.f
     dens = np.einsum('Pba,am,bn->Pmn', F, R[:n], L[:n], optimize=True)
     occ = f[None, :] - f[:, None]
@@ -165,9 +168,9 @@ def check_near_pairs(c2, name):
 
 
 def check_chi(c2, name):
-    """3. L5: chi_at against the bubble form with the whole sandwich."""
+    """3. chi_at against the bubble form with the whole sandwich."""
     err = max(rel(c2.chi_at(w), chi_whole(c2, w)) for w in (0.7j, 0.05j))
-    return check(err < LEVER_TOL, f'{name}: L5, chi_at = the bubble form with the whole sandwich', f'{err:.1e}')
+    return check(err < RESOLVENT_TOL, f'{name}: chi_at = the bubble form with the whole sandwich', f'{err:.1e}')
 
 
 def chi_tiny(c2, workers=1):
@@ -191,7 +194,7 @@ def check_chunks(cs, lists, route_default, route_small, name_c):
         counts.append(f'{len(lists[name][2][0])} on {name}')
     errs.append(rel(chi_tiny(cs[name_c]), cs[name_c].chi_at(0.7j)))
     errs.append(rel(route_small, route_default))
-    return check(same and max(errs) < LEVER_TOL,
+    return check(same and max(errs[:-2]) < LEVER_TOL and max(errs[-2:]) < RESOLVENT_TOL,
                  f'L3, chunks of {TINY_CHUNK_MB} MB ({ROUTE_C_CHUNK_MB} MB in route C) = the default ones: the HOMO\'s '
                  f'pole list with its pair terms ({", ".join(counts)}), {name_c}\'s chi_at and route C',
                  ', '.join(f'{e:.1e}' for e in errs))

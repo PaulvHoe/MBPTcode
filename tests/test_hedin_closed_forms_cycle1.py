@@ -101,7 +101,7 @@ from src.Base.numerics.numerics import Numerics
 from src.SingleReference.GW.fci_vertex_split import casida_residues, casida_rungs, pole_arrays
 from src.SingleReference.GW.quasi_boson import QPqb
 from src.SingleReference.HedinCycles.closed_forms import Cycle1, PoleSum, Start, UnstableStart, casida_t0, qp_root
-from src.SingleReference.HedinCycles.closed_forms.compare import (backend_delta_sigma, fermion_points, rates,
+from src.SingleReference.HedinCycles.closed_forms.compare import (backend_delta_sigma, fermion_points, qp_row, rates,
                                                                   relative as rel, richardson)
 from src.SingleReference.HedinCycles.closed_forms.realaxis import (line_pole, negative_residues, negative_weight,
                                                                    sigma_pp, spectral)
@@ -542,9 +542,11 @@ def check_real_axis_molecules():
 def check_real_axis_synthetic():
     """qp_root and the T = 0 refusal on cases built by hand. Two coincident poles with complex conjugate residues (a
     degenerate level in an arbitrary eigenbasis) are one real pole. A complex pair of poles, or a real pole with a
-    complex residue, gives a NaN root with those poles listed. A two-level start, levels -0.05 and 0.05 Ha, with one
-    auxiliary function B = [[1, 0.6], [0.6, 1]], is unstable from (HF) (A - B = -0.54 Ha): its Casida problem and its
-    T = 0 Delta Sigma^(1) are refused, and at beta = 20/Ha its roots are NaN with the complex poles listed."""
+    complex residue, gives a NaN root with those poles listed. Of a root with Z above one beside the level and a
+    satellite, qp_root keeps the first, and with z_max = 1, as in qp_row, the second. A two-level start, levels -0.05
+    and 0.05 Ha, with one auxiliary function B = [[1, 0.6], [0.6, 1]], is unstable from (HF) (A - B = -0.54 Ha): its
+    Casida problem and its T = 0 Delta Sigma^(1) are refused, and at beta = 20/Ha its roots are NaN with the complex
+    poles listed."""
     ok = True
     one = types.SimpleNamespace(e=np.zeros(1))
     split = qp_root(one, PoleSum(np.zeros((1, 1)), [-1.0, 0.5, 0.5 + 1e-14],
@@ -559,6 +561,20 @@ def check_real_axis_synthetic():
                 and np.allclose(tilt.complex_poles, [0.3]),
                 'a complex pair of poles, or a complex residue: no root, the poles listed',
                 f'{pair.complex_poles}, {tilt.complex_poles}')
+    # w = -1e-3 / (w - 0.1) + 0.05 / (w - 2) is a cubic: a root at Z 1.13 beside the level, a satellite at Z 0.01
+    poles, res, notes = np.array([0.1, 2.0]), np.array([-1e-3, 0.05]), {}
+    line = PoleSum(np.zeros((1, 1)), poles, res[:, None, None])
+    got = [qp_root(one, line, 0, out=notes), qp_root(one, line, 0, z_max=1.0)]
+    cubic = np.poly1d([1.0, -poles.sum(), poles.prod(), 0.0]) - np.poly1d([res.sum(), -res @ poles[::-1]])
+    w = np.sort(cubic.roots.real)
+    Z = 1.0 / (1.0 + (res / (w[:, None] - poles) ** 2).sum(axis=1))
+    near, house = np.argmin(np.abs(w)), np.argmax(np.where((Z > 0.0) & (Z <= 1.0), Z, 0.0))
+    err = max(abs(r.energy - w[k]) + abs(r.weight - Z[k]) for r, k in zip(got, (near, house)))
+    row = qp_row(one, line, 0)
+    ok &= check(err < 1e-10 and Z[near] > 1.0 and Z[house] < 0.5 and notes['quasiparticle'] and notes['z_above_one']
+                and (row['energy'], row['weight']) == (got[1].energy, got[1].weight),
+                'a residue of negative sign beside the level: qp_root keeps the root beside the level at Z above one, '
+                'and with z_max = 1, as in qp_row, the satellite', f'{err:.1e}, Z {Z[near]:.3f} and {Z[house]:.3f}')
     B = np.array([[[1.0, 0.6], [0.6, 1.0]]])
     st = Start('HF', [-0.05, 0.05], 0.0, 1, B, B, 2, 'unstable two-level start')
     refused = []

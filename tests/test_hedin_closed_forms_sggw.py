@@ -10,9 +10,9 @@ n_vertex = m_vertex, n and m its fermion and boson indices and beta its inverse 
 design note's section 10.8 are given in brackets.
 
 Tier 1 (H4/STO-3G, spacing 1.4 Bohr, and LiH/STO-3G, bond 1.6 Bohr, with exact factors)
-1. [3] dchi from its factors against milestone 2's bubble form, M_D by Bmat's eigenpairs against the inverse of
+1. [3] dchi from its factors against milestone 2's `chi_at`, M_D by Bmat's eigenpairs against the inverse of
    1 - dchi, and det(1 - dchi(w)) = det(w - Bmat) / det(w - d) at four complex points (route B is not built). On H4
-   each real Omega2_x farther than 1e-3 Ha from dchi's poles makes 1 - dchi by the bubble form singular, with the null
+   each real Omega2_x farther than 1e-3 Ha from dchi's poles makes 1 - dchi by `chi_at` singular, with the null
    vector p_x.
 2. M^(2) has no pole at +-Omega_S: b^T M_D(+-Omega_S) = 0 for the TDHF projections b = <S|F> and <S~|F>, and
    M^(2) - 1 by its poles Omega2_x against M^(1) M_D - 1.
@@ -22,7 +22,7 @@ Tier 1 (H4/STO-3G, spacing 1.4 Bohr, and LiH/STO-3G, bond 1.6 Bohr, with exact f
    2.3e-8 of the largest) put eigenvalues 1.3e-8 Ha from that pole, where M_D's pole form loses digits. The span test
    has no such distance.
 4. Sigma^(2)_c's pole list against its body form, and on H4 against the closure's integral over the imaginary
-   transferred frequency with M_D as the inverse of 1 - dchi by the bubble form (no boson matrix, and the family (iii)
+   transferred frequency with M_D as the inverse of 1 - dchi by `chi_at` (no boson matrix, and the family (iii)
    left in the integrand).
 5. The one-orbital path against the full pole list's pp elements. Its HOMO and LUMO roots solve
    w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) on the full list, and Z equals a four-point difference there (qp_root
@@ -38,10 +38,10 @@ Tier 1 (H4/STO-3G, spacing 1.4 Bohr, and LiH/STO-3G, bond 1.6 Bohr, with exact f
    crosses poles of G^(1), and 1e-4 Ha below and above the HOMO pole of G^(1), where the subtraction of that pole
    carries the integral), and the roots and Z of every occupied level and the LUMO by route C's Newton search from
    SG-I/L's root, in 2 evaluations of Sigma^(2)_pp for the HOMO and the LUMO and at most 4 for LiH's Li 1s, a level
-   close to satellites (Z = 0.11). The design's bar for the panel labels is 1e-8 Ha in the roots. Measured: 2.1e-12
-   relative at the points, 6.2e-13 Ha in the roots, 1.9e-11 in Z. Route C without re-screening (rescreening='none',
+   close to satellites (Z = 0.11). The design's bar for the panel labels is 1e-8 Ha in the roots. Measured: 2.8e-12
+   relative at the points, 6.3e-13 Ha in the roots, 1.2e-11 in Z. Route C without re-screening (rescreening='none',
    M_D = 1), from 0.01 Ha off, against milestone 2's exact SG-I/L roots and Z, which keep every pole of the vertex
-   (measured 7e-15 Ha and 7e-12).
+   (measured 7e-15 Ha and 4e-11).
 8. The linearized re-screening L (rescreening='linear', M_D replaced by 1 + dchi) on H4 by route C against the same
    deformation by adaptive quadrature (scipy's quad_vec, the dense vertex, a second code path), at SG-Gamma/W's HOMO
    root and 1e-4 Ha below the HOMO pole of G^(1). L has no pole list.
@@ -70,7 +70,7 @@ Tier 1 on a complex pole of G^(1) (H2O/STO-3G, all electrons, as milestone 2's t
 14. Route C at the complex pair E_c of G^(1) (Im E_c = 0.0173 Ha), without re-screening and with near 0.005 Ha (below
     a third of Im E_c), against SG-I/L's exact Sigma^(2)_c (its body form) for the O 1s orbital at Re E_c and 0.01 and
     0.04 Ha above it, where route C subtracts E_c by its real part and the window CLOSED_FORMS_CD_NEAR_RATIO Im E_c
-    (review of 2026-12-09, finding A1). Measured 2.9e-14 relative. Without that window the point 0.01 Ha above is off
+    (review of 2026-12-09, finding A1). Measured 1.1e-12 relative. Without that window the point 0.01 Ha above is off
     by 2.2e-5, and with the complex distance |z - E_c| < near (the rule until the review) the point at Re E_c by 0.13.
 
 The root search on its own (sg_gw_cycle2.newton_root, no molecule)
@@ -85,11 +85,17 @@ The root search on its own (sg_gw_cycle2.newton_root, no molecule)
     differ by 0.6 and 0.3 Ha. On Ne's 2s level in model form (a pole of weight -5.5e-4 at 0 on a straight line, the
     line's own root 0.023 above it), which has no real root, no step is longer than CLOSED_FORMS_CD_NEWTON_REACH and
     the search ends without a root. Without that bound its longest step is 27 Ha.
+
+The root rule of the pole list (route A, no molecule)
+16. SGGWCycle2.quasiparticles keeps the root nearest the level with Z from 0.5 to CLOSED_FORMS_Z_MAX (since 2026-12-23,
+    as SG-I/L's cycle 2), on a constructed pp element whose root beside the level has Z above one, where the largest Z
+    in (0, 1], kept with z_max = 1, is a satellite's.
 """
 import os
 import sys
 import time
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 from pyscf import ao2mo, gto, scf
@@ -180,8 +186,8 @@ def check_boson(gw, name):
             count += 1
         ok_null = null < NULL_TOL
         text += f', null vectors of {count} real Omega2_x {null:.1e}'
-    label = (f'{name}: dchi factored = its bubble form, det(1 - dchi) = det(w - Bmat) / det(w - d), M_D by '
-             f'eigenpairs = (1 - dchi)^-1')
+    label = (f'{name}: dchi factored = that by chi_at, det(1 - dchi) = det(w - Bmat) / det(w - d), M_D by eigenpairs = '
+             f'(1 - dchi)^-1')
     if name.startswith('H4'):
         label += ', each real Omega2_x a zero of 1 - dchi'
     return check(e_fac < 2e-11 and e_det < 1e-11 and e_md < ROUNDING_TOL and ok_null, label, text)
@@ -540,6 +546,23 @@ def check_newton_root():
                       'a root', f'evaluations {at_root[2]} and {[c for _, _, c in none]}')
 
 
+def check_root_rule():
+    """16. The root that quasiparticles keeps of w = -1e-3 / (w - 0.1) + 0.05 / (w - 2)."""
+    poles, res = np.array([0.1, 2.0]), np.array([-1e-3, 0.05])
+    sig = sg_gw_cycle2.PairedPoleSum(np.zeros((1, 1)), poles, res[:, None, None], (np.zeros(0),) * 3)
+    of = SimpleNamespace(il=SimpleNamespace(e=np.zeros(1)), sigma_diagonals=lambda ps, hermitian: [sig] * len(ps))
+    notes, got = [], []
+    for options in (dict(out=notes), dict(z_max=1.0)):
+        (root, _), = SGGWCycle2.quasiparticles(of, [0], **options)
+        d = root.energy - poles
+        got.append((abs(root.energy - (res / d).sum()), abs(root.weight - 1.0 / (1.0 + (res / d ** 2).sum())), root))
+    near, house = got[0][2], got[1][2]
+    return check(max(max(x[:2]) for x in got) < ROUNDING_TOL and abs(near.energy) < 0.1 and near.weight > 1.0
+                 and abs(house.energy) > 1.0 and house.weight < 0.5 and notes[0]['quasiparticle'],
+                 "the pole list's root: the one beside the level at Z above one, and with z_max = 1 the satellite",
+                 f'{near.energy:.4f} Ha (Z {near.weight:.3f}) and {house.energy:.4f} Ha (Z {house.weight:.3f})')
+
+
 def run():
     warnings.simplefilter('ignore')
     t0 = time.time()
@@ -559,7 +582,7 @@ def run():
     ok &= check_blind_channel()
     print('check_complex_pole')
     ok &= check_complex_pole()
-    for f in (check_newton_root, check_backend, check_order):
+    for f in (check_newton_root, check_root_rule, check_backend, check_order):
         print(f.__name__)
         ok &= f()
     print(f'{time.time() - t0:.1f} s')

@@ -59,7 +59,8 @@ Sigma^(2)_c has no static part. The density response is the bubble of the upfold
 
     chi^(2)_PQ(w) = s sum_(m, n) (f_n - f_m) / (w - E_m + E_n) [sum_ab F^P_ba R_m,a L_n,b] [L_m^T H^Q(w) R_n],
 
-with poles at E_m - E_n and at the w_nu. Confluent cases (two poles of a partial fraction within
+with poles at E_m - E_n and at the w_nu. At one frequency `chi_at` takes it from the occupied poles alone, the sum over
+the partner n being a resolvent of H1. Confluent cases (two poles of a partial fraction within
 CLOSED_FORMS_CONFLUENT_GAP: Omega_S = Omega_V + Omega_T, E_m - w_nu = D_k, E_m - E_n = w_nu) raise ConfluentPoles, the
 double poles they need not being carried here, whatever the weight of the pair. The one-orbital path
 (`sigma_c_diagonal`) keeps the pairs of E_m - w_nu = D_k whole instead.
@@ -69,20 +70,23 @@ poles. The full residue matrices are meant for small systems (tests, the dimer, 
 carries the irreps of its orbitals (Start.irreps), the TDHF, H1's eigenproblem, the one-orbital pole list
 (`sigma_c_diagonal`) and chi^(2) at one frequency (`chi_at`) run on the blocks of `point_group` (the cost note's lever
 L4), which leave out what symmetry sets to zero. With g irreps of equal size the eigenproblem and chi_at cost g^2 times
-less and a pole list is g times shorter. Without irreps the same code runs on one block.
+less and a pole list is g times shorter. Without irreps the same code runs on one block. A pole list takes 32 bytes a
+pole, 284 GB for one orbital of CO2 in aug-cc-pVTZ. The quasiparticle's root needs the poles within 2 Ha of its level
+alone and the sum of the others (`sigma_near`, a NearPoleSum), which `quasiparticle` takes for a long list.
 """
 import threading
 from functools import cached_property
 from itertools import groupby
 
 import numpy as np
-from numpy.polynomial.chebyshev import chebinterpolate, chebval
+from numpy.polynomial.chebyshev import chebinterpolate, chebpts1, chebval
 from scipy.optimize import brentq, minimize_scalar
 
 from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
-                                         CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
+                                         CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_LIST_MAX, CLOSED_FORMS_OCCUPIED_GAP,
+                                         CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
                                          CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_MAX,
                                          CLOSED_FORMS_SCAN_CELL, CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SCAN_INTERVALS,
                                          CLOSED_FORMS_SCAN_NODES, CLOSED_FORMS_TRIPLE_GAP, CLOSED_FORMS_Z_MAX,
@@ -94,6 +98,7 @@ from src.SingleReference.HedinCycles.closed_forms.point_group import (IrrepPoles
                                                                       product)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, diagonal
+from src.SingleReference.HedinCycles.closed_forms.resolvent import Resolvent
 from src.SingleReference.HedinCycles.closed_forms.start import Start
 from src.Solvers.qp_equation import select_qp_root, solve_qp_equation_poles
 
@@ -163,35 +168,123 @@ class PairedPoleSum(PoleSum):
         return super().__call__(z) + extra[..., None, None]
 
 
+class NearPoleSum(PairedPoleSum):
+    """The pp element of a self-energy difference near its level alone (`SGILCycle2.sigma_near`): the poles and pair
+    terms within 2 HEDIN_QP_WINDOW of the level as a PairedPoleSum, and the sum of all others, which are not held, as
+    `far` (a `_FarSum`). It holds within HEDIN_QP_WINDOW of the level, on the real axis and near it. count is the number
+    of poles of the whole list."""
+
+    def __init__(self, static, poles, residues, pairs, far, count):
+        super().__init__(static, poles, residues, pairs)
+        self.far, self.count = far, count
+
+    def __call__(self, z):
+        return super().__call__(z) + self.far(z)[0][..., None, None]
+
+
+def _pole_sums(w, z, r, block=2 ** 17):
+    """(S, T) at the real points w, S = sum_j r_j / (w - z_j) and T = sum_j r_j / (w - z_j)^2 = -S', about `block`
+    elements 1 / (w_i - z_j) at a time. z and r are taken as real numbers where all their imaginary parts are zero."""
+    z, r = _real(z), _real(r)
+    S, T = np.zeros((2, len(w)), dtype=np.result_type(z, r, float))
+    step = max(1, block // len(w))
+    for j in range(0, len(z), step):
+        d = 1.0 / (w[:, None] - z[j:j + step])
+        S += d @ r[j:j + step]
+        T += np.square(d, out=d) @ r[j:j + step]
+    return S, T
+
+
+def _pair_sums(w, a, b, A):
+    """`_pole_sums` of the pair terms A_j / ((w - a_j)(w - b_j))."""
+    da, db = 1.0 / (w[:, None] - a), 1.0 / (w[:, None] - b)
+    g = A * da * db
+    return g.sum(axis=1), (g * (da + db)).sum(axis=1)
+
+
+class _FarSum:
+    """The sum S(w) of poles farther than 2 half (Ha) from mid, on the stretch of the real axis within half of mid, as a
+    Chebyshev interpolant of degree CLOSED_FORMS_SCAN_DEGREE, and -S'(w) as another. The error for the nearest of them
+    is about (2 + sqrt(3))^-24 = 2e-14 of its term. `add` takes poles in, which are not held, `values` holds the sums at
+    the interpolation points `nodes`, `largest` the largest |r| of the poles taken in, and calling it, once all poles
+    are in, gives (S, -S') at the points w."""
+
+    def __init__(self, mid, half):
+        self.mid, self.half, self.largest = mid, half, 0.0
+        self.nodes = mid + half * chebpts1(CLOSED_FORMS_SCAN_DEGREE + 1)
+        self.values = np.zeros((2, len(self.nodes)), dtype=complex)
+
+    def add(self, z, r):
+        self.values += _pole_sums(self.nodes, z, r)
+        self.largest = float(np.abs(_real(r)).max(initial=self.largest))
+
+    @cached_property
+    def coef(self):
+        return chebinterpolate(lambda t: self.values.real.T, CLOSED_FORMS_SCAN_DEGREE)
+
+    def __call__(self, w):
+        return chebval((w - self.mid) / self.half, self.coef)
+
+
 class _AxisEquation:
-    """F(w) = w - level - S_real(w) - S_c(w) and F'(w) on real points w: S_real the real poles' sum and S_c the smooth
-    part (the complex poles and the pair terms kept whole), real on the real axis."""
+    """F(w) = w - level - S_real(w) - S_c(w) - S_far(w) and F'(w) on real points w: S_real the real poles' sum, S_c the
+    smooth part (the complex poles and the pair terms kept whole), real on the real axis, and S_far, where `far` is
+    given, the sum of the poles that are not held (a `_FarSum`)."""
 
     BLOCK = 2 ** 21                                                                 # elements per block of points
 
-    def __init__(self, level, zr, rr, zc, rc, pairs):
-        self.level, self.zr, self.rr, self.zc, self.rc = level, zr, rr, zc, rc
+    def __init__(self, level, zr, rr, zc, rc, pairs, far=None):
+        self.level, self.zr, self.rr, self.zc, self.rc, self.far = level, zr, rr, zc, rc, far
         self.pa, self.pb, self.pA = pairs
+
+    def __len__(self):
+        return len(self.zr) + len(self.zc) + len(self.pA)
+
+    def sums(self, w):
+        """(S, -S') at the points w, S = S_real + S_c + S_far."""
+        S, T = np.empty(w.shape), np.empty(w.shape)
+        if len(self) > self.BLOCK:                                                  # a long list, in blocks of poles
+            parts = [_pole_sums(w, self.zr, self.rr), _pole_sums(w, self.zc, self.rc),
+                     _pair_sums(w, self.pa, self.pb, self.pA)]
+            S[:], T[:] = (sum(x[i].real for x in parts) for i in (0, 1))
+        else:
+            rows = max(1, self.BLOCK // max(len(self), 1))
+            for i in range(0, len(w), rows):
+                x = w[i:i + rows, None]
+                d = 1.0 / (x - self.zr)
+                t = self.rr * d
+                s, ds = t.sum(axis=1), (t * d).sum(axis=1)
+                dc = 1.0 / (x - self.zc)
+                tc = self.rc * dc
+                s, ds = s + tc.sum(axis=1).real, ds + (tc * dc).sum(axis=1).real
+                if len(self.pA):
+                    g, dg = _pair_sums(w[i:i + rows], self.pa, self.pb, self.pA)
+                    s, ds = s + g.real, ds + dg.real
+                S[i:i + rows], T[i:i + rows] = s, ds
+        if self.far is not None:
+            s, ds = self.far(w)
+            S, T = S + s, T + ds
+        return S, T
 
     def __call__(self, w):
         w = np.atleast_1d(np.asarray(w, dtype=float))
-        F, dF = np.empty(w.shape), np.empty(w.shape)
-        rows = max(1, self.BLOCK // max(len(self.zr) + len(self.zc) + len(self.pA), 1))
-        for i in range(0, len(w), rows):
-            x = w[i:i + rows, None]
-            d = 1.0 / (x - self.zr)
-            t = self.rr * d
-            s, ds = t.sum(axis=1), (t * d).sum(axis=1)
-            dc = 1.0 / (x - self.zc)
-            tc = self.rc * dc
-            s, ds = s + tc.sum(axis=1).real, ds + (tc * dc).sum(axis=1).real
-            if len(self.pA):
-                da, db = 1.0 / (x - self.pa), 1.0 / (x - self.pb)
-                g = self.pA * da * db
-                s, ds = s + g.sum(axis=1).real, ds + (g * (da + db)).sum(axis=1).real
-            F[i:i + rows] = w[i:i + rows] - self.level - s
-            dF[i:i + rows] = 1.0 + ds
-        return F, dF
+        S, T = self.sums(w)
+        return w - self.level - S, 1.0 + T
+
+    def part(self, r, c, p, far):
+        """The equation with the real poles r, the complex poles c and the pair terms p (masks) alone, and `far`."""
+        return _AxisEquation(self.level, self.zr[r], self.rr[r], self.zc[c], self.rc[c],
+                             (self.pa[p], self.pb[p], self.pA[p]), far)
+
+    def stretch(self, lo, hi):
+        """The equation on the stretch [lo, hi] of the axis alone: the poles within its length of its middle as they
+        are, and the sum of the others, which is smooth there, as a _FarSum."""
+        far = _FarSum(0.5 * (lo + hi), 0.5 * (hi - lo))
+        length = 2.0 * far.half
+        r, c = np.abs(self.zr - far.mid) <= length, np.abs(self.zc - far.mid) <= length
+        p = np.minimum(np.abs(self.pa - far.mid), np.abs(self.pb - far.mid)) <= length
+        far.values += self.part(~r, ~c, ~p, self.far).sums(far.nodes)
+        return self.part(r, c, p, far)
 
 
 def _interval(points, w):
@@ -263,33 +356,6 @@ def _scan(eq, singular, center, window=HEDIN_QP_WINDOW):
     return [(w, 1.0 / eq(w)[1][0]) for w in roots]
 
 
-class _CellEquation:
-    """An _AxisEquation on the stretch [lo, hi] of the axis alone: the poles within its length of its middle as they
-    are, and the sum of the others, which is smooth there, as its Chebyshev interpolant of degree
-    CLOSED_FORMS_SCAN_DEGREE."""
-
-    def __init__(self, eq, lo, hi):
-        self.mid, self.half = 0.5 * (lo + hi), 0.5 * (hi - lo)
-        reach = 2.0 * self.half
-        r, c = np.abs(eq.zr - self.mid) <= reach, np.abs(eq.zc - self.mid) <= reach
-        p = np.minimum(np.abs(eq.pa - self.mid), np.abs(eq.pb - self.mid)) <= reach
-
-        def part(level, r, c, p):
-            return _AxisEquation(level, eq.zr[r], eq.rr[r], eq.zc[c], eq.rc[c], (eq.pa[p], eq.pb[p], eq.pA[p]))
-        self.near, far = part(eq.level, r, c, p), part(0.0, ~r, ~c, ~p)
-
-        def rest(t):
-            w = self.mid + self.half * t
-            F, dF = far(w)
-            return np.column_stack([F - w, dF - 1.0])
-        self.coef = chebinterpolate(rest, CLOSED_FORMS_SCAN_DEGREE)
-
-    def __call__(self, w):
-        F, dF = self.near(w)
-        G, dG = chebval((w - self.mid) / self.half, self.coef)
-        return F + G, dF + dG
-
-
 def _crossings(eq, x, F, dF):
     """The brackets (a, b, up) of the roots of F that its values and slopes at the points x show, a row of points per
     interval between singular points (NaN where a point is left out): a sign change between neighbours, F rising where
@@ -335,16 +401,12 @@ def _refined(eq, a, b, up):
     return roots
 
 
-def _good_roots(eq, singular, reach, z_max):
-    """[(root, Z)]: the roots of F within reach (Ha, at most half of CLOSED_FORMS_COMPRESS_WINDOW) of its level whose Z
-    lies in [QP_WINDOW_Z_MIN, z_max], ascending. Every interval between the singular points is sampled as `_scan` does
-    it, without its cap: CLOSED_FORMS_SCAN_CELL intervals in a row share a `_CellEquation`, and their brackets are
-    refined together. A list of more than CLOSED_FORMS_COMPRESS_MIN real poles is compressed first (`compress_far`),
-    and every root is polished on F itself. Two roots closer together than the points of their interval can be
-    missed."""
-    level, short = eq.level, eq
-    if len(eq.zr) > CLOSED_FORMS_COMPRESS_MIN:
-        short = _AxisEquation(level, *compress_far(eq.zr, eq.rr, level), eq.zc, eq.rc, (eq.pa, eq.pb, eq.pA))
+def _roots_near(eq, singular, reach):
+    """(w, Z): the roots of F within reach (Ha) of its level, ascending, and their weights Z = 1 / F'(w). Every interval
+    between the singular points is sampled as `_scan` does it, without its cap: CLOSED_FORMS_SCAN_CELL intervals in a
+    row share one stretch of eq, and their brackets are refined together. Two roots closer together than the points of
+    their interval can be missed."""
+    level = eq.level
     edges = np.concatenate([[level - reach], np.unique(singular[np.abs(singular - level) < reach]), [level + reach]])
     t, found = _sample_points(), []
     for i in range(0, len(edges) - 1, CLOSED_FORMS_SCAN_CELL):
@@ -352,15 +414,48 @@ def _good_roots(eq, singular, reach, z_max):
         lo, hi = ends[:-1, None], ends[1:, None]
         x = lo + (hi - lo) * t
         inside = (x > lo) & (x < hi)                                    # points that round onto an end are dropped
-        cell = _CellEquation(short, ends[0], ends[-1])
+        cell = eq.stretch(ends[0], ends[-1])
         F, dF = np.full(x.shape, np.nan), np.full(x.shape, np.nan)
         F[inside], dF[inside] = cell(x[inside])
         roots = _refined(cell, *_crossings(cell, x, F, dF))
-        Z = 1.0 / cell(roots)[1]
-        for k in np.flatnonzero((Z >= QP_WINDOW_Z_MIN) & (Z <= z_max)):
-            w = float(roots[k])
-            found.append(_local_newton(eq, w, *_interval(singular, w)) or (w, float(Z[k])))
-    return sorted((float(w), float(Z)) for w, Z in found)
+        found.append((roots, 1.0 / cell(roots)[1]))
+    w, Z = (np.concatenate(x) for x in zip(*found))
+    order = np.argsort(w)
+    return w[order], Z[order]
+
+
+def _good_roots(eq, singular, reach, z_max):
+    """[(root, Z)]: the roots of F within reach (Ha) of its level whose Z lies in [QP_WINDOW_Z_MIN, z_max], ascending
+    (`_roots_near`), each polished on F itself. Of more than CLOSED_FORMS_COMPRESS_MIN poles those farther than twice
+    the reach enter the search through their sum alone (`_AxisEquation.stretch`)."""
+    short = eq if len(eq) <= CLOSED_FORMS_COMPRESS_MIN else eq.stretch(eq.level - reach, eq.level + reach)
+    w, Z = _roots_near(short, singular, reach)
+    good = np.flatnonzero((Z >= QP_WINDOW_Z_MIN) & (Z <= z_max))
+    return sorted(_polished(eq, singular, w[k], Z[k]) for k in good)
+
+
+def _polished(eq, singular, w, Z):
+    """(root, Z) from the root w of weight Z by Newton's method on F between its neighbours among the singular points,
+    or the two as they are where it leaves that interval."""
+    w, Z = _local_newton(eq, float(w), *_interval(singular, w)) or (w, Z)
+    return float(w), float(Z)
+
+
+def _level_root(eq, singular, z_max, out):
+    """(root, Z, branch) of a long list for z_max > 1, from the roots within HEDIN_QP_WINDOW of the level alone, or None
+    where there is none (`paired_root`, "Long lists")."""
+    level, reach = eq.level, HEDIN_QP_WINDOW
+    near = eq.stretch(level - reach, level + reach)
+    points = np.concatenate([near.zr, singular[np.abs(singular - level) <= 2.0 * reach]])
+    w, Z = _roots_near(near, points, reach)
+    if not len(w):
+        return None
+    good, valid = (Z >= QP_WINDOW_Z_MIN) & (Z <= z_max), np.where((Z > 0.0) & (Z <= 1.0), Z, 0.0)
+    house = int(np.argmax(valid)) if valid.any() else int(np.argmin(np.abs(w - level)))
+    listed = sorted({*np.flatnonzero(good).tolist(), house}, key=lambda k: abs(w[k] - level))
+    kept = next((k for k in listed if good[k]), house)
+    out['others'] = [_polished(near, points, w[k], Z[k]) for k in listed if k != kept]
+    return (*_polished(eq, points, w[kept], Z[kept]), 'near')
 
 
 def _gauss_rule(x, w, q):
@@ -421,7 +516,8 @@ def compress_far(z, r, center, window=CLOSED_FORMS_COMPRESS_WINDOW, ratio=CLOSED
 def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSED_FORMS_COMPRESS_WINDOW,
                 z_max=1.0):
     """The Root of w = e_p + sigma(w), sigma the pp element of a self-energy difference as a 1 x 1 PairedPoleSum
-    (`SGILCycle2.sigma_diagonal`). out (a dict) receives the branch: 'plain', 'local' or 'scan'.
+    (`SGILCycle2.sigma_diagonal`), or as a NearPoleSum (`sigma_near`). out (a dict) receives the branch: 'plain',
+    'local', 'scan' or 'near'.
 
     Pair terms. A pair term A / ((w - a)(w - b)) with both poles real goes in as its partial fractions, A / (a - b) at a
     and -A / (a - b) at b, where these stay within the largest simple residue, which counts as
@@ -455,26 +551,25 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     at most CLOSED_FORMS_COMPRESS_TOL (Ha). So does no root at all when stiff pairs are present. Without them no root at
     all raises RuntimeError. Root.complex_poles lists the complex poles beside a finite root.
 
-    Compression. With more than CLOSED_FORMS_COMPRESS_MIN real poles (compress=None), or always (compress=True), the
-    search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of it kept exact. The
-    complex poles near the axis enter its starting value the same way, and only those within the window bound its
-    intervals, while the equation keeps them all. Its root, if it lies within window / 2 of the level, is polished by
-    Newton's method on the whole equation inside its interval between the whole list's real poles and singular points,
-    and kept when the polish moves it by at most CLOSED_FORMS_COMPRESS_TOL with Z in (0, z_max]. Otherwise the search
-    runs again on the whole list. out receives
-    'compressed' (the numbers of real poles before and after) or 'fallback' (why the whole list was searched).
-    compress=False searches the whole list at once.
+    Compression (z_max = 1). With more than CLOSED_FORMS_COMPRESS_MIN real poles (compress=None), or always
+    (compress=True), the search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of
+    it kept exact. The complex poles near the axis enter its starting value the same way, and only those within the
+    window bound its intervals, while the equation keeps them all. Its root, if it lies within window / 2 of the level,
+    is polished by Newton's method on the whole equation inside its interval between the whole list's real poles and
+    singular points, and kept when the polish moves it by at most CLOSED_FORMS_COMPRESS_TOL with Z in (0, z_max].
+    Otherwise the search runs again on the whole list. out receives 'compressed' (the numbers of real poles before and
+    after) or 'fallback' (why the whole list was searched). compress=False searches the whole list at once.
 
     Weights above one. z_max = 1, the default, is the house rule above (`quasiparticle_weight`), which presumes a
     self-energy with positive residues. There the weights of the roots are positive and add up to one, so none exceeds
-    one and at most one exceeds a half. With negative residues (cycle 1's, SG-I/L's and CB-B2's self-energies, whose two
-    ends differ) weights can be negative too, and neither holds: the quasiparticle root can have Z > 1, which the house
-    rule rejects, and a near-tangency of F can put a second root of any large Z far from the level. With z_max > 1
-    (CLOSED_FORMS_Z_MAX for these three) the root kept is therefore the one nearest the level among the good ones, those
-    with Z in [QP_WINDOW_Z_MIN, z_max]: the house rule's root and every root within HEDIN_QP_WINDOW of the level
-    (`_good_roots`). A house rule's root that stays is kept bit for bit. Without a good root it stays too, a satellite
-    or, where no root has Z in (0, 1], the root nearest the level whatever its Z, and the row has no quasiparticle on
-    the real axis. out receives
+    one and at most one exceeds a half. With negative residues (cycle 1's, SG-I/L's, SG-Gamma/W's and CB-B2's
+    self-energies, whose two ends differ) weights can be negative too, and neither holds: the quasiparticle root can
+    have Z > 1, which the house rule rejects, and a near-tangency of F can put a second root of any large Z far from
+    the level. With z_max > 1 (CLOSED_FORMS_Z_MAX for these four) the root kept is therefore the one nearest the level
+    among the good ones, those with Z in [QP_WINDOW_Z_MIN, z_max]: the house rule's root and every root within
+    HEDIN_QP_WINDOW of the level (`_good_roots`). A house rule's root that stays is kept bit for bit. Without a good
+    root it stays too, a satellite or, where no root has Z in (0, 1], the root nearest the level whatever its Z, and
+    the row has no quasiparticle on the real axis. out receives
     - 'quasiparticle': whether the root kept is a good one,
     - 'z_above_one': whether its Z exceeds one,
     - 'others': [(root, Z)], nearest the level first, the good roots that were not kept, and the house rule's root where
@@ -482,21 +577,36 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     Measured cases: NaF/6-31G's HOMO has its quasiparticle at Z 1.205, and the house rule keeps a satellite at Z 0.106,
     20.5 eV away (2026-12-21). LiCl/6-31G has one at Z 0.935 beside a near-tangency's pair at Z 1.244 and -1.228,
     0.46 Ha below the level (2026-12-22). The cap z_max keeps out the roots so close to a tangency that their weights,
-    of opposite signs, grow without bound."""
+    of opposite signs, grow without bound.
+
+    Long lists. The house rule's search over the whole axis takes a time that grows as the number of poles to the power
+    1.8. With z_max > 1 a list that would be compressed is therefore searched within HEDIN_QP_WINDOW of the level alone
+    (`_level_root`, branch 'near'), in a time proportional to the number of poles there: all roots there, with the
+    poles farther than twice that distance entering through their sum as a Chebyshev interpolant (`_FarSum`). The rule
+    is the same, with the house rule's root taken among these roots, so a satellite farther away is not found, nor is a
+    quasiparticle more than HEDIN_QP_WINDOW from its level (compress=False finds both). The root kept is polished on
+    the whole equation. Where there is no root at all, the search above follows. A NearPoleSum, whose far poles are not
+    held, takes this path alone. out receives 'compressed' as above."""
     out = {} if out is None else out
+    far = getattr(sigma, 'far', None)
+    if far is not None and (z_max <= 1.0 or scan or compress is False):
+        raise ValueError('a NearPoleSum holds the poles near its level alone: the house rule (z_max = 1), scan and '
+                         'compress=False need the whole list')
     pa, pb, pA = sigma.pairs
     s0, z0, r0 = sigma.element(0)
     real_ends = ((np.abs(pa.imag) <= CLOSED_FORMS_REAL_TOL) & (np.abs(pb.imag) <= CLOSED_FORMS_REAL_TOL)
                  & (pa != pb))
     R = np.divide(pA, pa - pb, out=np.zeros_like(pA), where=real_ends)
-    mild = real_ends & (np.abs(R) <= min(np.abs(r0).max(initial=0.0), CLOSED_FORMS_RESIDUE_MAX))
+    largest = np.abs(r0).max(initial=0.0 if far is None else far.largest)
+    mild = real_ends & (np.abs(R) <= min(largest, CLOSED_FORMS_RESIDUE_MAX))
     whole = PoleSum(np.array([[s0]]), np.concatenate([z0, pa[mild], pb[mild]]),
                     np.concatenate([r0, R[mild], -R[mild]])[:, None, None])
     s0, z, r = diagonal(whole, 0)
     level = float(e_p + s0.real)
     cx = np.abs(z.imag) > 0.5 * CLOSED_FORMS_POLE_MERGE
     bad = ~cx & (np.abs(r.imag) > CLOSED_FORMS_REAL_TOL)
-    if bad.any() or abs(s0.imag) > CLOSED_FORMS_REAL_TOL:
+    if bad.any() or abs(s0.imag) > CLOSED_FORMS_REAL_TOL or (
+            far is not None and np.abs(far.values.imag).max() > CLOSED_FORMS_REAL_TOL):
         return Root(p, float('nan'), float('nan'), level, z[bad])
     zr, rr, zc, rc = z[~cx].real, r[~cx].real, z[cx], r[cx]
     sa, sb, sA = pa[~mild], pb[~mild], pA[~mild]
@@ -551,7 +661,15 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         return got
 
     got = None
-    if (len(zr) > CLOSED_FORMS_COMPRESS_MIN) if compress is None else bool(compress):
+    long = far is not None or ((len(zr) > CLOSED_FORMS_COMPRESS_MIN) if compress is None else bool(compress))
+    if long and z_max > 1.0 and not scan:
+        eq = _AxisEquation(level, zr, rr, zc, rc, (sa, sb, sA), far)
+        got = _level_root(eq, singular, z_max, out)
+        out['compressed'] = (len(zr) if far is None else sigma.count,
+                             int(np.count_nonzero(np.abs(zr - level) <= 2.0 * HEDIN_QP_WINDOW)))
+        if got is None and far is not None:
+            got = float('nan'), float('nan'), 'near'
+    if got is None and long:
         zr_c, rr_c = compress_far(zr, rr, level, window)
         near_axis = (*compress_far(extra_z, extra_r, level, window),
                      singular[np.abs(singular - level) <= window])
@@ -587,6 +705,11 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     if gap < CLOSED_FORMS_PAIR_DISTANCE:
         raise ConfluentPoles(f'orbital {p}: a pair term of near-confluent poles lies {gap:.2e} Ha from the root')
     return Root(p, float(w), float(Z), level, zc)
+
+
+def _real(x):
+    """x as real numbers where all its imaginary parts are zero, else x."""
+    return x.real if np.iscomplexobj(x) and not x.imag.any() else x
 
 
 def chunks(items, item_bytes, mb):
@@ -1290,11 +1413,55 @@ class SGILCycle2:
         and the satellites D_k those of the irrep h(p). The other combinations, whose residues vanish, are not listed.
 
         Returns (poles, residues, pairs) with pairs = (a, b, A), and the counts as a fourth item if asked."""
-        sym, tab, Om, C = self.sym, self.tables, self.Om, self.C
+        pos, res, pairs, acc, sets, P_at = self._one_boson_poles(p)
+        nF1, Dp, Cp = sum(map(len, pos)), *self._satellites(p)
+        for hm, sign, size in self._two_boson_runs(p):
+            c, ms_all = sets[hm, sign < 0]
+            # in chunks of the poles m (lever L3): about ten arrays (m, T, V) and four over the satellites at a time
+            for ms in chunks(ms_all, 16 * (10 * size + 4 * len(self.sym.rows[hm].sat)), self.chunk_mb):
+                parts, near = self._two_boson_poles(p, hm, ms, c, sign, P_at, Cp, acc)
+                for got, new in zip(pairs, near):
+                    got.append(new)
+                for z, r in parts:
+                    pos.append(z.ravel())
+                    res.append(r.ravel())
+                    nF1 += z.size
+        pos.append(Dp)
+        res.append(acc * Cp)
+        pos, res = np.concatenate(pos), np.concatenate(res)
+        pairs = tuple(np.concatenate(x) if x else np.zeros(0, dtype=complex) for x in pairs)
+        if return_counts:
+            return pos, res, pairs, {'F1': nF1, 'F3': len(Dp), 'pairs': len(pairs[0])}
+        return pos, res, pairs
+
+    def _satellites(self, p):
+        """(D_k, C_kp) over the satellites k of the irrep of the orbital p, the columns of every row L_m^T H."""
+        sat = self.sym.rows[int(self.sym.orb[p])].sat
+        return self.D[sat], self.C[sat, p]
+
+    def _pole_sets(self, hm, neg):
+        """(c, ms): c_m = f_m - h_nu for the poles m of the irrep hm, at a pole w_nu of H of negative sign where neg,
+        and the bright poles m where it is not zero."""
+        c = self.poles[hm].f - float(neg)
+        return c, np.flatnonzero((c != 0) & self.poles[hm].bright)
+
+    def _two_boson_runs(self, p):
+        """[(h(m), sign, the number of pairs (T, V) of excitations)] of the poles E_m - sign (Omega_V + Omega_T) of the
+        orbital p."""
+        exc, hp = [len(S) for S in self.sym.excs], int(self.sym.orb[p])
+        return [(hm, sign, sum(exc[hT] * exc[hT ^ hm ^ hp] for hT in range(self.sym.g)))
+                for sign in (1, -1) for hm in self.sym.coupled]
+
+    def _one_boson_poles(self, p):
+        """The part of `sigma_c_diagonal` before the two-boson poles: (pos, res, pairs, acc, sets, P_at) with lists of
+        arrays, the poles at E_m -+ Omega_S with their residues and the pair terms, the coefficients acc of the
+        satellites D_k as far as these poles give them, `_pole_sets` by (h(m), neg), and the coefficients of the
+        two-boson terms at their poles, (Pm, Ppt) [t, T, V] by the irreps of t and T."""
+        sym, tab, Om = self.sym, self.tables, self.Om
         hp = int(sym.orb[p])
         dst = sym.rows[hp]                                                          # the columns of every row L^T H
         n_p, at_p = dst.n, int(np.searchsorted(dst.orbs, p))
-        Dp, Cp = self.D[dst.sat], C[dst.sat, p]                                     # [k] over the irrep's satellites
+        Dp, Cp = self._satellites(p)                                                # [k] over the irrep's satellites
         ends = self.eri[p]                                                          # [t] = (pt|..)
         cp, cm = self.proj(ends)                                                    # (t, S)
         pos, res = [], []
@@ -1323,8 +1490,7 @@ class SGILCycle2:
         sets = {}                                                                   # (c, the poles m) of an irrep
         for ht in sym.coupled:
             for neg in (False, True):
-                c = self.poles[ht].f - float(neg)
-                sets[ht, neg] = (c, np.flatnonzero((c != 0) & self.poles[ht].bright))
+                sets[ht, neg] = self._pole_sets(ht, neg)
 
         def unit(q):
             """(w_nu, h(t), c, the poles m) of the unit piece q."""
@@ -1397,7 +1563,6 @@ class SGILCycle2:
         res.append(np.array(res_u))
         for row in acc_b:
             acc += row
-        nF1 = int(offs[-1])
         for q in sorted(near_at):
             i, k = near_at[q]
             w_nu, ht, c, ms_all = unit(q)
@@ -1422,40 +1587,36 @@ class SGILCycle2:
                 Pm = Pm + np.tensordot(plus, Pm_p / below, 1) - np.tensordot(minus, Pm_m / above, 1)
                 Ppt = Ppt - np.tensordot(plus, Pt_p / above, 1) + np.tensordot(minus, Pt_m / below, 1)
             P_at[ht, hT] = Pm, Ppt
-        for sign, kap in ((1, self.kap), (-1, self.kapt)):
-            # '+' (Pm, occupied satellites, kappa of the virtual rows) and '-' (Ppt, the other sides)
-            for hm in sym.coupled:
-                x, c, ms_all = self.poles[hm], *sets[hm, sign < 0]
-                duos = [hT for hT in range(sym.g) if len(sym.excs[hT]) * len(sym.excs[hT ^ hm ^ hp])]
-                size = sum(len(sym.excs[hT]) * len(sym.excs[hT ^ hm ^ hp]) for hT in duos)
-                # in chunks of the poles m (lever L3): about ten arrays (m, T, V) and four over the satellites at a time
-                for ms in chunks(ms_all, 16 * (10 * size + 4 * len(sym.rows[hm].sat)), self.chunk_mb):
-                    Q = {}
-                    for hT in duos:
-                        Q[hT], near = self._duo(p, hm, hT, ms, c, sign, kap, P_at[hm, hT][int(sign < 0)], Cp, acc)
-                        for got, new in zip(pairs, near):
-                            got.append(new)
-                    for hT in duos:
-                        hV = hT ^ hm ^ hp
-                        if hV < hT:
-                            continue
-                        a = Om[sym.excs[hT]][:, None] + Om[sym.excs[hV]][None, :]
-                        pair = Q[hT] + Q[hV].transpose(0, 2, 1)                     # V and T, V <= T, in either order
-                        if hV == hT:
-                            i = np.arange(len(a))
-                            pair[:, i, i] /= 2
-                            iu = np.triu_indices(len(a))
-                            a, pair = a[iu], pair[:, iu[0], iu[1]]
-                        pos.append((x.E[ms, None] - sign * a.ravel()[None, :]).ravel())
-                        res.append((sign * c[ms, None] * pair.reshape(len(ms), -1)).ravel())
-                        nF1 += len(ms) * a.size
-        pos.append(Dp)
-        res.append(acc * Cp)
-        pos, res = np.concatenate(pos), np.concatenate(res)
-        pairs = tuple(np.concatenate(x) if x else np.zeros(0, dtype=complex) for x in pairs)
-        if return_counts:
-            return pos, res, pairs, {'F1': nF1, 'F3': len(Dp), 'pairs': len(pairs[0])}
-        return pos, res, pairs
+        return pos, res, pairs, acc, sets, P_at
+
+    def _two_boson_poles(self, p, hm, ms, c, sign, P_at, Cp, acc):
+        """The poles E_m - sign (Omega_V + Omega_T), V <= T, of the poles ms of the irrep hm, by the irreps of T and V:
+        ([(poles, residues)], pairs), arrays (m, the pairs V <= T), and `_duo`'s pair terms as three arrays (a, b, A).
+        The satellites get their part of the coefficients acc."""
+        sym, Om, hp, x = self.sym, self.Om, int(self.sym.orb[p]), self.poles[hm]
+        # '+' (Pm, occupied satellites, kappa of the virtual rows) and '-' (Ppt, the other sides)
+        kap, Q, near, parts = self.kap if sign > 0 else self.kapt, {}, [], []
+        for hT in self._duos(p, hm):
+            Q[hT], got = self._duo(p, hm, hT, ms, c, sign, kap, P_at[hm, hT][int(sign < 0)], Cp, acc)
+            near += [got] if got else []
+        for hT in Q:
+            hV = hT ^ hm ^ hp
+            if hV < hT:
+                continue
+            a = Om[sym.excs[hT]][:, None] + Om[sym.excs[hV]][None, :]
+            pair = Q[hT] + Q[hV].transpose(0, 2, 1)                                 # V and T, V <= T, in either order
+            if hV == hT:
+                i = np.arange(len(a))
+                pair[:, i, i] /= 2
+                iu = np.triu_indices(len(a))
+                a, pair = a[iu], pair[:, iu[0], iu[1]]
+            parts.append((x.E[ms, None] - sign * a.ravel()[None, :], sign * c[ms, None] * pair.reshape(len(ms), -1)))
+        return parts, [np.concatenate(got) for got in zip(*near)]
+
+    def _duos(self, p, hm):
+        """The irreps h(T) of the two-boson poles E_m -+ (Omega_V + Omega_T) of the poles m of the irrep hm."""
+        exc, hp = self.sym.excs, int(self.sym.orb[p])
+        return [hT for hT in range(self.sym.g) if len(exc[hT]) * len(exc[hT ^ hm ^ hp])]
 
     def _duo(self, p, hm, hT, ms, c, sign, kap, Pat, Cp, acc):
         """The two-boson poles E_m - sign (Omega_V + Omega_T) of the poles ms of the irrep hm and the excitations T of
@@ -1501,14 +1662,109 @@ class SGILCycle2:
         pos, res, pairs = self.sigma_c_diagonal(p)
         return PairedPoleSum(np.array([[self.sigma_hf_change(hermitian)[p, p]]]), pos, res[:, None, None], pairs)
 
-    def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, z_max=CLOSED_FORMS_Z_MAX):
+    def pole_count(self, p):
+        """The number of poles that sigma_c_diagonal lists for the orbital p, without its pair terms."""
+        exc, hp = [len(S) for S in self.sym.excs], int(self.sym.orb[p])
+        count = len(self._satellites(p)[0])
+        for h in self.sym.coupled:
+            pairs = sum(exc[hT] * (exc[hT] + 1) // 2 if h == hp else exc[hT] * exc[hT ^ h ^ hp] * (hT < hT ^ h ^ hp)
+                        for hT in range(self.sym.g))
+            count += sum(len(self._pole_sets(h, neg)[1]) for neg in (False, True)) * (exc[h ^ hp] + pairs)
+        return count
+
+    def sigma_near(self, p, hermitian=True):
+        """(Sigma^(2) - Sigma^(0))_pp near its level as a NearPoleSum: sigma_diagonal's list, of which the poles within
+        2 HEDIN_QP_WINDOW of the level are held and the others go into their sum as they come. The two-boson poles,
+        nearly all of a long list, are made in CLOSED_FORMS_FORK_BLOCKS blocks on self.workers forked processes (lever
+        L2), each block with sums of its own, so that the workers give the serial numbers bitwise."""
+        sym, Om, reach = self.sym, self.Om, HEDIN_QP_WINDOW
+        static = self.sigma_hf_change(hermitian)[p, p]
+        level, hp = float(self.e[p] + static.real), int(sym.orb[p])
+        pos, res, pairs, acc, sets, P_at = self._one_boson_poles(p)
+        Dp, Cp = self._satellites(p)
+
+        def split(z, r, far):
+            """The poles near the level, as (z, r), and the others added to far."""
+            near = np.abs(z.real - level) <= 2.0 * reach
+            far.add(z[~near], r[~near])
+            return z[near], r[near]
+
+        # the tasks: the poles m of a run in the chunks of sigma_c_diagonal, the real poles of G^(1) apart from the
+        # complex ones, so that they take real arithmetic
+        runs, tasks = self._two_boson_runs(p), []
+        for hm, sign, size in runs:
+            ms, real = sets[hm, sign < 0][1], self.poles[hm].E.imag == 0.0
+            for some in (ms[real[ms]], ms[~real[ms]]):
+                tasks += [(hm, sign, at) for at in chunks(some, 16 * (10 * size + 4 * len(sym.rows[hm].sat)),
+                                                          self.chunk_mb)]
+        # at least as many near poles as a task has: Omega_V + Omega_T of the pairs V <= T, ascending, about E_m - level
+        sums = {}
+        for hm in sym.coupled:
+            a = [np.add.outer(Om[sym.excs[hT]], Om[sym.excs[hT ^ hm ^ hp]]) for hT in self._duos(p, hm)
+                 if hT <= hT ^ hm ^ hp]
+            sums[hm] = np.sort(np.concatenate([x.ravel().real for x in a])) if a else np.zeros(0)
+
+        def most(hm, sign, ms):
+            x, wide = sign * (self.poles[hm].E[ms].real - level), 2.0 * reach + CLOSED_FORMS_CONFLUENT_GAP
+            return int(np.sum(np.searchsorted(sums[hm], x + wide) - np.searchsorted(sums[hm], x - wide)))
+
+        blocks = np.array_split(np.arange(len(tasks)), max(1, min(len(tasks), CLOSED_FORMS_FORK_BLOCKS)))
+        offs = np.concatenate([[0], np.cumsum([sum(most(*tasks[i]) for i in b) for b in blocks])]).astype(int)
+        forked, far = forking(self.workers, len(blocks)), _FarSum(level, reach)
+        held, ends = task_array(forked, (2, int(offs[-1]))), task_array(forked, len(blocks), int)
+        far_b, largest_b = task_array(forked, (len(blocks),) + far.values.shape), task_array(forked, len(blocks), float)
+        acc_b = task_array(forked, (len(blocks), len(acc)))
+
+        def block(b):
+            rest, mine, at = _FarSum(level, reach), held[:, offs[b]:offs[b + 1]], 0     # one pole too many raises
+            for hm, sign, ms in (tasks[i] for i in blocks[b]):
+                for z, r in self._two_boson_poles(p, hm, ms, sets[hm, sign < 0][0], sign, P_at, Cp, acc_b[b])[0]:
+                    z, r = split(z, r, rest)
+                    mine[:, at:at + len(z)] = z, r
+                    at += len(z)
+            far_b[b], largest_b[b], ends[b] = rest.values, rest.largest, at
+
+        each_task(block, len(blocks), self.workers, name=lambda b: f'the two-boson poles of block {b}')
+        near = [held[:, a:a + k] for a, k in zip(offs[:-1], ends)]
+        for row, values in zip(acc_b, far_b):
+            acc += row
+            far.values += values
+        far.largest = float(largest_b.max(initial=0.0))
+        near += [np.array(split(np.concatenate(pos), np.concatenate(res), far)), np.array(split(Dp, acc * Cp, far))]
+        # the pair terms of `_duo`: found once more through the sorted satellites, for the poles m that have any
+        for hm, sign, _ in runs:
+            (c, ms), kap = sets[hm, sign < 0], self.kap if sign > 0 else self.kapt
+            for hT in self._duos(p, hm):
+                rows = (sym.occ if sign > 0 else sym.vir)[hT ^ hm]
+                D = np.add.outer(self.e[rows], sign * Om[sym.excs[hT]]).ravel()
+                i, _ = near_pairs(self.poles[hm].E[ms], D, 0.0, 2.0 * CLOSED_FORMS_CONFLUENT_GAP)
+                if len(i):
+                    got = self._duo(p, hm, hT, ms[np.unique(i)], c, sign, kap, P_at[hm, hT][int(sign < 0)], Cp,
+                                    np.zeros_like(acc))[1]
+                    for x, new in zip(pairs, got):
+                        x.append(new)
+        a, b, A = (np.concatenate(x) if x else np.zeros(0, dtype=complex) for x in pairs)
+        close = np.minimum(np.abs(a - level), np.abs(b - level)) <= 2.0 * reach
+        far.values += _pair_sums(far.nodes, a[~close], b[~close], A[~close])
+        z, r = np.concatenate(near, axis=1)
+        return NearPoleSum(np.array([[static]]), z, r[:, None, None], (a[close], b[close], A[close]), far,
+                           self.pole_count(p))
+
+    def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, z_max=CLOSED_FORMS_Z_MAX,
+                      near=None):
         """(Root, sigma): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by `paired_root` and the 1 x 1
         PairedPoleSum it was taken on. The root kept is the one nearest the level with Z in [QP_WINDOW_Z_MIN, z_max],
         since Sigma^(2) has residues of both signs (CH2O's fourth level in 6-31G has Z = 1.05). Where there is none it
         is a satellite, and out['quasiparticle'] is False. scan=True goes to paired_root's scan at once (a check of the
         scan), out (a dict) receives the branch taken, and compress is paired_root's (None: by the number of real
-        poles)."""
-        sig = self.sigma_diagonal(p, hermitian)
+        poles).
+
+        near: whether sigma holds the poles near the level alone (sigma_near), a NearPoleSum. None takes that for a list
+        of more than CLOSED_FORMS_LIST_MAX poles, unless z_max, scan or compress ask for the whole one."""
+        if near is None:
+            near = (z_max > 1.0 and not scan and compress is not False
+                    and self.pole_count(p) > CLOSED_FORMS_LIST_MAX)
+        sig = self.sigma_near(p, hermitian) if near else self.sigma_diagonal(p, hermitian)
         return paired_root(p, float(self.e[p]), sig, scan, out, compress, z_max=z_max), sig
 
     # ---------------------------------------------------------------------------- the density response
@@ -1518,56 +1774,82 @@ class SGILCycle2:
         occ = f[None, :] - f[:, None]                                               # [m, n]: f_n - f_m
         return dens, occ
 
+    def resolvent(self, h, z, near=None, transposed=False):
+        """(z_a - H1)^-1 on the irrep h for the frequencies z (a,), closed on its orbitals, without the poles near[a]
+        (their places among the irrep's), or (z_a - H1^T)^-1 with transposed (resolvent.Resolvent)."""
+        row, x = self.sym.rows[h], self.poles[h]
+        B, A = self.Cb[np.ix_(row.orbs, row.sat)], self.C[np.ix_(row.sat, row.orbs)]
+        right, left = x.right_columns, x.left_columns
+        if transposed:
+            B, A, right, left = A.T, B.T, left, right
+        return Resolvent(self.e[row.orbs], B, A, self.D[row.sat], z, near, x.E, right, left)
+
+    def _occupied_lines(self, hx, w):
+        """{h: (left, right)}, chi_at's resolvents for the ends of the pair irrep hx: left acts at E_m - w on the rows
+        L_m^T H of the occupied poles m of h, right at E_n + w on the columns H R_n of those n of h ^ hx, both without
+        the pairs (m, n) of occupied poles within CLOSED_FORMS_OCCUPIED_GAP of w, dark poles included."""
+        out = {}
+        for h in self.sym.coupled:
+            x, y = self.poles[h], self.poles[h ^ hx]
+            if y is None:
+                continue
+            ms, ns = np.flatnonzero(x.f), np.flatnonzero(y.f)                       # the occupied slice comes first
+            close = np.abs(w - x.E[ms][:, None] + y.E[ns][None, :]) < CLOSED_FORMS_OCCUPIED_GAP
+            out[h] = (self.resolvent(h ^ hx, x.E[x.occupied] - w, [ns[c] for c in close[x.occupied]], transposed=True),
+                      self.resolvent(h, y.E[y.occupied] + w, [ms[c] for c in close.T[y.occupied]]))
+        return out
+
     def chi_at(self, w, irreps=None):
-        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, by the bubble form at w. It
+        """chi^(2)(w) (N_aux, N_aux) [P, Q], P the density end and Q the end of the vertex, at any w off its poles. It
         couples only factors of one pair irrep, and `irreps` names the pair irreps to take (None: all), the elements of
         the others left at zero.
 
-        Only the pole pairs (m, n) of G^(1) with one pole occupied and the other empty enter (the cost note's lever L5),
-        and with the ends of the pair irrep h_Q only those with h(n) = h(m) ^ h_Q (lever L4). The smaller of the two
-        sets meets the vertex first, as L_m^T H_Q or as H_Q R_n. The ends Q and the poles of that set go in chunks
-        (lever L3), each chunk's (L^T H_Q R)_mn closed at once with the bubble factor fac_mn and the orbital rows of R
-        and L into Z_Q,ab = sum_mn R_am fac_mn (L^T H_Q R)_mn L_bn, so that chi_PQ = s sum_ab F_P,ba Z_Q,ab. The chunks
-        of ends run on self.workers forked processes (lever L2), each writing its own rows Q of Z. Inside a worker of a
-        stage that is forked itself (route C's nodes) they run in turn."""
+        The bubble form sums over the pairs (m, n) of one occupied and one empty pole of G^(1),
+
+            chi_PQ = s sum_ab F_P,ba Z_Q,ab,
+            Z_Q,ab = sum_mn (f_n - f_m) R_am [L_m^T H_Q(w) R_n] L_bn / (w - E_m + E_n).
+
+        For an occupied m the sum over the empty n is the one over all n, a resolvent at E_m - w, less the one over the
+        occupied n, and the same holds for an occupied n with the resolvent at E_n + w. The two sums over occupied
+        pairs cancel, so that
+
+            Z_Q,ab = sum_(m occ) R_am [L_m^T H_Q (E_m - w - H1)^-1]_b + sum_(n occ) [(E_n + w - H1)^-1 H_Q R_n]_a L_bn
+
+        meets the vertex with the occupied poles alone, which are n_o / n of all (2026-12-23). The occupied pairs within
+        CLOSED_FORMS_OCCUPIED_GAP of w, whose terms are large, are left out of both sums (`resolvent.Resolvent`).
+
+        The ends Q and the occupied poles go in chunks (lever L3). The chunks of ends run on self.workers forked
+        processes (lever L2), each writing its own rows Q of Z. Inside a worker of a stage that is forked itself (route
+        C's nodes) they run in turn."""
         n, F, sym = self.n, self.F, self.sym
         naux = F.shape[0]
-        taken = [h for h in self.factors if irreps is None or h in irreps]
-        pieces = [(h, qs) for h in taken
-                  for qs in (self.factors[h][at] for at in chunks(len(self.factors[h]), sym.vertex_bytes(h),
-                                                                  self.chunk_mb))]
-        Z = task_array(forking(self.workers, len(pieces)), (naux, n, n))
-
-        def ends(i):
-            hx, qs = pieces[i]
-            H = self.irrep_vertex(hx, sym.pairs(F[qs], hx), w)
-            for h in sym.coupled:
-                x, y = self.poles[h], self.poles[h ^ hx]
-                if y is None:
-                    continue
-                part = np.zeros((len(qs), len(sym.orbs[h]), len(sym.orbs[h ^ hx])), dtype=complex)
-                for a, b in ((x.occupied, y.empty), (x.empty, y.occupied)):
-                    first = a.stop - a.start <= b.stop - b.start
-                    few, many = (a, b) if first else (b, a)
-                    if few.stop == few.start:
-                        continue
-                    size = 2 * (len(y.R if first else x.R) + many.stop - many.start)
-                    for piece in chunks(few.stop - few.start, 16 * len(qs) * size, self.chunk_mb):
-                        some = slice(few.start + int(piece[0]), few.start + int(piece[-1]) + 1)
-                        if first:                                               # (Q, m, n)
-                            ms, ns, M = some, b, y.dot_right(x.left(H, some), b).transpose(0, 2, 1)
-                        else:
-                            ms, ns, M = a, some, x.dot_left(y.right(H, some), a)
-                        M = M * ((y.f[ns][None, :] - x.f[ms][:, None]) / (w - x.E[ms][:, None] + y.E[ns][None, :]))
-                        part += product(product(x.Rn[:, ms], M), y.Ln[ns])
-                Z[np.ix_(qs, sym.orbs[h], sym.orbs[h ^ hx])] = part
-        each_task(ends, len(pieces), self.workers,
-                  name=lambda i: f'chi^(2) at w = {w:.6g}, the ends {pieces[i][1][0]} to {pieces[i][1][-1]}')
         out = np.zeros((naux, naux), dtype=complex)
-        for h in taken:
-            qs = self.factors[h]
-            out[np.ix_(qs, qs)] = self.s * product(sym.pairs(F[qs].transpose(0, 2, 1), h), sym.pairs(Z[qs], h).T)
+        for hx in (h for h in self.factors if irreps is None or h in irreps):
+            qs = self.factors[hx]
+            lines = self._occupied_lines(hx, w)
+            pieces = chunks(len(qs), sym.vertex_bytes(hx), self.chunk_mb)
+            Z = task_array(forking(self.workers, len(pieces)), (len(qs), n, n))
+
+            def ends(i):
+                at = pieces[i]
+                H = self.irrep_vertex(hx, sym.pairs(F[qs[at]], hx), w)
+                for h, (left, right) in lines.items():
+                    x, y = self.poles[h], self.poles[h ^ hx]
+                    part = np.zeros((len(at), len(sym.orbs[h]), len(sym.orbs[h ^ hx])), dtype=complex)
+                    for piece in self._occupied_pieces(x, len(at) * sym.rows[h ^ hx].size):
+                        part += product(left(x.left(H, piece), piece), x.Rn[:, piece].T).transpose(0, 2, 1)
+                    for piece in self._occupied_pieces(y, len(at) * sym.rows[h].size):
+                        part += product(right(y.right(H, piece), piece), y.Ln[piece])
+                    Z[np.ix_(at, sym.orbs[h], sym.orbs[h ^ hx])] = part
+            each_task(ends, len(pieces), self.workers,
+                      name=lambda i: f'chi^(2) at w = {w:.6g}, the ends {qs[pieces[i][0]]} to {qs[pieces[i][-1]]}')
+            out[np.ix_(qs, qs)] = self.s * product(sym.pairs(F[qs].transpose(0, 2, 1), hx), sym.pairs(Z, hx).T)
         return out
+
+    def _occupied_pieces(self, x, size):
+        """The occupied poles of x (IrrepPoles) in slices whose vectors of `size` elements a pole, held about three
+        times, take about chunk_mb MB."""
+        return [slice(int(c[0]), int(c[-1]) + 1) for c in chunks(x.occupied.stop, 48 * size, self.chunk_mb)]
 
     def chi1_at(self, w, qs=slice(None)):
         """chi^(1)(w)_PQ = s sum_ab F^P_ab drho[F^Q](w)_ab, cycle 1's density response, by its poles +-Omega_S, for the

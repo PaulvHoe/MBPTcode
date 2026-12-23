@@ -3,8 +3,8 @@
 
 In an Abelian point group each orbital p has an irrep h(p), an integer label, and labels multiply by XOR. The TDHF,
 cycle 1's upfolded matrix H1 and the upfolded vertex H then fall apart into blocks, and the one-orbital pole list,
-chi^(2) and route C's rows are built from these blocks alone. Without a point group the same code runs on one block. The
-lever is exact: it leaves out what symmetry sets to zero. Symbols as in sg_il_cycle2's docstring: Omega_S the TDHF
+chi^(2) and route C's closures are built from these blocks alone. Without a point group the same code runs on one block.
+The lever is exact: it leaves out what symmetry sets to zero. Symbols as in sg_il_cycle2's docstring: Omega_S the TDHF
 energies, w_nu = +-Omega_S or +-(Omega_V + Omega_T) the poles of the vertex, E_m the poles of G^(1), R and L the right
 and left eigenvectors of H1, D_k the satellite levels, F^Q the Coulomb factors, Z a root's weight, HOMO and LUMO the
 highest occupied and the lowest virtual orbital. The dense paths (`Blocks`, `pole_blocks`, R and L assembled whole) use
@@ -19,8 +19,8 @@ the occupied ones, and both have poles that do not reach the orbitals.
 | 1. The start: from_system takes the irreps of pyscf's orbitals and gives each factor one pair irrep, also when it cuts the factors at 1e-3 (22 of 35 kept), to the integrals of the same cut without irreps. Labels of a wrong number and a factor on the pairs of two pair irreps are refused. The HOMO and LUMO roots of SG-I/L = those of the molecule built without its point group (N2, CO) | 2e-15, 4e-15 Ha | 1e-12, 1e-9 Ha |
 | 2. The blocks of H1: H1 R = R E and L^T R = 1 with the pairs of complex poles put together from real arrays, the three runs of poles (occupied, empty, without orbitals) in order and with their vectors on the orbitals, and Omega_S, E_m and G^(1)'s density = those of one block (N2, CO) | 7e-15 | 1e-12 |
 | 3. The vertex: IrrepVertex = Blocks for the factors at w = 0.7i and 0.31 and for the bare Coulomb ends of the HOMO with their two-boson coefficients, and its products H^T L and H R with real and complex columns = those of the dense matrix (N2, CO, and CO at the coupling 0.8 + 0.3i) | 6e-15 | 1e-12 |
-| 4. Against the dense paths on the same cycle: chi^(2) at w = 0.7i and 0.31 = the bubble form with the whole sandwich L^T H R, the pole lists of the HOMO and the LUMO = Sigma^(2)_c's body form at three points, and route C's rows = those of the dense vertex, which vanish on the columns left out (N2, CO). The same lists of LiH with the pairs E_m - w_nu = D_k within 0.02 Ha kept whole (124 pair terms, 48 of them with two bosons) | 7e-15 | 1e-11 |
-| 5. Against one block, the same factors without irreps: the roots and Z of the HOMO and the LUMO by the pole list and by route C, and route C's element at two points, one with subtracted poles (N2, CO) | 1e-15 Ha, 6e-11 (Z), 3e-14 | 1e-11 Ha, 1e-8, 1e-11 |
+| 4. Against the dense paths on the same cycle: chi^(2) at w = 0.7i and 0.31 = the bubble form with the whole sandwich L^T H R, the pole lists of the HOMO and the LUMO = Sigma^(2)_c's body form at three points, and route C's closures (`_closed`), those of three points by the resolvent and those of all bright poles, = the sums over the rows of the dense vertex, which vanish on the columns left out (N2, CO). The same lists of LiH with the pairs E_m - w_nu = D_k within 0.02 Ha kept whole (124 pair terms, 48 of them with two bosons) | 2e-14 | 1e-11 |
+| 5. Against one block, the same factors without irreps: the roots and Z of the HOMO and the LUMO by the pole list and by route C, and route C's element at two points, one with subtracted poles (N2, CO) | 1e-14 Ha, 7e-9 (Z), 2.4e-12 | 1e-11 Ha, 1e-7, 1e-10 |
 | 6. The pole list holds the combinations that symmetry allows and no other: its length counted from the irreps of the poles and of the excitations (N2, CO) | equal | equal |
 | 7. Spin orbitals, whose labels hold the spin as one more bit: the HOMO's and the LUMO's pole lists and route C's elements = those in spatial orbitals (LiH) | 6e-14 | 1e-11 |
 | 8. Two forked workers = one, bitwise: the eigenvectors, chi^(2), the HOMO's pole list and route C's element (N2) | equal | equal |
@@ -35,7 +35,7 @@ warnings.simplefilter('ignore')
 
 import numpy as np  # noqa: E402
 from pyscf import gto, scf  # noqa: E402
-from test_hedin_closed_forms_levers import PAIR_GAP, chi_whole, rel, with_module  # noqa: E402
+from test_hedin_closed_forms_levers import PAIR_GAP, RESOLVENT_TOL, chi_whole, rel, with_module  # noqa: E402
 from test_hedin_cycles_matsubara import check  # noqa: E402
 from src.Base.numerics.constants import CLOSED_FORMS_RANK_TOL  # noqa: E402
 from src.Base.numerics.numerics import Numerics  # noqa: E402
@@ -49,7 +49,7 @@ from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf  # noqa
 
 BLOCK_TOL = 1e-12
 PATH_TOL = 1e-11
-Z_TOL = 1e-8                                # route C's Z stops at CLOSED_FORMS_CD_NEWTON_TOL
+Z_TOL = 1e-7                                # route C's Z stops at 1e-8 and has the slope's noise of complex poles
 START_TOL = 1e-9                            # Ha, two builds of one molecule with the factor cut FACTOR_CUT each
 FACTOR_CUT = 1e-12                          # keeps every factor of these molecules
 SHORT_CUT = 1e-3                            # and this one 22 of the 35 of N2 and of CO
@@ -215,11 +215,24 @@ def dense_rows(c2, M, w, p):
     return np.einsum('tm,tmb->mb', c2.R[:c2.n], H.left(c2.L))
 
 
+def closure_errors(c2, gw, M, w, p, rng):
+    """The relative errors of route C's closures (SGGWContour._closed) of the orbital p, for the points POINTS and all
+    bright poles with random vectors on the columns of p's irrep, against the sums over the dense rows, and the largest
+    element of these rows on the other columns relative to their largest."""
+    P, rows, ms = dense_rows(c2, M, w, p), c2.sym.rows[c2.sym.orb[p]], np.flatnonzero(c2.bright)
+    cols = np.concatenate([rows.orbs, c2.n + rows.sat])
+    V, U = (rng.normal(size=(len(cols), k, 2)) @ [1, 1j] for k in (len(POINTS), len(ms)))
+    points, poles = gw._closed(M, w, p, POINTS, V, ms, U)
+    whole = np.sum(P[:, cols] @ V / (POINTS - c2.E[:, None]), axis=0)
+    return [rel(points, whole), rel(poles, np.sum(P[np.ix_(ms, cols)] * U.T, axis=1)),
+            np.abs(np.delete(P, cols, axis=1)).max() / np.abs(P).max()]
+
+
 def check_dense(cycles, routes, lih):
-    """4. chi^(2), the pole lists and route C's rows against the dense paths of the same cycle, and LiH's pole lists
+    """4. chi^(2), the pole lists and route C's closures against the dense paths of the same cycle, and LiH's pole lists
     with the poles E_m - w_nu and D_k within PAIR_GAP of each other kept whole as pair terms, of a TDHF pole w_nu and of
     a two-boson one."""
-    errs = {'chi^(2)': [], 'pole lists': [], 'rows': []}
+    errs, rng = {'chi^(2)': [], 'pole lists': [], 'closures': []}, np.random.default_rng(4)
     two_boson, duo = [], lih._duo
 
     def counted(*args):
@@ -238,18 +251,14 @@ def check_dense(cycles, routes, lih):
     for name in PAIR:
         c2, gw = cycles[name], routes[name]
         errs['chi^(2)'] += [rel(c2.chi_at(w), chi_whole(c2, w)) for w in (0.7j, 0.31)]
-        ms = np.arange(c2.N1)[c2.bright]
         errs['pole lists'].append(rel([list_at(c2.sigma_c_diagonal(p), POINTS) for p in frontier(c2)],
                                       body_form(c2, list(frontier(c2)), POINTS)))
         for p in frontier(c2):
-            dst = gw._columns(p)[0]
             for M, w in ((gw.M_nodes[1], 1j * gw.nu[1]), (gw.rescreen_at(0.2), 0.2)):
-                whole = np.zeros((len(ms), c2.N1), dtype=complex)
-                whole[:, np.concatenate([dst.orbs, c2.n + dst.sat])] = gw._rows(M, w, p, ms)
-                errs['rows'].append(rel(whole, dense_rows(c2, M, w, p)[ms]))
+                errs['closures'] += closure_errors(c2, gw, M, w, p, rng)
     return check(max(max(x) for x in errs.values()) < PATH_TOL and pairs[0] > pairs[1] > 0,
                  f'the irreps\' paths = the dense ones ({", ".join(PAIR)}): chi^(2), the HOMO\'s and the LUMO\'s pole '
-                 f'lists, also LiH\'s with the pairs of poles within {PAIR_GAP} Ha kept whole, and route C\'s rows',
+                 f'lists, also LiH\'s with the pairs of poles within {PAIR_GAP} Ha kept whole, and route C\'s closures',
                  ', '.join(f'{k} {max(x):.1e}' for k, x in errs.items())
                  + f', {pairs[0]} pair terms with {pairs[1]} of two bosons')
 
@@ -268,7 +277,7 @@ def check_one_block(cycles, plain, routes, plain_routes):
             for z in (0.3 + 0.2j, top - 0.02 + 0.001j):             # off the poles, and with subtracted ones
                 a, b = (gw.sigma_c_at(p, z) for _, gw in sides)
                 errs.append(abs(a - b) / abs(b))
-    return check(max(d_root) < PATH_TOL and max(d_z) < Z_TOL and max(errs) < PATH_TOL,
+    return check(max(d_root) < PATH_TOL and max(d_z) < Z_TOL and max(errs) < RESOLVENT_TOL,
                  f'the irreps = one block ({", ".join(PAIR)}): the HOMO and LUMO roots and Z by the pole list and by '
                  'route C, and route C\'s element', f'{max(d_root):.1e} Ha, {max(d_z):.1e}, {max(errs):.1e}')
 

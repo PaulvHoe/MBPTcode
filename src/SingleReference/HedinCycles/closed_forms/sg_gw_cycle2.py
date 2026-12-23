@@ -75,28 +75,36 @@ sign(Re(z - E_m)) / 2 for a complex E_m as for a real one. A pole left in the in
 nu = Im(E_m - z) + i Re(z - E_m), at the angle arctan(|Re(z - E_m)| / |Im(z - E_m)|) from the grid's line in ln(nu)
 (pi / 2 for a real pole at a real z), which the window keeps above arctan(CLOSED_FORMS_CD_NEAR_RATIO). So the grid
 resolves no width set by z - E_m, and the result is continuous across the poles of G^(1), the complex ones
-included. The re-screening at the nodes is computed once (one
-dchi by milestone 2's bubble form between the N1_o occupied and the N1_v empty poles of G^(1), `chi_at`, about
-2 N_aux N1 N1_o N1_v / g^2 operations with g irreps on the start, and one inverse each), and each point z
-costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE, degenerate levels). The
-grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the class, in parallel
-over the nodes, and passed to `SGGWContour.from_cycle`. The orbital's part of the integrand needs the n re-screened
-Coulomb ends sum_SI F^S M_SI F^I_pt in place of the N_aux factors, as milestone 2's one-orbital path does. Route C
-gives no pole list and no test of the instability (a complex pair of W^(2) changes nothing on the imaginary axis).
+included. The re-screening at the nodes is computed once (one dchi each, `SGILCycle2.chi_at` from the N1_o occupied
+poles of G^(1) alone, about 2 N_aux N1_o n n_S (n + n_S) / g^2 operations with g irreps on the start, and one inverse
+each), and each point z costs one more per subtracted pole (one per group of poles within CLOSED_FORMS_POLE_MERGE,
+degenerate levels). The grid (`contour_grid`) and dchi at its nodes (`response_change_at`) may be computed outside the
+class, in parallel over the nodes, and passed to `SGGWContour.from_cycle`. The orbital's part of the integrand needs the
+n re-screened Coulomb ends G_t = sum_SI F^S M_SI F^I_pt in place of the N_aux factors, as milestone 2's one-orbital path
+does, and no eigenvector of H1 (2026-12-23), since the sum over m is a resolvent,
+
+    sum_m N_m(i nu) / (z - E_m + i nu) = -sum_t [(z + i nu - H1)^-1 Y_t(i nu) J(z)_p]_t,
+
+with Y_t the vertex Y of the end G_t. As a function of z its poles are the E_m - i nu of the nodes +-i nu and the
+satellites D_k, so that one pass over the nodes gives it around a level (`SGGWContour._window`). Route C gives no pole
+list and no test of the instability (a complex pair of W^(2) changes nothing on the imaginary axis).
 The option rescreening='linear' replaces M_D by 1 + dchi, the linearized re-screening L,
 W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^6 and with no boson matrix (notes of
 2026-12-09 in m2b_dev/complex_poles).
 """
+from dataclasses import dataclass
+
 import numpy as np
+from numpy.polynomial.chebyshev import chebinterpolate, chebpts1, chebval
 
 from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO, CLOSED_FORMS_CD_NODES,
                                          CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_REACH,
                                          CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL,
                                          CLOSED_FORMS_CD_NEWTON_Z_MIN, CLOSED_FORMS_CD_PANEL,
-                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CONFLUENT_GAP,
-                                         CLOSED_FORMS_DEFECTIVE_COND,
+                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_WINDOW,
+                                         CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DEFECTIVE_COND,
                                          CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
-                                         CLOSED_FORMS_SPAN_TOL)
+                                         CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SPAN_TOL, CLOSED_FORMS_Z_MAX)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, pole_groups
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (ConfluentPoles, PairedPoleSum, SGILCycle2,
@@ -266,7 +274,7 @@ class SGGWCycle2:
         return il.s * np.einsum('Iab,Jab->IJ', il.F, il.drho(il.F, w))
 
     def dchi_at(self, w):
-        """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) by milestone 2's bubble form, without the pole list."""
+        """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) at one frequency (SGILCycle2.chi_at), without the pole list."""
         return self.il.chi_at(w) - self.chi1_at(w)
 
     def dchi_factored(self, w):
@@ -421,11 +429,18 @@ class SGGWCycle2:
         return [PairedPoleSum(np.array([[hf[p, p]]]), pos, res[:, None, None], pairs)
                 for p, (pos, res, pairs) in zip(ps, self.sigma_c_diagonals(ps))]
 
-    def quasiparticles(self, ps, hermitian=True, scan=False, compress=None):
+    def quasiparticles(self, ps, hermitian=True, scan=False, compress=None, z_max=CLOSED_FORMS_Z_MAX, out=None):
         """[(Root, sigma)] for the orbitals ps: the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by `paired_root`
-        and the 1 x 1 PairedPoleSum it was taken on. scan and compress are paired_root's."""
-        return [(paired_root(p, float(self.il.e[p]), sig, scan, None, compress), sig)
-                for p, sig in zip(ps, self.sigma_diagonals(ps, hermitian))]
+        and the 1 x 1 PairedPoleSum it was taken on, the root nearest the level with Z in [QP_WINDOW_Z_MIN, z_max] as
+        `SGILCycle2.quasiparticle` takes it (z_max = 1: the largest Z in (0, 1]). scan and compress are paired_root's,
+        and out (a list) receives its notes, a dict per orbital."""
+        found = []
+        for p, sig in zip(ps, self.sigma_diagonals(ps, hermitian)):
+            note = {}
+            found.append((paired_root(p, float(self.il.e[p]), sig, scan, note, compress, z_max=z_max), sig))
+            if out is not None:
+                out.append(note)
+        return found
 
 
 # ------------------------------------------------------------------------------------- route C
@@ -505,14 +520,38 @@ def newton_root(sigma, level, guess):
 
 
 def response_change_at(il, w, irreps=None):
-    """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, by milestone 2's bubble form between
-    the N1_o occupied and the N1_v empty poles of G^(1), about 2 N_aux N1 N1_o N1_v / g^2 operations with g irreps. It
-    couples factors of one pair irrep only, and `irreps` names those to take (None: all, SGILCycle2.chi_at)."""
+    """dchi(w) = chi^(2)_IL(w) - chi^(1)(w) (N_aux, N_aux) on the SG-I/L cycle il, chi^(2)_IL from the occupied poles of
+    G^(1) alone (SGILCycle2.chi_at). It couples factors of one pair irrep only, and `irreps` names those to take (None:
+    all)."""
     out = il.chi_at(w, irreps)
     for h, qs in il.factors.items():
         if irreps is None or h in irreps:
             out[np.ix_(qs, qs)] -= il.chi1_at(w, qs)
     return out
+
+
+@dataclass(frozen=True)
+class GridPart:
+    """The imaginary grid's part of a diagonal element of Sigma^(2)_c within `half` (Ha) of the real point mid: the
+    poles in z whose real parts lie within 2 half of mid, with their residues, and the Chebyshev coefficients coef of
+    the others' sum as a polynomial in (z - mid) / half, whose error is about (2 + sqrt(3))^-24 = 2e-14 of it."""
+    mid: float
+    half: float
+    poles: np.ndarray
+    residues: np.ndarray
+    coef: np.ndarray
+
+    @staticmethod
+    def near_axis(z):
+        """Whether z is close enough to the real axis for a window's polynomial, whose error grows by at most 11 up to
+        there (at the window's ends)."""
+        return abs(z.imag) <= CLOSED_FORMS_CD_WINDOW / 100
+
+    def covers(self, z):
+        return abs(z.real - self.mid) <= self.half and self.near_axis(z)
+
+    def __call__(self, z):
+        return chebval((z - self.mid) / self.half, self.coef) + np.sum(self.residues / (z - self.poles))
 
 
 class SGGWContour:
@@ -530,9 +569,11 @@ class SGGWContour:
     of coinciding subtracted poles). The coupling
     must be real and positive, since M_D(-i nu) is taken as the complex conjugate of M_D(i nu).
 
-    The nodes (dchi in the build, an orbital's rows in _orbital) run on il.workers processes forked from this one (the
-    cost note's lever L2), and so do the chunks of ends of chi^(2) at each point off the grid (SGILCycle2.chi_at). The
-    rows go in chunks of the Coulomb ends t and of the poles m of about il.chunk_mb MB (lever L3)."""
+    The nodes (dchi in the build, an orbital's closures in _nodes) run on il.workers processes forked from this one (the
+    cost note's lever L2), and so do the chunks of ends of chi^(2) at each point off the grid (SGILCycle2.chi_at). An
+    orbital takes one pass over the nodes for all points within CLOSED_FORMS_CD_WINDOW of the first real point asked for
+    (_window), so a root search takes one, and one for each point farther off the axis (_grid_at). The Coulomb ends t go
+    in chunks of about il.chunk_mb MB (lever L3)."""
 
     RESCREENINGS = ('resummed', 'linear', 'none')
 
@@ -565,7 +606,7 @@ class SGGWContour:
         self.dchi_nodes = dchi_nodes                # None for 'none' built on its own (dchi is not needed)
         self.M_nodes = (np.broadcast_to(np.eye(naux), (len(self.nu), naux, naux)) if rescreening == 'none'
                         else np.array([self._rescreen(d) for d in dchi_nodes]))
-        self._orbitals = {}
+        self._windows = {}
         self.evaluations = 0                       # re-screenings at points off the grid
 
     def with_rescreening(self, rescreening):
@@ -604,88 +645,115 @@ class SGGWContour:
         return self._rescreen(self.dchi_at(w, irreps))
 
     def _columns(self, p):
-        """The columns of orbital p's rows (_rows): those of p's irrep h(p), as (point_group.Rows, the place of p among
-        its orbitals, the satellites D_k, the couplings C_kp)."""
+        """The columns that orbital p's closures meet (_closed): those of p's irrep h(p), as (point_group.Rows, the
+        place of p among its orbitals, the satellites D_k, the couplings C_kp)."""
         il = self.il
         dst = il.sym.rows[il.sym.orb[p]]
         return dst, int(np.searchsorted(dst.orbs, p)), il.D[dst.sat], il.C[dst.sat, p]
 
-    def _row_pieces(self, M, w, p, ms):
-        """_rows in pieces (idx, part): part (len(idx), columns) is what the Coulomb ends t of one chunk give the rows
-        idx (positions in ms), so that a row is the sum of its parts over the chunks of t. The ends go in chunks of
-        about il.chunk_mb MB of blocks of H(w) and the poles m in chunks of about as much of left products (lever L3). A
-        pole m meets the ends t of its own irrep alone (R_tm = 0 otherwise), whose factors are those of the pair irrep
-        h(p) ^ h(t), and all columns of its row are in the irrep h(p) (lever L4)."""
+    def _legs(self, p, z):
+        """J(z_j)'s column p on the columns of _columns for the points z (J,): (columns, J)."""
+        dst, at_p, Dp, Cp = self._columns(p)
+        return np.concatenate([np.repeat((np.arange(dst.n) == at_p).astype(float)[:, None], len(z), axis=1),
+                               Cp[:, None] / (z - Dp[:, None])])
+
+    def _closed(self, M, w, p, z, V, ms=(), U=None):
+        """The closures at the transferred frequency w of orbital p's element with the vertex of the re-screened Coulomb
+        ends, in two arrays:
+
+            sum_t [(z_j - H1)^-1]_t . Y_t(w) V_j   for the frequencies z (J,) and the vectors V (columns, J),
+            sum_t R_tm L_m^T Y_t(w) U_m            for the poles ms of G^(1) and the vectors U (columns, len(ms)),
+
+        t the orbitals and [..]_t the row t of the resolvent, so that the first is the second summed over all poles with
+        the weights 1 / (z_j - E_m), without their eigenvectors (resolvent.Resolvent). Y_t(w) is the vertex H(w) of the
+        end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its PP block, over the columns of the irrep of p
+        (_columns), where alone its products with a row are nonzero (lever L4). A pole m meets the ends t of its own
+        irrep. The ends go in chunks of about il.chunk_mb MB (lever L3)."""
         il = self.il
-        sym, hp = il.sym, int(il.sym.orb[p])
-        size = sym.rows[hp].size
-        for ht, own in sym.groups(il.pole_irrep[ms]).items():
-            hx, x, cols = ht ^ hp, il.poles[ht], il.pole_col[ms[own]]
-            qs = il.factors.get(hx)
-            if x is None or qs is None:                                             # no orbital t, or (pt|..) = 0
+        sym, hp, ms = il.sym, int(il.sym.orb[p]), np.asarray(ms, dtype=int)
+        out, got = np.zeros(len(z), dtype=complex), np.zeros(len(ms), dtype=complex)
+        own = sym.groups(il.pole_irrep[ms])
+        for ht in (sym.coupled if len(z) else own):
+            hx, qs, mine = ht ^ hp, il.factors.get(ht ^ hp), own.get(ht, ())
+            if qs is None or il.poles[ht] is None:                              # (pt|..) = 0, or no orbital t
                 continue
-            ts = sym.orbs[ht]
+            ts, x, cols = sym.orbs[ht], il.poles[ht], il.pole_col[ms[mine]] if len(mine) else ()
             ends = (M[np.ix_(qs, qs)] @ il.F[np.ix_(qs, [p], ts)][:, 0]).T @ sym.pairs(il.F[qs], hx)
             bare = sym.pairs(il.eri[p][ts], hx)
-            for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]), il.chunk_mb):
+            line = il.resolvent(ht, z) if len(z) else None
+            left = x.left_columns(cols) if len(mine) else None
+            held = 48 * sym.rows[ht].size * (len(z) + len(mine))
+            for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]) + held, il.chunk_mb):
                 H = il.irrep_vertex(hx, ends[at], w, [ht], bare[at])
-                # per row: the left product (t, columns), a transient of the same size, the left vector and the part
-                for idx in chunks(len(own), 16 * (3 * len(at) + 2) * size, il.chunk_mb):
-                    Y = x.left(H, cols[idx])                                        # (t, columns, m)
-                    yield own[idx], np.einsum('tm,tbm->mb', x.Rn[np.ix_(at, cols[idx])], Y, optimize=True)
+                if len(z):
+                    out += line(H.right(ht, V))[np.arange(len(at)), at].sum(axis=0)
+                if len(mine):
+                    got[mine] += np.einsum('tm,bm,tbm->m', x.Rn[np.ix_(at, cols)], left, H.right(ht, U[:, mine]),
+                                           optimize=True)
+        return out, got
 
-    def _rows(self, M, w, p, ms):
-        """P[m, b] = sum_t R_tm [L_m^T Y_t(w)]_b for the poles ms of G^(1), (len(ms), columns), with Y_t the vertex H(w)
-        of the re-screened Coulomb end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its PP block, over the
-        columns b of the irrep of p (_columns), where alone the rows are nonzero."""
-        P = np.zeros((len(ms), self._columns(p)[0].size), dtype=complex)
-        for idx, part in self._row_pieces(M, w, p, ms):
-            P[idx] += part
-        return P
-
-    def _orbital(self, p):
-        """The imaginary grid's part of orbital p as a pole sum: (poles E_m - i nu at the signed nodes, their residues
-        alpha, the residues beta at the satellites D_k of p's irrep (_columns)), from the closure's integrand at each
-        node, the nodes over il.workers forked processes (lever L2)."""
-        if p in self._orbitals:
-            return self._orbitals[p]
-        il, nu = self.il, self.nu
-        ms = np.flatnonzero(il.bright)
-        count = len(self._columns(p)[2])
-        forked = forking(il.workers, len(nu))
-        alpha = task_array(forked, (len(nu), 2, len(ms)))
-        beta = task_array(forked, (len(nu), count))
-        least = task_array(forked, len(nu), float)
+    def _nodes(self, p, z, V, ms=()):
+        """_closed at every node i nu > 0 of the grid, (n_nu, J) and (n_nu, len(ms)): the closures of the points z, with
+        the line at z_j + i nu, and those of the poles ms with J(E_m - i nu), the residues at the poles E_m - i nu in z.
+        The nodes run over il.workers forked processes (lever L2)."""
+        il, nu, ms = self.il, self.nu, np.asarray(ms, dtype=int)
+        out = task_array(forking(il.workers, len(nu)), (len(nu), len(z) + len(ms)))
 
         def node(i):
-            alpha[i], beta[i], least[i] = self._orbital_node(p, ms, nu[i], self.wt[i], self.M_nodes[i])
+            w = 1j * nu[i]
+            out[i] = np.concatenate(self._closed(self.M_nodes[i], w, p, z + w, V, ms, self._legs(p, il.E[ms] - w)))
         each_task(node, len(nu), il.workers, name=lambda i: f'orbital {p} at the node nu = {nu[i]:.6g}')
-        total = np.zeros(count, dtype=complex)
-        for row in beta:
-            total += row
-        poles = np.concatenate([il.E[ms] - 1j * sign * v for v in nu for sign in (1, -1)])
-        out = (poles, np.array(alpha).reshape(-1), total, float(least.min()))
-        self._orbitals[p] = out
-        return out
+        return np.array(out[:, :len(z)]), np.array(out[:, len(z):])
 
-    def _orbital_node(self, p, ms, v, wv, M):
-        """_orbital's part of the node v > 0 of weight wv and re-screening M, at i v and -i v: (alpha (2, len(ms)),
-        beta, least), the rows closed one piece of _row_pieces at a time (alpha and beta are linear in the rows)."""
-        il = self.il
-        E, (dst, at_p, Dp, Cp) = il.E, self._columns(p)
-        c = wv / (2 * np.pi)
-        alpha = np.zeros((2, len(ms)), dtype=complex)
-        beta = np.zeros(len(Dp), dtype=complex)
-        least = np.inf
-        for side, (nu, Mv) in enumerate(((v, M), (-v, M.conj()))):
-            for idx, P in self._row_pieces(Mv, 1j * nu, p, ms):
-                den = Dp[None, :] - E[ms[idx], None] + 1j * nu                      # [m, k]
-                PQ = P[:, dst.n:] * Cp[None, :] / den
-                alpha[side, idx] -= c * (P[:, at_p] - PQ.sum(axis=1))
-                beta -= c * PQ.sum(axis=0)
-            for idx in chunks(len(ms), 16 * len(Dp), il.chunk_mb):
-                least = min(least, float(np.abs(Dp[None, :] - E[ms[idx], None] + 1j * nu).min(initial=np.inf)))
-        return alpha, beta, least
+    def _grid_at(self, p, z):
+        """The imaginary grid's part of (Sigma^(2)_c)_pp at the points z (J,), one pass over the nodes. The vertex at
+        -i nu is the complex conjugate of the one at i nu, so its closure at z is the conjugate of that at conj(z)."""
+        z = np.asarray(z, dtype=complex)
+        both = np.concatenate([z, z.conj()])
+        s = self._nodes(p, both, self._legs(p, both))[0]
+        return -self.wt @ (s[:, :len(z)] + s[:, len(z):].conj()) / (2 * np.pi)
+
+    def _window(self, p, mid):
+        """The imaginary grid's part of (Sigma^(2)_c)_pp around the real point mid (GridPart), in one pass over the
+        nodes. Its poles in z are the E_m -+ i nu of the bright poles of G^(1) and the satellites D_k of p's irrep.
+        Those with a real part within 2 CLOSED_FORMS_CD_WINDOW of mid come with their residues,
+
+            -wt / 2 pi sum_t R_tm L_m^T Y_t(i nu) J(E_m - i nu)_p   at E_m - i nu, and its conjugate at the conjugate
+            point for the partner of m (m itself where E_m is real),
+            -wt / 2 pi sum_t [(D_k + i nu - H1)^-1]_t . Y_t(i nu) e_k C_kp, summed over the nodes +-i nu,   at D_k,
+
+        and what is left of the values at the interpolation points gives the polynomial. J(z) diverges at a satellite,
+        and beside a pole of G^(1) the error of its energy counts divided by the smallest node, so mid is first moved,
+        by less than half / 100, to where the points stay farthest from both."""
+        il, half = self.il, CLOSED_FORMS_CD_WINDOW
+        dst, _, Dp, Cp = self._columns(p)
+        t, avoid = half * chebpts1(CLOSED_FORMS_SCAN_DEGREE + 1), np.concatenate([Dp, il.E.real[il.bright]])
+        mid = max(mid + 1e-3 * half * np.arange(8), key=lambda m: np.abs(m + t[:, None] - avoid).min())
+        x = mid + t
+        ks = np.flatnonzero(np.abs(Dp - mid) < 2 * half)
+        ms = np.flatnonzero(il.bright & (np.abs(il.E.real - mid) < 2 * half))
+        unit = np.zeros((dst.size, len(ks)))
+        unit[dst.n + ks, np.arange(len(ks))] = Cp[ks]
+        s, r = self._nodes(p, np.concatenate([x, Dp[ks]]), np.concatenate([self._legs(p, x), unit], axis=1), ms)
+        values = -self.wt @ s.real / np.pi
+        at = (il.E[ms][None, :] - 1j * self.nu[:, None]).ravel()
+        r = (-self.wt[:, None] / (2 * np.pi) * r).ravel()
+        poles, residues = np.concatenate([at, at.conj(), Dp[ks]]), np.concatenate([r, r.conj(), values[len(x):]])
+        rest = values[:len(x)] - np.sum(residues / (x[:, None] - poles), axis=1).real
+        return GridPart(mid, half, poles, residues, chebinterpolate(lambda t: rest, CLOSED_FORMS_SCAN_DEGREE))
+
+    def _grid_part(self, p, z):
+        """The imaginary grid's part of (Sigma^(2)_c)_pp at the point z, from the first of the orbital's windows
+        (_window) that holds z, a new one about Re z where none does, or for z off the real axis on its own
+        (_grid_at)."""
+        held = self._windows.setdefault(p, [])
+        part = next((x for x in held if x.covers(z)), None)
+        if part is None:
+            part = self._window(p, z.real) if GridPart.near_axis(z) else None
+            if part is None:
+                return self._grid_at(p, [z])[0]
+            held.append(part)
+        return part(z)
 
     def _quadrature_pv(self, delta):
         """The grid's value of int dnu / 2pi 1 / (delta + i nu) over the real line, whose exact (symmetric) value is
@@ -705,25 +773,23 @@ class SGGWContour:
         return np.flatnonzero(il.bright & (crossed | (np.abs(x - Er) < window)))
 
     def sigma_c_at(self, p, z):
-        """(Sigma^(2)_c)_pp at the point z by contour deformation: the grid's pole sum plus, for each subtracted pole
-        m of G^(1), N_m [(f_m - 1/2) - Q(z - E_m)], with N_m the closure's numerator taken with the vertex at the
-        transferred frequency E_m - z and Q the grid's value of the integral that equals sign / 2. Subtracted poles
-        within CLOSED_FORMS_POLE_MERGE of each other (degenerate levels) share one re-screening, taken at the first
-        of them."""
+        """(Sigma^(2)_c)_pp at the point z by contour deformation: the grid's part (_grid_part) plus, for each
+        subtracted pole m of G^(1), N_m [(f_m - 1/2) - Q(z - E_m)], with N_m the closure's numerator taken with the
+        vertex at the transferred frequency E_m - z and Q the grid's value of the integral that equals sign / 2.
+        Subtracted poles within CLOSED_FORMS_POLE_MERGE of each other (degenerate levels) share one re-screening, taken
+        at the first of them."""
         il = self.il
         z = complex(z)
-        dst, at_p, Dp, Cp = self._columns(p)
-        poles, alpha, beta, _ = self._orbital(p)
-        val = np.sum(alpha / (z - poles)) + np.sum(beta / (z - Dp))
+        val = self._grid_part(p, z)
         S = self.subtracted(z)
         if len(S):
-            Jp = np.concatenate([np.arange(dst.n) == at_p, Cp / (z - Dp)])          # J(z)'s column p on _columns
             group, count = pole_groups(il.E[S])
             for g in range(count):
                 ms = S[group == g]
                 w = il.E[ms[0]] - z
                 met = set((il.pole_irrep[ms] ^ il.sym.orb[p]).tolist())     # the irreps of the factors these poles meet
-                N = -(self._rows(self.rescreen_at(w, met), w, p, ms) @ Jp)
+                legs = self._legs(p, np.full(len(ms), z))
+                N = -self._closed(self.rescreen_at(w, met), w, p, (), None, ms, legs)[1]
                 self.evaluations += 1
                 val += np.sum(N * ((il.f[ms] - 0.5) - self._quadrature_pv(z - il.E[ms])))
         return complex(val)

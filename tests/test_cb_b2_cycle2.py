@@ -649,7 +649,7 @@ def check_levels(cases):
                         abs(Z[p] * np.real(1 + (res * d * d).sum()) - 1))
             w, weights = all_roots(poles, res, st.e[p])
             against = max(against, abs(w[rule(w, weights, st.e[p], CLOSED_FORMS_Z_MAX)[0]] - lev[p]))
-            house = qp_root(st, s1, p)
+            house = qp_root(st, s1, p, z_max=1.0)
             if abs(house.energy - lev[p]) > LEVEL_TOL:
                 moved.append((name, p, house.weight, Z[p]))
         ok &= check(max(resid, against) < LEVEL_TOL and not kept.any(),
