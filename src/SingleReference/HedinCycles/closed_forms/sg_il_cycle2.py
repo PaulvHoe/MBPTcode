@@ -76,14 +76,16 @@ from functools import cached_property
 from itertools import groupby
 
 import numpy as np
+from numpy.polynomial.chebyshev import chebinterpolate, chebval
 from scipy.optimize import brentq, minimize_scalar
 
 from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
                                          CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
-                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_INTERVALS,
-                                         CLOSED_FORMS_SCAN_NODES, HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
+                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_CELL,
+                                         CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SCAN_INTERVALS, CLOSED_FORMS_SCAN_NODES,
+                                         HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart
@@ -225,19 +227,24 @@ def _brackets(eq, a, b, Fa, Fb, dFa, dFb):
     return [(a, turn.x), (turn.x, b)]
 
 
+def _sample_points():
+    """Where an interval between singular points is sampled, relative to its width: CLOSED_FORMS_SCAN_NODES Chebyshev
+    points, and 1e-10 to 1e-3 from each end (a root close to a pole)."""
+    nodes = CLOSED_FORMS_SCAN_NODES
+    near = np.array([1e-10, 1e-8, 1e-6, 1e-4, 1e-3])
+    return np.unique(np.concatenate([near, (1.0 - np.cos(np.pi * np.arange(1, nodes + 1) / (nodes + 1))) / 2,
+                                     1.0 - near]))
+
+
 def _scan(eq, singular, center, window=HEDIN_QP_WINDOW):
     """[(root, Z)] of F in the intervals between the singular points within window of center, at most
-    CLOSED_FORMS_SCAN_INTERVALS on each side of it. Each interval is sampled at CLOSED_FORMS_SCAN_NODES Chebyshev
-    points and at relative distances 1e-10 to 1e-3 from each singular end (a root close to a pole), and each bracket
-    is refined by brentq."""
+    CLOSED_FORMS_SCAN_INTERVALS on each side of it. Each interval is sampled at `_sample_points`, and each bracket is
+    refined by brentq."""
     s = np.unique(singular[np.abs(singular - center) < window])
     k, cap = int(np.searchsorted(s, center)), CLOSED_FORMS_SCAN_INTERVALS
     edges = np.concatenate([[center - window] if k <= cap else [], s[max(0, k - cap):k + cap],
                             [center + window] if k + cap >= len(s) else []])
-    nodes = CLOSED_FORMS_SCAN_NODES
-    near = np.array([1e-10, 1e-8, 1e-6, 1e-4, 1e-3])
-    t = np.unique(np.concatenate([near, (1.0 - np.cos(np.pi * np.arange(1, nodes + 1) / (nodes + 1))) / 2,
-                                  1.0 - near]))
+    t = _sample_points()
     roots = []
     for lo, hi in zip(edges[:-1], edges[1:]):
         x = np.unique(lo + (hi - lo) * t)
@@ -252,6 +259,106 @@ def _scan(eq, singular, center, window=HEDIN_QP_WINDOW):
             for a, b in _brackets(eq, x[j], x[j + 1], F[j], F[j + 1], dF[j], dF[j + 1]):
                 roots.append(brentq(lambda y: eq(y)[0][0], a, b, xtol=1e-15, rtol=4 * np.finfo(float).eps))
     return [(w, 1.0 / eq(w)[1][0]) for w in roots]
+
+
+class _CellEquation:
+    """An _AxisEquation on the stretch [lo, hi] of the axis alone: the poles within its length of its middle as they
+    are, and the sum of the others, which is smooth there, as its Chebyshev interpolant of degree
+    CLOSED_FORMS_SCAN_DEGREE."""
+
+    def __init__(self, eq, lo, hi):
+        self.mid, self.half = 0.5 * (lo + hi), 0.5 * (hi - lo)
+        reach = 2.0 * self.half
+        r, c = np.abs(eq.zr - self.mid) <= reach, np.abs(eq.zc - self.mid) <= reach
+        p = np.minimum(np.abs(eq.pa - self.mid), np.abs(eq.pb - self.mid)) <= reach
+
+        def part(level, r, c, p):
+            return _AxisEquation(level, eq.zr[r], eq.rr[r], eq.zc[c], eq.rc[c], (eq.pa[p], eq.pb[p], eq.pA[p]))
+        self.near, far = part(eq.level, r, c, p), part(0.0, ~r, ~c, ~p)
+
+        def rest(t):
+            w = self.mid + self.half * t
+            F, dF = far(w)
+            return np.column_stack([F - w, dF - 1.0])
+        self.coef = chebinterpolate(rest, CLOSED_FORMS_SCAN_DEGREE)
+
+    def __call__(self, w):
+        F, dF = self.near(w)
+        G, dG = chebval((w - self.mid) / self.half, self.coef)
+        return F + G, dF + dG
+
+
+def _crossings(eq, x, F, dF):
+    """The brackets (a, b, up) of the roots of F that its values and slopes at the points x show, a row of points per
+    interval between singular points (NaN where a point is left out): a sign change between neighbours, F rising where
+    up, or a turn of F toward zero that crosses it, split there. All turns are bisected together. One is given up once
+    the tangents at its two ends, which lie below a function that curves away from zero, meet on F's own side."""
+    sign = np.where(F < 0.0, -1.0, 1.0)
+    known = np.isfinite(F[:, :-1]) & np.isfinite(F[:, 1:])
+    cross = known & (sign[:, :-1] != sign[:, 1:])
+    turn = known & ~cross & (sign[:, :-1] * dF[:, :-1] < 0.0) & (sign[:, 1:] * dF[:, 1:] > 0.0)
+    found = [(x[:, :-1][cross], x[:, 1:][cross], sign[:, :-1][cross] < 0.0)]
+    s, a, b = sign[:, :-1][turn], x[:, :-1][turn], x[:, 1:][turn]
+    ga, da, gb, db = s * F[:, :-1][turn], s * dF[:, :-1][turn], s * F[:, 1:][turn], s * dF[:, 1:][turn]
+    while len(a):
+        m = 0.5 * (a + b)
+        g, d = (s * y for y in eq(m))
+        hit = g < 0.0
+        found += [(a[hit], m[hit], s[hit] < 0.0), (m[hit], b[hit], s[hit] > 0.0)]
+        right = d < 0.0                                                 # F turns to the right of m
+        a, ga, da = np.where(right, m, a), np.where(right, g, ga), np.where(right, d, da)
+        b, gb, db = np.where(right, b, m), np.where(right, gb, g), np.where(right, db, d)
+        go = ~hit & (ga + da * (gb - ga - db * (b - a)) / (da - db) < 0.0) & (b - a > 4.0 * np.spacing(np.abs(m)))
+        s, a, b, ga, da, gb, db = (y[go] for y in (s, a, b, ga, da, gb, db))
+    return tuple(np.concatenate(y) for y in zip(*found))
+
+
+def _refined(eq, a, b, up):
+    """The root of F in each bracket (a, b), F rising through it where up: Newton's method on all of them at once, a
+    step that leaves its bracket replaced by the bracket's middle."""
+    w = 0.5 * (a + b)
+    roots, left = w.copy(), np.arange(len(w))
+    for _ in range(200):
+        if not len(left):
+            break
+        F, dF = eq(w)
+        right = (F < 0.0) == up                                         # the root lies to the right of w
+        a, b = np.where(right, w, a), np.where(right, b, w)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            new = w - F / dF
+        new = np.where((new >= a) & (new <= b), new, 0.5 * (a + b))
+        roots[left] = new
+        go = np.abs(new - w) > 1e-14 * np.maximum(1.0, np.abs(w))
+        left, w, a, b, up = left[go], new[go], a[go], b[go], up[go]
+    return roots
+
+
+def _good_roots(eq, singular, reach, z_max):
+    """[(root, Z)]: the roots of F within reach (Ha, at most half of CLOSED_FORMS_COMPRESS_WINDOW) of its level whose Z
+    lies in [QP_WINDOW_Z_MIN, z_max], ascending. Every interval between the singular points is sampled as `_scan` does
+    it, without its cap: CLOSED_FORMS_SCAN_CELL intervals in a row share a `_CellEquation`, and their brackets are
+    refined together. A list of more than CLOSED_FORMS_COMPRESS_MIN real poles is compressed first (`compress_far`),
+    and every root is polished on F itself. Two roots closer together than the points of their interval can be
+    missed."""
+    level, short = eq.level, eq
+    if len(eq.zr) > CLOSED_FORMS_COMPRESS_MIN:
+        short = _AxisEquation(level, *compress_far(eq.zr, eq.rr, level), eq.zc, eq.rc, (eq.pa, eq.pb, eq.pA))
+    edges = np.concatenate([[level - reach], np.unique(singular[np.abs(singular - level) < reach]), [level + reach]])
+    t, found = _sample_points(), []
+    for i in range(0, len(edges) - 1, CLOSED_FORMS_SCAN_CELL):
+        ends = edges[i:i + CLOSED_FORMS_SCAN_CELL + 1]
+        lo, hi = ends[:-1, None], ends[1:, None]
+        x = lo + (hi - lo) * t
+        inside = (x > lo) & (x < hi)                                    # points that round onto an end are dropped
+        cell = _CellEquation(short, ends[0], ends[-1])
+        F, dF = np.full(x.shape, np.nan), np.full(x.shape, np.nan)
+        F[inside], dF[inside] = cell(x[inside])
+        roots = _refined(cell, *_crossings(cell, x, F, dF))
+        Z = 1.0 / cell(roots)[1]
+        for k in np.flatnonzero((Z >= QP_WINDOW_Z_MIN) & (Z <= z_max)):
+            w = float(roots[k])
+            found.append(_local_newton(eq, w, *_interval(singular, w)) or (w, float(Z[k])))
+    return sorted((float(w), float(Z)) for w, Z in found)
 
 
 def _gauss_rule(x, w, q):
@@ -309,12 +416,6 @@ def compress_far(z, r, center, window=CLOSED_FORMS_COMPRESS_WINDOW, ratio=CLOSED
     return np.concatenate(out_z), np.concatenate(out_r)
 
 
-def _above_one(found, z_max):
-    """Index of the root of largest Z in (1, z_max] among found [(w, Z)], the first of equal ones, or None."""
-    ok = [k for k, (_, Z) in enumerate(found) if np.isfinite(Z) and 1.0 < Z <= z_max]
-    return max(ok, key=lambda k: found[k][1]) if ok else None
-
-
 def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSED_FORMS_COMPRESS_WINDOW,
                 z_max=1.0):
     """The Root of w = e_p + sigma(w), sigma the pp element of a self-energy difference as a 1 x 1 PairedPoleSum
@@ -347,9 +448,9 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     the local root out (a check of the scan). The scan costs about 2 CLOSED_FORMS_SCAN_INTERVALS (CLOSED_FORMS_SCAN_NODES
     + 40) evaluations of the pole sum, 6 s for 7.5e5 poles. It does not see two roots closer together than the points
     of their interval, nor a root beyond the intervals it scans, where the search on the added poles stands for it.
-    A stiff pair within CLOSED_FORMS_PAIR_DISTANCE of the root raises ConfluentPoles, and so does no root at all when
-    stiff pairs are present. Without them no root at all raises RuntimeError. Root.complex_poles lists the complex
-    poles beside a finite root.
+    A stiff pair within CLOSED_FORMS_PAIR_DISTANCE of the root raises ConfluentPoles, unless its own term at the root is
+    at most CLOSED_FORMS_COMPRESS_TOL (Ha). So does no root at all when stiff pairs are present. Without them no root at
+    all raises RuntimeError. Root.complex_poles lists the complex poles beside a finite root.
 
     Compression. With more than CLOSED_FORMS_COMPRESS_MIN real poles (compress=None), or always (compress=True), the
     search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of it kept exact. Its
@@ -360,16 +461,23 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     compress=False searches the whole list at once.
 
     Weights above one. z_max = 1, the default, is the house rule above (`quasiparticle_weight`), which presumes a
-    self-energy with positive residues, where no root has Z > 1. A self-energy with negative residues (CB-B2's, whose
-    two ends differ) can carry its quasiparticle root at Z > 1, and that rule then rejects it and keeps a satellite
-    (NaF/6-31G's HOMO, 2026-12-21: the root at Z 1.205 left for one at Z 0.106, 20.5 eV away). With z_max > 1
-    (CLOSED_FORMS_Z_MAX for CB-B2) a house rule's root with Z below QP_WINDOW_Z_MIN (or none) is taken for the satellite
-    it is, and the intervals within HEDIN_QP_WINDOW of the level are scanned too (`_scan`): the root of largest Z in
-    (1, z_max] among all found replaces it. Without one, and wherever the house rule's root carries at least that
-    weight, the house rule's root stands, bit for bit. out['z_above_one'] tells whether the root kept has Z > 1.
-    The cap keeps out the two roots of a near-tangency of F, whose weights have opposite signs and grow without bound,
-    but not a milder one: LiCl/6-31G has a pair at Z 1.244 and -1.228, 0.46 Ha below the level, beside its quasiparticle
-    at Z 0.935 (2026-12-22), which is why a good root is never given up for one above one."""
+    self-energy with positive residues. There the weights of the roots are positive and add up to one, so none exceeds
+    one and at most one exceeds a half. With negative residues (cycle 1's and CB-B2's self-energies, whose two ends
+    differ) weights can be negative too, and neither holds: the quasiparticle root can have Z > 1, which the house rule
+    rejects, and a near-tangency of F can put a second root of any large Z far from the level. With z_max > 1
+    (CLOSED_FORMS_Z_MAX for these two) the root kept is therefore the one nearest the level among the good ones, those
+    with Z in [QP_WINDOW_Z_MIN, z_max]: the house rule's root and every root within HEDIN_QP_WINDOW of the level
+    (`_good_roots`). A house rule's root that stays is kept bit for bit. Without a good root it stays too, a satellite
+    or, where no root has Z in (0, 1], the root nearest the level whatever its Z, and the row has no quasiparticle on
+    the real axis. out receives
+    - 'quasiparticle': whether the root kept is a good one,
+    - 'z_above_one': whether its Z exceeds one,
+    - 'others': [(root, Z)], nearest the level first, the good roots that were not kept, and the house rule's root where
+      it was not.
+    Measured cases: NaF/6-31G's HOMO has its quasiparticle at Z 1.205, and the house rule keeps a satellite at Z 0.106,
+    20.5 eV away (2026-12-21). LiCl/6-31G has one at Z 0.935 beside a near-tangency's pair at Z 1.244 and -1.228,
+    0.46 Ha below the level (2026-12-22). The cap z_max keeps out the roots so close to a tangency that their weights,
+    of opposite signs, grow without bound."""
     out = {} if out is None else out
     pa, pb, pA = sigma.pairs
     s0, z0, r0 = sigma.element(0)
@@ -400,36 +508,41 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         extra_r = np.concatenate([rc[near].real, Rs[keep_a & split].real, -Rs[keep_b & split].real])
         extra_z = np.concatenate([zc[near].real, sa[keep_a & split].real, sb[keep_b & split].real])
 
+    def nearest(eq, points, w, Z, branch):
+        """(root, Z, branch) for z_max > 1, from the house rule's root w (NaN where there is none)."""
+        good = QP_WINDOW_Z_MIN <= Z <= z_max
+        found = [got for got in _good_roots(eq, points, HEDIN_QP_WINDOW, z_max)
+                 if not abs(got[0] - w) < CLOSED_FORMS_POLE_MERGE]                 # the house rule's root once more
+        found += [(w, Z)] if good else []
+        found.sort(key=lambda got: abs(got[0] - level))
+        kept = found.pop(0) if found else (w, Z)
+        out['others'] = found + ([(w, Z)] if np.isfinite(w) and not good and kept[0] != w else [])
+        return kept + (branch if kept[0] == w or not np.isfinite(kept[0]) else 'scan',)
+
     def search(zs, rs):
         """(w, Z, branch) on the real poles zs with residues rs, the smooth part whole."""
+        eq, points = _AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA)), np.concatenate([zs, singular])
         if not smooth:
             w, Z = solve_qp_equation_poles(rs, zs, level)
-            if z_max > 1.0 and not Z >= QP_WINDOW_Z_MIN:
-                above = _scan(_AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA)), zs, level)
-                i = _above_one(above, z_max)
-                if i is not None:
-                    return float(above[i][0]), float(above[i][1]), 'scan'
-            return float(w), float(Z), 'plain'
+            got = float(w), float(Z), 'plain'
+            return got if z_max <= 1.0 else nearest(eq, points, *got)
         w0, _ = solve_qp_equation_poles(np.concatenate([rs, extra_r]), np.concatenate([zs, extra_z]), level)
-        if not np.isfinite(w0):
-            return float('nan'), float('nan'), 'plain'
-        eq = _AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA))
-        points = np.concatenate([zs, singular])
-        found = [] if scan else [got for got in [_local_newton(eq, w0, *_interval(points, w0))] if got is not None]
-        local = len(found)
-        found += _scan(eq, points, w0)
-        i = select_qp_root([w for w, _ in found], [Z for _, Z in found])
-        if z_max > 1.0 and (i is None or found[i][1] < QP_WINDOW_Z_MIN):
-            found += _scan(eq, points, level)
-            above = _above_one(found, z_max)
-            i = i if above is None else above
-        if i is None:
+        got = float('nan'), float('nan'), 'plain'
+        if np.isfinite(w0):
+            found = [] if scan else [got for got in [_local_newton(eq, w0, *_interval(points, w0))] if got is not None]
+            local = len(found)
+            found += _scan(eq, points, w0)
+            i = select_qp_root([w for w, _ in found], [Z for _, Z in found])
+            if i is not None:
+                got = float(found[i][0]), float(found[i][1]), 'local' if i < local else 'scan'
+        if z_max > 1.0:
+            got = nearest(eq, points, *got)
+        if np.isfinite(w0) and not np.isfinite(got[0]):
             message = f'orbital {p}: no root of weight in (0, {z_max:g}] of the whole equation about {w0:.6f} Ha'
             if len(sA):
                 raise ConfluentPoles(message + ', with pair terms of near-confluent poles in its smooth part')
             raise RuntimeError(message)
-        w, Z = found[i]
-        return float(w), float(Z), 'local' if i < local else 'scan'
+        return got
 
     got = None
     if (len(zr) > CLOSED_FORMS_COMPRESS_MIN) if compress is None else bool(compress):
@@ -458,9 +571,11 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     w, Z, out['branch'] = got if got is not None else search(zr, rr)
     if z_max > 1.0:
         out['z_above_one'] = bool(np.isfinite(Z) and Z > 1.0)
+        out['quasiparticle'] = bool(QP_WINDOW_Z_MIN <= Z <= z_max)
     if not np.isfinite(w):
         return Root(p, float('nan'), float('nan'), level, zc)
-    gap = np.abs(np.concatenate([sa, sb]) - w).min(initial=np.inf)
+    da, db = np.abs(sa - w), np.abs(sb - w)
+    gap = np.minimum(da, db)[np.abs(sA) > CLOSED_FORMS_COMPRESS_TOL * da * db].min(initial=np.inf)
     if gap < CLOSED_FORMS_PAIR_DISTANCE:
         raise ConfluentPoles(f'orbital {p}: a pair term of near-confluent poles lies {gap:.2e} Ha from the root')
     return Root(p, float(w), float(Z), level, zc)

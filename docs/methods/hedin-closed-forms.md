@@ -210,8 +210,9 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
   CLOSED_FORMS_SCAN_INTERVALS on each side, CLOSED_FORMS_SCAN_NODES Chebyshev points each, and five points from 1e-10
   to 1e-3 of the interval from each end) and refines each bracket of a root (a sign change of F, or a turn of F
   that crosses zero) by brentq. The root of largest Z = 1/F′(w) = 1/(1 − S_real′(w) − S_c′(w)) in (0, 1] among these
-  is kept. A whole pair within CLOSED_FORMS_PAIR_DISTANCE of the root raises ConfluentPoles, and so does no root at
-  all with whole pairs present.
+  is kept. A whole pair within CLOSED_FORMS_PAIR_DISTANCE of the root raises ConfluentPoles, unless its own term at the
+  root is at most CLOSED_FORMS_COMPRESS_TOL (until 2026-12-22 whatever its weight). So does no root at all with whole
+  pairs present.
 - Compression (since 2026-12-08). With more than CLOSED_FORMS_COMPRESS_MIN real poles, or with `compress=True`, the
   search above first runs on a shorter list (`compress_far`) about the level e_p + S_∞. The poles within
   CLOSED_FORMS_COMPRESS_WINDOW = 2 Ha of the level stay as they are. The others are grouped by side of the level, by
@@ -222,17 +223,29 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
   rule reproduces it to rounding. A root of the short list within 1 Ha of the level is then polished by Newton's
   method on the whole equation, all poles and S_c included, inside its interval between the whole list's real poles
   and singular points. It is kept when the polish moves it by at most CLOSED_FORMS_COMPRESS_TOL = 1e-8 Ha with Z in
-  (0, 1]. Otherwise the search runs again on the whole list, and `out['fallback']` says why. `compress=False` searches
-  the whole list at once. The short list's root of largest Z decides, so a whole list whose root of largest Z lies
-  more than 1 Ha from the level is searched in full only when the short list's choice also lies there.
-- Weights above one (`z_max`, since 2026-12-21, CB-B2 only). The rule above takes Z in (0, 1], which presumes a
-  self-energy with positive residues. A self-energy with negative residues can carry its quasiparticle root at Z > 1.
-  With `z_max` > 1 the rule's root stands, bit for bit, where its Z is at least QP_WINDOW_Z_MIN = 0.5. Where it is
-  smaller (a satellite) or there is none, every branch also scans the intervals within HEDIN_QP_WINDOW of the level, and
-  the root of largest Z in (1, z_max] among all it found replaces the rule's root. `out['z_above_one']` tells whether
-  the root kept has Z > 1. The default `z_max` = 1 is the rule above, so SG-I/L and SG-Γ/W do not change. Until
-  2026-12-22 a root above one replaced the rule's root wherever there was one, which on the IP panel gave up LiCl's
-  quasiparticle at Z 0.935 for one root of a near-tangency (Z 1.244 and −1.228) 0.46 Ha below its level.
+  (0, `z_max`]. Otherwise the search runs again on the whole list, and `out['fallback']` says why. `compress=False`
+  searches the whole list at once. The short list's root decides, so a whole list whose own root lies more than 1 Ha
+  from the level is searched in full only when the short list's choice also lies there.
+- Weights above one (`z_max`, for CB-B2 and cycle 1's levels that it starts from). The rule above takes Z in (0, 1],
+  which presumes a self-energy with positive residues. There the weights of the roots are positive and add up to one, so
+  at most one root exceeds a half. With negative residues neither holds. The quasiparticle root can lie at Z > 1, and a
+  near-tangency of F, two roots of opposite weights, can put a second root of large Z far from the level. With
+  `z_max` > 1 the root kept is therefore the one nearest the level among the good ones, those with Z between
+  QP_WINDOW_Z_MIN = 0.5 and `z_max`: the rule's root and every root within HEDIN_QP_WINDOW = 1 Ha of the level. The
+  rule's root is kept bit for bit where it wins, and also where there is no good root. The orbital then has no
+  quasiparticle on the real axis, and its root is a satellite. `out['quasiparticle']` tells the two cases apart,
+  `out['z_above_one']` tells whether the root kept has Z > 1, and `out['others']` lists the roots given up: the other
+  good ones, and the rule's root where it was not kept. The default `z_max` = 1 is the rule above, so SG-I/L and
+  SG-Γ/W do not change.
+  - The search (`_good_roots`) samples every interval within 1 Ha of the level, without the scan's cap.
+    CLOSED_FORMS_SCAN_CELL = 256 neighbouring intervals share one short sum, the poles near the cell as they are and the
+    others as a Chebyshev interpolant of degree CLOSED_FORMS_SCAN_DEGREE = 24 (exact to about 2e-14). The brackets of
+    a cell are refined together, and each root is polished on the whole equation. It takes 1.8 s on one thread for
+    65000 poles within 2 Ha of the level.
+  - Runs before this rule (2026-12-22). In the first (ADA job 1004883) a root above one was not taken. In the second
+    (1005850) it replaced the rule's root wherever there was one, which gave up LiCl's quasiparticle at Z 0.935 for one
+    root of a near-tangency (Z 1.244 and −1.228) 0.46 Ha below its level. In the third (1006012) the root of largest Z in
+    (1, 2], sought in 64 intervals on either side of the level, replaced a rule's root with Z below 0.5.
 
 On the panel (2026-12-07) a row took 0.1 to 114 s on one thread and at most 1.23 GB, with up to 7.5e5 poles. The root
 search sets the time, not Σ^(2)_pp: on NH3/6-31G HOMO−1 `sigma_diagonal` took 2.4 s and the real poles' search 112.5 s
@@ -713,8 +726,8 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
     with the response's three-point form) or P-ph (`'ph'`, K_eff at the vertex end on the particle–hole pairs, so that
     Σ^(2) − Σ^(0) is cycle 1's form with the response's bosons and K + K_eff in the residues).
   - `levels`: ε̃, the start's levels by default. `cycle1_levels(start)` gives cycle 1's quasiparticle energies from
-    (HF) at T = 0: for each orbital the root of w = e_p + ΔΣ^(1)_pp(w) by `paired_root`'s rule (the root of largest
-    Z in (0, 1], or the root nearest the level where no root has one), the HF level kept where there is no real root.
+    (HF) at T = 0: for each orbital the root of w = e_p + ΔΣ^(1)_pp(w) by the rule of Σ^(2)'s own roots (below), the HF
+    level kept where there is no real root.
 - **The closed form.** SG-I/L's, with three changes.
   - The kernel's bosons m are bare pairs (jb) at ε̃_b − ε̃_j (X = e_jb, Y = 0) for `'L0'`, or TDHF at ε̃ for `'L1'`.
     For bare pairs the ends of the boson part are γ^±_m = J_n[Γ, ρ^±_m], without [κ_m, δρ] and K𝒟^±_m (L_0 holds no
@@ -742,22 +755,31 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
   - Two poles closer than CLOSED_FORMS_CONFLUENT_GAP stay whole as a pair term. There are four kinds: (a) a pole
     ε̃_u ∓ Ω_S or D_y ∓ Ω_S on a satellite of the incoming leg, (b) a pole ε̃_u ∓ (Ω_V + Ω_T) on one, (c) a satellite of
     the closure on one of its levels, and (d) Ω_S = Ω_V + Ω_T. The full list refuses (c) and (d). In both, a third pole
-    is split from the pair unless that would lose more than CLOSED_FORMS_TRIPLE_LOSS, which raises ConfluentPoles.
+    is split from the pair unless that would lose more than CLOSED_FORMS_TRIPLE_LOSS, which refuses the orbital.
+  - A refused orbital does not stop the others: `quasiparticles` returns NaN for its root and None for its self-energy,
+    with the reason in its `out` dict (`'refused'`) and in the named flag `'cb_b2_row_refused'`. `sigma_c_diagonals` and
+    `quasiparticle` raise ConfluentPoles.
 - **Double poles.** Where the response's bosons are the kernel's (L_0 with `'L0'`, TDHF with `'L1'`), the closure puts
   the F1 pole ε̃_u − Ω_S exactly on the satellite D_(u,S). The strict expansion has a double pole there, from the
   diagonal of the first-order 2h1p interaction. Both paths keep such pairs whole as pair terms A/((z − a)(z − b)),
   with b set onto a where they lie within `CLOSED_FORMS_POLE_MERGE` (`snap`). The full list is a `PairedPoleMatrix`,
   and `paired_root` takes the pairs in its smooth part. A root within CLOSED_FORMS_PAIR_DISTANCE = 0.01 Ha of a pair's
-  pole raises ConfluentPoles. The IP panel's rows lie at least 0.13 Ha from them (2026-12-21), but inner-valence roots
-  come close: H2O's 2a1 at 6-31G lies 0.016 Ha from one, and in aug-cc-pVTZ most of the inner-valence window lies
-  within 0.01 Ha of one. Inner-valence rows may therefore be refused.
+  pole raises ConfluentPoles, unless the pair has no weight there. The IP panel's rows lie at least 0.13 Ha from them
+  (2026-12-21), but inner-valence roots come close: H2O's 2a1 at 6-31G lies 0.016 Ha from one, and in aug-cc-pVTZ most
+  of the inner-valence window lies within 0.01 Ha of one. Inner-valence rows may therefore be refused, but only in the
+  variants of this item, whose response's bosons are the kernel's.
 - **The root.** Σ_A and Σ_B close with different ends, so the pp residues of Σ^(2) − Σ^(0) are not squares and can be
   negative. Its quasiparticle root can then carry Z > 1. `quasiparticle` passes `z_max` = CLOSED_FORMS_Z_MAX = 2 to
-  `paired_root`: where the rule with Z in (0, 1] finds only a root with Z below 0.5, a root within HEDIN_QP_WINDOW of the
-  level with Z in (1, 2] wins, and `out['z_above_one']` says so. On the IP panel of 2026-12-21 (ADA job 1004883) the
-  rule with Z in (0, 1] kept satellites 17 to 21 eV away, at Z 0.02 to 0.11, on six rows of NaF and LiF/6-31G whose
-  quasiparticle roots have Z 1.01 to 1.21. The cap keeps out the roots of a near-tangency, whose Z grows without bound.
-  `cycle1_levels` keeps the rule with Z in (0, 1].
+  `paired_root`, which keeps the root nearest the level among those with Z from 0.5 to 2 (weights above one, in the
+  section on SG-I/L's cycle 2). On the IP panel of 2026-12-21 (ADA job 1004883) the rule with Z in (0, 1] kept satellites
+  17 to 21 eV away, at Z 0.02 to 0.11, on six rows of NaF and LiF/6-31G whose quasiparticle roots have Z 1.01 to 1.21.
+  The cap keeps out the closer near-tangencies, whose weights grow without bound.
+  - Cycle 1's Σ^(1) has the vertex at one end only, so its residues can be negative too, and `cycle1_levels` uses the same
+    rule since 2026-12-22. Before, the level of CH2O's 1b2 orbital in aug-cc-pVTZ was a satellite at 21.924 eV (Z 0.102)
+    in place of its quasiparticle at 17.747 eV (Z 1.146), and in Ne/aug-cc-pVTZ seven empty orbitals had levels 61 eV too
+    high.
+  - Many empty orbitals have no root with Z above 0.5 at all (21 of CS/aug-cc-pVDZ's 44 orbitals). Their level is a
+    satellite by the scheme's own definition of G̃.
 - **Cost.** n_S = n_o n_v is the number of particle–hole pairs. One pass takes 2 n² n_S² (n_S + N_aux) + 8 n_S⁴ operations
   with the kernel's L^(1) and 2 n² n_S² (N_aux + 2n) with L_0, at 36 GFlop/s on one thread of the workstation. More
   orbitals p add little (three rows of H2O/aug-cc-pVDZ took 1.1 times one). On H2O a HOMO row with L^(1) takes 0.02 s in
@@ -1030,7 +1052,7 @@ Checked beside the test (the project's notes of 2026-12-09):
   and 1.57097 Ha: the element grows as δ^−k at the distance δ, with k about 1 for SG-I/L, 0 for SG-Γ/W and 2 for L, the
   double pole above.
 
-`tests/test_cb_b2_cycle2.py` (fast, 56 s and 0.35 GB on one thread), CB-B2's cycle 2:
+`tests/test_cb_b2_cycle2.py` (fast, 53 s and 0.39 GB on one thread), CB-B2's cycle 2:
 - The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L on H4 and
   LiH/STO-3G bit for bit, the full list, the one-orbital path (SG-I/L's own there) and the roots and Z.
 - The closure is the eigen-decomposition of H̃ (H̃R = RE, LᵀR = 1, the resolvent) to 5.1e-14. Σ_A of the response L_0
@@ -1038,12 +1060,15 @@ Checked beside the test (the project's notes of 2026-12-09):
 - For the ten variants on H4 and LiH/STO-3G (LiH's degenerate π levels give 144 and 96 pair terms of double poles), the
   pole list equals the body form (1.5e-14). The one-pass diagonal elements of every orbital equal the list's, for the
   whole vertex and for each of its blocks alone (5.9e-13, on Li's 1s, where the terms cancel to 1/2000 of their size),
-  and three orbitals' roots and Z those of the list (1.9e-14).
+  and three orbitals' roots and Z those of the list (1.9e-14). One variant also at a negative coupling, where the
+  factors are imaginary. On LiH stretched to 4.4 Bohr an empty orbital has its root of Σ^(2) at Z 1.031, where the rule
+  with Z in (0, 1] keeps one at Z 0.284.
 - Near-coincident poles, on a bent H4/STO-3G chain without symmetry. With the gap below which a pair stays whole raised
   from 1e-6 to 0.2 Ha, pair terms of all four kinds occur together, with amplitudes up to 4e-3 Ha³, and the diagonal
   elements stay the full list's at the default gap (8.4e-15). With a level moved onto a satellite it couples to, which
   the full list refuses, they equal the limit of the full list from both sides (4e-11, the limit's own error at
-  d = 1 mHa, which falls as d⁴).
+  d = 1 mHa, which falls as d⁴). With CLOSED_FORMS_TRIPLE_LOSS lowered until one orbital is refused, `quasiparticles`
+  gives NaN and the reason for that one and the same roots as before for the others.
 - The bare pairs' two-boson coefficients are exactly zero, and P-dyn's blocks as they act do not move when K_eff
   leaves the seed's fields.
 - The λ^2 to λ^4 coefficients of Σ_A and Σ_B at fixed levels (the start's and cycle 1's), from a circle of complex
@@ -1052,11 +1077,17 @@ Checked beside the test (the project's notes of 2026-12-09):
   H2O/STO-3G (through λ^3). Σ_B has no λ^4 term with L_0 in both places, and gains one when the kernel keeps L^(1).
 - BSE(2)'s Casida matrices equal the static kernel assembled as `second_order_bse` adds it, its bosons equal
   `second_order_bse`'s static roots on the same factors to 1.5e-14, and K_eff maps a random density by A_eff and
-  B_eff. `cycle1_levels` gives `Cycle1`'s roots.
-- The root rule with `z_max` on three self-energies with a negative residue, against every root of their cubic: the
-  rule with Z in (0, 1] keeps the satellite, `z_max` = 2 the quasiparticle at Z 1.027, a near-tangency's root at
-  Z 3.81 is taken only at `z_max` = 10, and a quasiparticle at Z 0.942 is kept at any `z_max` beside a near-tangency's
-  root at Z 1.48.
+  B_eff, real or complex.
+- `cycle1_levels` solves the equation of `Cycle1`'s poles and gives the rule's root among all of its roots, on H4,
+  H2O/6-31G and LiH at 4.4 Bohr. Two levels are a quasiparticle at Z > 1 where the rule with Z in (0, 1] keeps a
+  satellite: Li's 1s in that LiH (Z 1.044 and 0.048), and CH2O's 1b2 orbital in 6-31G (1.749 and 0.117).
+- The root rule with `z_max` 1, 2 and 10 on eleven self-energies of one to three poles with negative residues, against
+  every root of the equation, the real eigenvalues of [[e_p, cᵀ], [c, diag z]] with c² the residues: a quasiparticle
+  above one, near-tangencies near and far from the level, a farther root that the rule with Z in (0, 1] prefers, roots
+  on either side of Z = 0.5, two roots 11 µHa apart, and a case without any root with Z in (0, 1]. Nine of them again
+  with 200 poles of 1e-12 Ha² about the level, with far poles and the compressed search, and with a complex pair of
+  poles. The search itself (`_good_roots`) finds every good root of 150 random lists and no other. A root 7 mHa from a
+  double pole is refused, and kept where the double pole has no weight.
 
 ## The IP panel at cycle 1
 
@@ -1158,16 +1189,18 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
 | CLOSED_FORMS_FORK_BLOCKS | 64 | the pole list takes its unit poles in this many fixed blocks (L2), so that any number of forked workers gives the serial numbers bitwise |
-| CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles |
+| CLOSED_FORMS_PAIR_DISTANCE | 1e-2 | a pair term closer than this (Ha) to a one-orbital root raises ConfluentPoles, unless its term at the root is at most CLOSED_FORMS_COMPRESS_TOL |
 | CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
 | CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, the singular values of Δχ's residues kept by SG-Γ/W, and the couplings C_b of CB-B2's closure that enter its gap check (relative to the largest) |
 | CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
 | CLOSED_FORMS_ROW_BATCH | 16 | the response's bosons whose two-boson couplings CB-B2's diagonal elements add up in one matrix product |
 | CLOSED_FORMS_ROW_CUT | 1e-18 | residues of CB-B2's diagonal elements below this fraction of the list's largest are left out |
+| CLOSED_FORMS_SCAN_CELL | 256 | intervals between poles that share one short sum in the root search with weights above one |
+| CLOSED_FORMS_SCAN_DEGREE | 24 | degree of the Chebyshev interpolant that stands for the poles far from such a cell |
 | CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
 | CLOSED_FORMS_TRIPLE_LOSS | 1e-12 | CB-B2's diagonal elements refuse three coupled poles so close that splitting them would leave more than this (Ha²) of rounding in the residues (ConfluentPoles) |
-| CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of CB-B2's one-orbital root: a root near the level with Z in (1, 2] replaces the rule's root with Z in (0, 1] where that has Z below QP_WINDOW_Z_MIN = 0.5 |
+| CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of CB-B2's one-orbital roots and of its cycle-1 levels: the root nearest the level among those with Z from QP_WINDOW_Z_MIN = 0.5 to this is kept |
 
 The tests' bars are constants of the test modules, as for milestones 1 to 2b, each with its measured value in the
 module's docstring.

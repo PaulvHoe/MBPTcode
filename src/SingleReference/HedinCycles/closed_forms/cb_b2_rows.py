@@ -41,10 +41,14 @@ as A / ((z - a)(z - b)) (`PairedPoleSum`). Four kinds occur:
 (c) a satellite of the closure on one of its levels, D_y = eps~_t, where Rb_ty would diverge,
 (d) Omega_S = a_VT, a boson of the response on a pair of the kernel's.
 In (c) and (d) the pair is multiplied by the incoming leg's 1 / (z - D_k), which is split from it (`_Collect.triple`)
-as long as the splitting costs no accuracy (CLOSED_FORMS_TRIPLE_LOSS). Beyond that three coupled poles coincide and
-ConfluentPoles is raised: of the variants only the check's response 'TDHF' with kernel 'L1' does so, where a satellite
-also sits on a level. Every one of these splittings is an identity at any distance, so a larger gap changes no value
-(the test runs one).
+as long as the splitting costs no accuracy (CLOSED_FORMS_TRIPLE_LOSS). Beyond that three coupled poles coincide, and the
+orbital is refused with ConfluentPoles, the others not. With the check's response 'TDHF' and kernel 'L1' that happens
+wherever a satellite also sits on a level, with the other responses only where two coincidences meet by accident.
+
+Each of these splittings is an identity at any distance, so a larger gap changes no value (the test runs 0.2 Ha), up to
+the distance at which a satellite counts as close to a level across the chemical potential. That pair is never kept
+whole, so its term is then lost: from a gap of 0.5 Ha (LiH/STO-3G) to 1.5 Ha (HF/STO-3G) on the elements are off by 4 to
+20 %. The gap in use is 1e-6 Ha.
 
 Cost in flops, over all response bosons: 2 n^2 n_S^2 (n_S + N_aux) for the levels' rows and 8 n_S^4 for the couplings
 with kernel 'L1', 2 n^2 n_S^2 (N_aux + 2 n) with 'L0', nearly all of it in matrix products and shared by the orbitals p.
@@ -74,12 +78,14 @@ def snap(a, b):
 
 class _Collect:
     """What one orbital's list gathers beside its regular residues: the coefficients F3 of the satellites (acc, to be
-    multiplied by the incoming coupling Cp), single poles and pair terms."""
+    multiplied by the incoming coupling Cp), single poles and pair terms. refused: why the orbital has no list, or
+    None."""
 
     def __init__(self, Cp, D, dtype):
         self.Cp, self.D = Cp.ravel(), D
         self.acc = np.zeros(Cp.size, dtype=dtype)
         self.pos, self.res, self.pairs, self.kinds = [], [], ([], [], []), {}
+        self.refused = None
 
     def pair(self, a, b, A, kind):
         """The pair terms A / ((z - a)(z - b)) of a kind of confluence ('a' to 'd', module docstring)."""
@@ -95,13 +101,14 @@ class _Collect:
         """[A0 + sum_k Ak_k Cp_k / (z - D_k)] / ((z - a)(z - b)) for one pair (a, b) kept whole: the poles D_k are
         split from it, 1 / ((z - a)(z - b)(z - D)) = -1 / ((z - a)(z - b) d_a) + [1 / (z - D) - 1 / (z - b)] / (d_a d_b)
         with d_a = D - a and d_b = D - b. The last two terms cancel to rounding times Ak Cp / (d_a d_b): three poles so
-        close that this exceeds CLOSED_FORMS_TRIPLE_LOSS (Ha^2) raise ConfluentPoles."""
+        close that this exceeds CLOSED_FORMS_TRIPLE_LOSS (Ha^2) refuse the orbital."""
         end = Ak * self.Cp[k]
         on = end != 0
         k, Ak, end = k[on], Ak[on], end[on]
         da, db = self.D[k] - a, self.D[k] - b
         if np.any(np.finfo(float).eps * np.abs(end) > CLOSED_FORMS_TRIPLE_LOSS * np.abs(da * db)):
-            raise ConfluentPoles(f'three coupled poles too close to split at {np.real(a):.6f} Ha')
+            self.refused = f'three coupled poles too close to split at {np.real(a):.6f} Ha'
+            return
         self.pair(a, b, A0 - (end / da).sum(), kind)
         self.pos.append(np.atleast_1d(b))
         self.res.append(np.atleast_1d(-(end / (da * db)).sum()))
@@ -196,7 +203,7 @@ class DiagonalRows:
         # phi_rs / (eps~_s - eps~_r + Omega_S): the line block of a satellite's row and, for bare pairs, its boson block
         den = e[None, :] - e[:, None] + w
         near_line = np.abs(den) < gap
-        psi = np.divide(phi, den, out=np.zeros(phi.shape, dtype=self.dtype), where=~near_line)
+        psi = np.divide(phi, den, out=np.zeros(phi.shape, dtype=np.result_type(phi, den)), where=~near_line)
         P = Mw = Nw = Pw = None
         near_boson = near_two = (np.zeros(0, dtype=int),) * 2
         if self.two:
@@ -416,7 +423,8 @@ class DiagonalRows:
     # ------------------------------------------------------------------------------------------ the lists
     def run(self):
         """[(poles, residues, (a, b, A), counts)] over the orbitals: real arrays for real coupling. The residues below
-        CLOSED_FORMS_ROW_CUT of the list's largest are left out."""
+        CLOSED_FORMS_ROW_CUT of the list's largest are left out. A refused orbital (`_Collect.triple`) has its
+        ConfluentPoles in the place of its list."""
         c, n = self.c, self.c.n
         if self.line or self.boson:
             batch, first = [], 0
@@ -435,6 +443,9 @@ class DiagonalRows:
         lists = []
         for orb in self.orbitals:
             out = orb.out
+            if out.refused:
+                lists.append(ConfluentPoles(f'orbital {orb.p}: {out.refused}'))
+                continue
             families = [(orb.res_u, lambda S, u: c.e[u] - side[u] * c.sOm[S])]
             if self.line or self.boson:
                 self.bare(orb)

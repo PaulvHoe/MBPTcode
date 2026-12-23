@@ -4725,9 +4725,10 @@ CLOSED_FORMS_CONFLUENT_GAP = 1e-6
 # the constant above as partial fractions where their residues stay within the largest simple residue (every pair on
 # the panel), and keeps a stiffer pair, and the poles off the real axis, as a smooth part of the self-energy on the
 # real axis. A pole of that smooth part closer than this (Hartree) to the axis bounds the intervals of the root's
-# search, and a stiff pair closer than this to the root raises ConfluentPoles. The pairs found on the panel lie at
-# least 0.78 Ha from the roots (PH3/6-31G LUMO, 2026-12-08). That distance is measured, not bounded: a root in the
-# satellite region itself (Ar's 3s rows) could lie near a pair.
+# search, and a stiff pair closer than this to the root raises ConfluentPoles, unless its own term at the root is at
+# most CLOSED_FORMS_COMPRESS_TOL. The pairs found on the panel lie at least 0.78 Ha from the roots (PH3/6-31G LUMO,
+# 2026-12-08). That distance is measured, not bounded: a root in the satellite region itself (Ar's 3s rows) could lie
+# near a pair.
 CLOSED_FORMS_PAIR_DISTANCE = 1e-2
 # CLOSED_FORMS_SCAN_INTERVALS and CLOSED_FORMS_SCAN_NODES: where the self-energy of a closed form has a smooth part on
 # the real axis (complex poles or stiff pair terms, `sg_il_cycle2.paired_root`), its quasiparticle root is searched
@@ -4739,17 +4740,29 @@ CLOSED_FORMS_PAIR_DISTANCE = 1e-2
 # thread for a list of 7.5e5 poles with 12540 of them within the window (2026-12-08).
 CLOSED_FORMS_SCAN_INTERVALS = 64
 CLOSED_FORMS_SCAN_NODES = 16
-# CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) the one-orbital root of CB-B2's cycle 2 may carry
-# (`sg_il_cycle2.paired_root` with z_max, `cb_b2_cycle2.CBB2Cycle2.quasiparticle`). CB-B2's Sigma^(2) - Sigma^(0) has
-# negative residues (Sigma_A = i v G~ K L and Sigma_B close with different ends), so its quasiparticle root can lie at
-# Z > 1, where the house rule (`quasiparticle_weight`, Z in (0, 1]) rejects it for a satellite: on the IP panel
-# (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to
-# 0.106, 17 to 21 eV away. Where the house rule's root carries less than QP_WINDOW_Z_MIN, the root of largest Z in
-# (1, CLOSED_FORMS_Z_MAX] near the level is kept instead. The cap keeps out the two roots of a near-tangency of F, whose
-# weights grow without bound and have opposite signs. 2 is a choice: twice the largest weight of a positive self-energy,
-# and above every quasiparticle weight on the panel. The threshold keeps out the milder near-tangencies: with the root
-# above one taken wherever there was one, the panel's rerun (ADA job 1005850, 2026-12-22) gave up LiCl's quasiparticle
-# at Z 0.935 for one of two roots at Z 1.244 and -1.228, 0.46 Ha below the level.
+# CLOSED_FORMS_SCAN_CELL and CLOSED_FORMS_SCAN_DEGREE: with weights above one allowed (the next constant) the root's
+# search looks at every interval within HEDIN_QP_WINDOW of the level, sampled at the points of the two constants above
+# but without their cap (`sg_il_cycle2._good_roots`). CLOSED_FORMS_SCAN_CELL neighbouring intervals share one short sum:
+# the poles within the cell's length of its middle as they are, and the sum of the farther ones as its Chebyshev
+# interpolant of degree CLOSED_FORMS_SCAN_DEGREE, whose error for the nearest of them is about (2 + sqrt(3))^-24 =
+# 2e-14 of its term. One thread searches 4000, 16000 and 65000 poles within 2 Ha of the level in 0.09, 0.39 and 1.8 s
+# (2026-12-22). Against the eigenvalues of the upfolded matrix the search missed none of the 1111 roots with Z in
+# [0.5, 2] of 1500 random lists and found no other. Every root is polished on the whole sum, so the two constants set
+# the time and which brackets are seen, not the roots.
+CLOSED_FORMS_SCAN_CELL = 256
+CLOSED_FORMS_SCAN_DEGREE = 24
+# CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) that a one-orbital root of cycle 1's levels for CB-B2
+# (`cb_b2_cycle2.cycle1_levels`) and of CB-B2's cycle 2 (`CBB2Cycle2.quasiparticle`) may carry
+# (`sg_il_cycle2.paired_root` with z_max). Both self-energies have negative residues, since the two ends of their terms
+# differ, so the quasiparticle root can lie at Z > 1, where the house rule (`quasiparticle_weight`, the largest Z in
+# (0, 1]) rejects it for a satellite. On the IP panel (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost
+# roots at Z 1.012 to 1.205 to satellites at Z 0.022 to 0.106, 17 to 21 eV away, and cycle 1's level of CH2O's 1b2
+# orbital in aug-cc-pVTZ lost one at Z 1.146 to one at Z 0.102, 4.2 eV away (2026-12-22). The root kept is the one
+# nearest the level among those with Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX]. Nearest and not largest, because F
+# can nearly touch zero anywhere on the axis: two roots of opposite weights, which grow without bound as the two meet.
+# The largest Z above one gave up LiCl/6-31G's quasiparticle at Z 0.935 for one of two such roots at Z 1.244 and
+# -1.228, 0.46 Ha below the level (ADA job 1005850, 2026-12-22). The cap keeps out the closest pairs. 2 is a choice:
+# twice the largest weight of a positive self-energy, and above every quasiparticle weight on the panel.
 CLOSED_FORMS_Z_MAX = 2.0
 # CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
 # CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more

@@ -108,7 +108,9 @@ the sequence that `eps` names apart from it (`None`, the default, follows
 `tda`, as the paper's runs did), so that `tda=True, qp_tda=False` runs the
 quasiparticle cycles with full responses and keeps the TDA in the final
 BSE(2) only, its W0 included (a `W_aux` passed in replaces that W0; with
-`l1='L1'` the first cycle's response L^(1) stays the sequence's, below);
+`l1='L1'` the first cycle's response L^(1) stays the sequence's, below, but
+where the two switches are equal a `W_aux` passed in also replaces the W0 in
+L^(1)'s own kernel);
 `channels=('ph',)` drops
 the pp and hh ladders (the paper's "pp off"); `first_order='screened'` puts W0
 in the direct term of A(1) and B(1), the double-counting "exch" variant of the

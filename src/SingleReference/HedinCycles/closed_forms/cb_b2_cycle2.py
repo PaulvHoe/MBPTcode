@@ -56,21 +56,25 @@ hold N1^2 numbers and are for small systems and the checks. The quasiparticles t
 list of orbitals (`sigma_c_diagonals`, `quasiparticles`, and for one orbital `sigma_c_diagonal`, `quasiparticle`).
 
 The root. Sigma^(2) - Sigma^(0) has negative residues: Sigma_A and Sigma_B close with different ends, so a pp residue
-is no square. Its quasiparticle root can then carry Z > 1, which the house rule (Z in (0, 1], `quasiparticle_weight`)
-rejects for a satellite. `quasiparticle` keeps the house rule's root where that carries at least half the weight
-(QP_WINDOW_Z_MIN), and otherwise takes the root of largest Z in (1, CLOSED_FORMS_Z_MAX] within HEDIN_QP_WINDOW of the
-level where there is one (`paired_root` with z_max). Cycle 1's levels (`cycle1_levels`) keep the house rule, as
-milestone 2's roots do.
+is no square. Its quasiparticle root can then carry Z > 1, which the house rule (the largest Z in (0, 1],
+`quasiparticle_weight`) rejects for a satellite, and a second root with a large Z can lie far from the level.
+`quasiparticle` therefore keeps the root nearest the level among those with Z from QP_WINDOW_Z_MIN = 0.5 to
+CLOSED_FORMS_Z_MAX = 2 (`paired_root` with z_max). Where there is none, the row has no quasiparticle on the real axis:
+the house rule's root, a satellite, is returned with out['quasiparticle'] False. Cycle 1's self-energy has the vertex at
+one end only, so the same holds for cycle 1's levels (`cycle1_levels`).
 """
 from functools import cached_property
 
 import numpy as np
 
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_Z_MAX
 from src.SingleReference.HedinCycles.closed_forms.cb_b2_rows import DiagonalRows, snap
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
-from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (Blocks, PairedPoleSum, SGILCycle2,
-                                                                       casida_from_matrices, gap_check, paired_root)
+from src.SingleReference.HedinCycles.closed_forms.realaxis import Root
+from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (Blocks, ConfluentPoles, PairedPoleSum,
+                                                                       SGILCycle2, casida_from_matrices, gap_check,
+                                                                       paired_root)
 
 #: the kernel's response inside Sigma^(1)_c: L_0 (approximation (ii)) or L^(1) kept
 KERNELS = ('L0', 'L1')
@@ -88,7 +92,11 @@ def static_kernel_blocks(levels, B, nocc, kernel):
     """(A_eff, B_eff), each (n_o n_v, n_o n_v) in the pair order ia = i n_v + a: the singlet static correlation kernel
     of BSE(2)@HF at the levels on the response factors B (N_aux, n, n), (pq|rs) = sum_Q B^Q_pq B^Q_rs. kernel 'L0':
     `SecondOrderKernel`'s A(2)(0) and B(2) with the rule 'v' (the paper's). 'L1': `FirstCycleKernel`'s mirror-averaged
-    blocks at w = 0 (L^(1) kept), real parts. Each symmetrized, (M + M^T) / 2, as `second_order_bse` adds them."""
+    blocks at w = 0 (L^(1) kept), real parts. Each symmetrized, (M + M^T) / 2, as `second_order_bse` adds them. For the
+    kernel at a coupling lambda > 0 the factors are B sqrt(lambda). Complex ones, a negative or a complex coupling, are
+    refused."""
+    if np.iscomplexobj(levels) or np.iscomplexobj(B):
+        raise ValueError('the static kernel takes real levels and factors only, so a coupling > 0')
     from src.SingleReference.LinearResponse.first_cycle_kernel import FirstCycleKernel
     from src.SingleReference.LinearResponse.second_order_kernel import SecondOrderKernel
     levels, B = np.asarray(levels, dtype=float), np.asarray(B, dtype=float)
@@ -106,9 +114,11 @@ def cycle1_levels(start):
     """(levels, Z, kept) of cycle 1 from (HF) on the start, every orbital: the root of w = e_p + Sigma^(1)_c,pp(w),
     Sigma^(1)_c cycle 1's self-energy at T = 0 (TDHF at the start's levels, the paper's Sigma_TDHF@L_TDHF, SG-I/L's
     `sigma1`, here from the upfolded satellites of a CBB2Cycle2 at the start's levels, which skips SG-I/L's eigenvalue
-    problem), by `paired_root`'s house rule: the root of largest weight Z in (0, 1], or where no root has one, the
-    root nearest the level (its plain branch). An orbital with no real root at all (NaN) keeps its start level (kept
-    True, Z NaN), as the paper's sequence keeps the HF energy."""
+    problem), by `paired_root` with z_max = CLOSED_FORMS_Z_MAX, the rule of Sigma^(2)'s roots (module docstring). Until
+    2026-12-22 the levels took Z in (0, 1] alone, which put CH2O's 1b2 orbital in aug-cc-pVTZ on a satellite at
+    21.924 eV (Z 0.102) in place of its quasiparticle at 17.747 eV (Z 1.146). An orbital without a root of Z in [0.5, 2]
+    keeps the house rule's root, a satellite, which Z tells. One with no real root at all (NaN) keeps its start level
+    (kept True, Z NaN), as the paper's sequence keeps the HF energy."""
     c = CBB2Cycle2(start, kernel='L1', response='TDHF', vertex='dyn')
     none = np.zeros(0, dtype=complex)
     levels, Z = np.array(start.e, dtype=float), np.full(start.N, np.nan)
@@ -116,7 +126,7 @@ def cycle1_levels(start):
     for p in range(start.N):
         res = c.Cb[p] * c.C[:, p]                                           # the pp element of `sigma1`
         root = paired_root(p, float(start.e[p]), PairedPoleSum(np.zeros((1, 1)), c.D, res[:, None, None],
-                                                               (none, none, none)))
+                                                               (none, none, none)), z_max=CLOSED_FORMS_Z_MAX)
         if np.isfinite(root.energy):
             levels[p], Z[p] = root.energy, root.weight
         else:
@@ -147,8 +157,8 @@ class CBB2Cycle2(SGILCycle2):
     levels: eps~ (n,), the start's levels when None. kernel, response, vertex, closure: one of KERNELS, RESPONSES,
     VERTICES, CLOSURES. static_kernel: (A_eff, B_eff) of `static_kernel_blocks`, built at the levels when None and
     needed (response 'L2' or vertex 'ph'; only at coupling 1). For response 'TDHF' under 'dyn' none is needed. A
-    static_kernel passed is used as given at any coupling: for a kernel at coupling lambda, build it on the factors
-    times sqrt(lambda)."""
+    static_kernel passed is used as given at any coupling, real or complex. `static_kernel_blocks` makes one for a
+    coupling lambda > 0, on the factors times sqrt(lambda)."""
 
     def __init__(self, start, levels=None, kernel='L0', response='L2', vertex='dyn', static_kernel=None,
                  coupling=1.0, closure='qp'):
@@ -187,8 +197,8 @@ class CBB2Cycle2(SGILCycle2):
         npair = len(o) * len(v)
         if static_kernel is None and (response == 'L2' or vertex == 'ph'):
             if coupling != 1.0:
-                raise ValueError('the static kernel is built at coupling 1 only: pass static_kernel, built by '
-                                 'static_kernel_blocks on the factors times sqrt(coupling) for a kernel at this coupling')
+                raise ValueError('the static kernel is built at coupling 1 only: pass static_kernel (for a coupling '
+                                 '> 0 from static_kernel_blocks on the factors times sqrt(coupling))')
             static_kernel = static_kernel_blocks(e, start.B, nocc, kernel)
         if static_kernel is None:
             self.A_eff = self.B_eff = None
@@ -244,9 +254,9 @@ class CBB2Cycle2(SGILCycle2):
         (ia, jb) rho_bj + B_eff (ia, jb) rho_jb], (K_eff rho)_ia = sum_jb [B_eff (ia, jb) rho_bj + A_eff (ia, jb)
         rho_jb], zero on the hole-hole and particle-particle elements and where there is no static kernel."""
         rho = np.asarray(rho)
-        out = np.zeros(rho.shape, dtype=np.result_type(rho, float))
         if self.A_eff is None:
-            return out
+            return np.zeros(rho.shape, dtype=np.result_type(rho, float))
+        out = np.zeros(rho.shape, dtype=np.result_type(rho, self.A_eff, self.B_eff, float))
         o, v = self.o, self.v
         no, nv = len(o), len(v)
         lead = rho.shape[:-2]
@@ -597,7 +607,16 @@ class CBB2Cycle2(SGILCycle2):
         last, so a list costs about what one orbital does. pairs = (a, b, A) are the pair terms A / ((z - a)(z - b)) of
         near-confluent poles, and counts the residues 'listed', those 'kept', the 'pairs' and their 'kinds'
         (cb_b2_rows). parts as in sigma_c. With closure 'dyson' each element is SG-I/L's
-        (`SGILCycle2.sigma_c_diagonal`), for its response 'TDHF' alone."""
+        (`SGILCycle2.sigma_c_diagonal`), for its response 'TDHF' alone. An orbital with three coupled poles too close
+        to split raises ConfluentPoles (`quasiparticles` goes on with the others)."""
+        lists = self._diagonals(ps, parts)
+        for got in lists:
+            if isinstance(got, ConfluentPoles):
+                raise got
+        return lists
+
+    def _diagonals(self, ps, parts):
+        """sigma_c_diagonals' lists, a refused orbital's ConfluentPoles in the place of its list."""
         parts = self.parts if parts is None else tuple(parts)
         if self.closure == 'qp':
             return DiagonalRows(self, ps, parts).run()
@@ -619,22 +638,32 @@ class CBB2Cycle2(SGILCycle2):
 
     def quasiparticles(self, ps, hermitian=True, out=None, parts=None):
         """[(Root, sigma)] of `quasiparticle` for the orbitals ps from one pass over the response's bosons
-        (`sigma_c_diagonals`). out (a list) receives one dict per orbital."""
+        (`sigma_c_diagonals`). out (a list) receives one dict per orbital, that of `paired_root`. An orbital without a
+        list (sigma None) or without a root that can be weighed, which `quasiparticle` raises, does not stop the others:
+        its Root is NaN, and the reason goes to its dict as 'refused' and into the named flag 'cb_b2_row_refused'."""
         found = []
-        for p, (pos, res, pairs, _) in zip(ps, self.sigma_c_diagonals(ps, parts)):
-            static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
-            sig = PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
-            note = {}
-            found.append((paired_root(p, float(self.e_hf[p]), sig, out=note, z_max=CLOSED_FORMS_Z_MAX), sig))
+        for p, got in zip(ps, self._diagonals(ps, parts)):
+            root, sig, note = Root(p, float('nan'), float('nan'), float(self.e_hf[p])), None, {}
+            try:
+                if isinstance(got, ConfluentPoles):
+                    raise got
+                pos, res, pairs, _ = got
+                static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
+                sig = PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
+                root = paired_root(p, float(self.e_hf[p]), sig, out=note, z_max=CLOSED_FORMS_Z_MAX)
+            except (ConfluentPoles, RuntimeError) as err:
+                note['refused'] = str(err)
+                flag('cb_b2_row_refused', f'no quasiparticle root: {err}', RuntimeWarning)
+            found.append((root, sig))
             if out is not None:
                 out.append(note)
         return found
 
     def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, parts=None):
         """(Root, sigma): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w), e_p the start's (HF) level, by
-        `paired_root` with z_max = CLOSED_FORMS_Z_MAX (module docstring: where the house rule finds only a satellite, a
-        root near the level with Z in (1, z_max] is the quasiparticle, since a self-energy with negative residues can
-        carry it there; out['z_above_one'] tells), and the 1 x 1 PairedPoleSum it was taken on
-        (SGILCycle2.quasiparticle's arguments)."""
+        `paired_root` with z_max = CLOSED_FORMS_Z_MAX (module docstring: the root nearest the level among those with Z
+        in [0.5, 2]), and the 1 x 1 PairedPoleSum it was taken on (SGILCycle2.quasiparticle's arguments). out (a dict)
+        receives 'quasiparticle', False where no root has such a Z, 'z_above_one', the 'others' and the search's own
+        entries (`paired_root`)."""
         sig = self.sigma_diagonal(p, hermitian, parts=parts)
         return paired_root(p, float(self.e_hf[p]), sig, scan, out, compress, z_max=CLOSED_FORMS_Z_MAX), sig
