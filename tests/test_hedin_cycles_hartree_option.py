@@ -33,6 +33,12 @@ Sigma^(n-1) - Sigma^(0). On H2/STO-3G:
    its own message) in a list that is not the source run's. Before other_hartree rebuilt them (2026-12-01) it
    returned the source run's list itself, and the 8 cases from 'H' differed. Refused: a one-cycle run, and
    lag=False, whose vertex holds the Hartree term of G^(1).
+7. The linearized density's change from the start's is the derivative of the density of the Dyson line of s dSigma
+   with respect to s at s = 0, with dSigma = Sigma^(1) - Sigma^(0) of SG-I/L from 'HF' on H2/6-31G in spatial
+   orbitals (beta = 20 / Ha). There each irrep holds two orbitals, so that G^(0) dSigma G^(0) and its factors in
+   another order differ (by 3.7e-3 in the density, 39 % of the change's largest element), where in STO-3G every
+   matrix is diagonal and checks 1 to 6 cannot tell them apart. A central difference with s = 0.01 agrees to below
+   1e-8 (measured 3.8e-10, and 3.8e-12 with s = 0.001).
 
 Run: python tests/test_hedin_cycles_hartree_option.py (16 s), or under pytest.
 """
@@ -51,7 +57,7 @@ from test_hedin_cycles_dimer import exact_inverse
 from test_hedin_cycles_matsubara import check, h2
 from test_hedin_cycles_tier2 import LAMBDAS, NAMES
 from src.SingleReference.HedinCycles import other_hartree, run_cycles, zero_d
-from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend
+from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend, SelfEnergy
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
 from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf
 
@@ -66,6 +72,9 @@ SLOPE_TOL = 0.15
 #: other_hartree against the second run: Sigma^(2) and G^(2) at the four lowest frequencies and the cycle-2 Hartree
 #: charge (measured 5.1e-15 over the 16 cases)
 OTHER_HARTREE_TOL = 1e-12
+#: check 7: the step s of the central difference, and how far it may lie from the linearized density's change
+#: (measured 3.8e-10, falling as s^2)
+DENSITY_STEP, DENSITY_TOL = 0.01, 1e-8
 NN = np.arange(4)
 
 
@@ -202,6 +211,24 @@ def check_other_hartree():
     return ok
 
 
+def check_first_order():
+    """The linearized density against a central difference of the Dyson line's, on matrices that do not commute."""
+    mf = scf.RHF(gto.M(atom='H 0 0 0; H 0 0 0.74', basis='6-31g', verbose=0)).run(conv_tol=1e-12)
+    alg = MatsubaraBackend(from_pyscf(mf, 'H2/6-31G', spin_adapted=True), 'HF', SMALL)
+    h = run_cycles(alg, 'sg_il', 'HF', 1)
+    d = h.sigmas[1] - h.sigmas[0]
+    change = alg.linearized_line(d).density() - alg.line0.density()
+    up, down = (alg.dyson(SelfEnergy(alg.ctx, s * d.static, s * d.dyn)).density()
+                for s in (DENSITY_STEP, -DENSITY_STEP))
+    off = np.abs((up - down) / (2 * DENSITY_STEP) - change).max()
+    G = alg.line0.at(alg.grids.fermion_n)
+    other = np.abs(((d.dyn @ G - G @ d.dyn) @ G).sum(axis=0)).max() / alg.grids.beta
+    return check(off < DENSITY_TOL and other > 1e-3,
+                 "the linearized density's change is the derivative of the Dyson line's density",
+                 f'{off:.1e} apart, largest element {np.abs(change).max():.1e}, '
+                 f'the factors in another order {other:.1e}')
+
+
 def run():
     warnings.simplefilter('ignore')
     print('-- 1. the electron count')
@@ -216,6 +243,8 @@ def run():
     ok &= check_refusals()
     print('\n-- 6. both Hartree terms from one run')
     ok &= check_other_hartree()
+    print('\n-- 7. the linearized density is the first order of the line')
+    ok &= check_first_order()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')
     return ok
 

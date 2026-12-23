@@ -17,8 +17,8 @@ without targets is made once and shared by the checks that compare with it.
    Without 'fixed_point' a run with targets is refused (NotImplementedError): K L's tangent away from the fixed point
    of its vertex's BSE meets the vertex tangent in every pair.
 3. The quasiparticle: the HOMO's cycle-2 quasiparticle (quasiparticles.quasiparticle) from the run with targets against
-   the run without, to QP_TOL Ha, and the refusal of an orbital outside the targets, also as cycle -1. The
-   continuation, not the targets, sets QP_TOL: noise of 1e-16 relative on Sigma^(2) moves this root by up to 1.5e-5 Ha.
+   the run without, its energy to QP_TOL Ha and its weight to QP_TOL, and the refusal of an orbital outside the targets,
+   also as cycle -1. The continuation takes QP_POINTS Matsubara points, where noise on Sigma^(2) hardly moves the root.
 4. Weighted pairs: weighted_rows and weighted_solve against dense solves where the weights outside the kept pairs are
    exact zeros (to WOODBURY_TOL), weighted_pairs' cut, and SG-I/L's cycles 1 and 2 with weighted_pairs against
    without, to WEIGHTED_TOL, through each branch that takes the weights (weighted_calls): on H2O the dense rows of
@@ -82,11 +82,13 @@ from src.SingleReference.HedinCycles.zero_d import ZeroDBackend
 #: amplify rounding about 1e4 times on this test's small grid, and factors changed in their last digit move the run
 #: without targets itself by 1.3e-12 in that column
 TARGET_TOL = 1e-12
-#: the quasiparticle energies and weights of the two runs (Ha for the energies): the AAA continuation moves the HOMO's
-#: cycle-2 root on H2O/STO-3G by 4.5e-8 to 1.5e-5 Ha under noise of 1e-16 relative on Sigma^(2) (four draws,
-#: 2026-12-21), and the two runs differ by 1.9e-8 Ha without symmetry (3.2e-8 Ha with its C2v blocks, where their
-#: Sigma^(2)_pp differ by 1e-18 relative)
-QP_TOL = 1e-4
+#: the Matsubara points of the continuation in the quasiparticle's check. At the default 64 rounding alone decides the
+#: HOMO's cycle-2 root on H2O/STO-3G: relative noise of 1e-16 on Sigma^(2) moves its weight by more than 1e-4 in a quarter
+#: of 300 draws and its energy by up to 3e-3 Ha (2026-12-23, after a bar of 1e-4 failed on GitHub). At 12 points noise of
+#: 1e-13 moves the weight by 5e-12 and the energy not at all
+QP_POINTS = 12
+#: the quasiparticle energies (Ha) and weights of the two runs at QP_POINTS, which differ by 0 and 2e-14
+QP_TOL = 1e-9
 #: the Woodbury forms against dense solves where the weights outside the kept pairs are exact zeros
 WOODBURY_TOL = 1e-12
 #: Sigma^(2) with weighted_pairs against without, relative (measured 1.8e-14 on H2O/STO-3G and 6.1e-14 on N2/6-31G at
@@ -235,10 +237,11 @@ def check_paths():
 
 def check_quasiparticle():
     h = homo('H2O-sto')
-    full, part, alg = pair('H2O-sto', (h,))
+    full, part, alg = pair('H2O-sto', (h,), qp_pade_points=QP_POINTS)
     a, b = quasiparticle(alg, full, 2, h), quasiparticle(alg, part, 2, h)
     ok = check(b.quasiparticle and abs(a.energy - b.energy) <= QP_TOL and abs(a.weight - b.weight) <= QP_TOL,
-               "the HOMO's cycle-2 quasiparticle from the run with targets", f'{abs(a.energy - b.energy):.1e} Ha')
+               "the HOMO's cycle-2 quasiparticle from the run with targets",
+               f'{abs(a.energy - b.energy):.1e} Ha, Z = {b.weight:.4f} {abs(a.weight - b.weight):.1e} apart')
     return ok & check(refused(lambda: quasiparticle(alg, part, 2, h + 1), 'target columns')
                       and refused(lambda: quasiparticle(alg, part, -1, h + 1), 'target columns'),
                       'an orbital outside the targets is refused, also as cycle -1')
@@ -372,8 +375,10 @@ def vertex_copies(alg, targets):
     """A run with targets on alg, and the distinct arrays of the shape of cycle 1's static vertex, (2 m_boson + 1,
     N_aux, N, N), and of its pair density on the pairs that carry weight, (m_boson + 1, |P|, N_aux), that the run holds
     as cycle 2's engine is built: every such array that an object the garbage collector tracks refers to after a
-    collection, less those alive before the run (the other checks' cached runs). Returns the run, the two counts and the
-    two sizes in MB."""
+    collection, less those alive before the run (the other checks' cached runs). Up to Python 3.10 an object refers to its
+    attributes through a dict, which the collector does not track while it holds arrays and numbers alone (the pair
+    density's object, PairVertex), so such a dict is looked into. Returns the run, the two counts and the two sizes in
+    MB."""
     g, N, naux = alg.grids, alg.ctx.N, alg.ctx.naux
     shapes = (2 * g.m_boson + 1, naux, N, N), (g.m_boson + 1, alg._weighted_pair_count(), naux)
 
@@ -381,10 +386,11 @@ def vertex_copies(alg, targets):
         gc.collect()
         out = []
         for obj in gc.get_objects():
-            for a in gc.get_referents(obj):
-                if (isinstance(a, np.ndarray) and a.shape in shapes
-                        and not any(np.shares_memory(a, b) for b in [*skip, *out])):
-                    out.append(a)
+            for ref in gc.get_referents(obj):
+                for a in ref.values() if isinstance(ref, dict) and not gc.is_tracked(ref) else (ref,):
+                    if (isinstance(a, np.ndarray) and a.shape in shapes
+                            and not any(np.shares_memory(a, b) for b in [*skip, *out])):
+                        out.append(a)
         return out
 
     before, found, init = alive(), [], tangents.Tangents.__init__

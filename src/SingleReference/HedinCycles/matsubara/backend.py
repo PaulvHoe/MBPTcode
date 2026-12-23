@@ -430,7 +430,7 @@ class LinearizedLine:
         rho = G0.density() + G0.pair_sum(d_sigma.static, 0)
         if d_sigma.dyn is not None:
             G = G0.at(g.fermion_n)
-            rho = rho + np.einsum('nab,nbc,ncd->ad', G, d_sigma.dyn, G) / g.beta
+            rho = rho + (G @ d_sigma.dyn @ G).sum(axis=0) / g.beta
         self.rho = 0.5 * (rho + rho.conj().T)
 
     def density(self):
@@ -789,7 +789,7 @@ class MatsubaraBackend:
         self.grids = grids = Grids.from_section(self.numerics.hedin, self.start.gap,
                                                 float(np.max(self.start.e) - np.min(self.start.e)))
         C = self.start.C
-        B = lockstep(np.ascontiguousarray(np.einsum('ip,Pij,jq->Ppq', C, system.B, C)))
+        B = lockstep(np.ascontiguousarray(C.T @ system.B @ C))
         irreps = self.start.irreps
         labels = None if irreps is None else factor_irreps(B, irreps)
         if irreps is not None and labels is None:

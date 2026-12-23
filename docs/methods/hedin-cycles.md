@@ -1336,7 +1336,9 @@ diagonalization (on a boson grid of m_boson = 256, where 128 left a λ² cut of 
 `'H'` and λ⁵ from `'HF'` and cycle 1 not at all,
 the refusals, and `other_hartree` against the second run, both ways, for every scheme from both starts (to
 5e-15), its numerical flags the second run's (its own Dyson line's: until 2026-12-01 the 8 cases from `'H'` kept the
-source run's), with its refusals.
+source run's), with its refusals. On H2/6-31G, where each irrep holds two orbitals and the matrices no longer
+commute, the linearized density's change is the derivative of the Dyson line's density along ΔΣ^(1) (3.8e-10 by a
+central difference).
 
 `tests/test_hedin_cycles_screening_option.py` (fast, 23 s): `screening='linearized'` on H2: the linearized
 line's density response against f(0) + f′(0) of the bubble on the Dyson line with εΔΣ, ε the scale of the
