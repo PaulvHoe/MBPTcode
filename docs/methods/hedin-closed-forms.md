@@ -122,10 +122,11 @@ The matrix is not Hermitian (ΔΣ from `'HF'` carries its vertex at one end), an
 (`Solvers.qp_equation.solve_qp_equation_poles`, every root bracketed between neighbouring poles, the one of largest
 weight Z = 1/(1 − dΔΣ_pp/dw) kept). Before the search it merges poles closer than CLOSED_FORMS_POLE_MERGE (degenerate
 excitations come out of the non-Hermitian eigensolver with complex eigenvectors, so that only their summed residue is
-real) and drops residues below CLOSED_FORMS_RESIDUE_TOL of the largest (symmetry-forbidden poles carry residues of
-rounding size, and the root below each is one whose weight floating point cannot resolve). A start whose Casida
-problem is unstable has complex response poles. At finite β the root is then NaN, with the complex poles of ΔΣ_pp (and
-the real ones with a complex residue) listed. This NaN root is the closed forms' flag, and no named warning is raised.
+real) and drops residues below CLOSED_FORMS_RESIDUE_TOL of the largest, which counts as CLOSED_FORMS_RESIDUE_MAX at
+most (symmetry-forbidden poles carry residues of rounding size, and the root below each is one whose weight floating
+point cannot resolve). A start whose Casida problem is unstable has complex response poles. At finite β the root is
+then NaN, with the complex poles of ΔΣ_pp (and the real ones with a complex residue) listed. This NaN root is the
+closed forms' flag, and no named warning is raised.
 
 `negative_weight` takes the integral of the backend's flag 'hedin_qp_negative_weight' (the positive part of
 Im ΔΣ_pp(w + iη) over |Im|, within HEDIN_QP_WINDOW of the root, η = HEDIN_QP_ETA) on the exact ΔΣ_pp, and
@@ -224,19 +225,24 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
   method on the whole equation, all poles and S_c included, inside its interval between the whole list's real poles
   and singular points. It is kept when the polish moves it by at most CLOSED_FORMS_COMPRESS_TOL = 1e-8 Ha with Z in
   (0, `z_max`]. Otherwise the search runs again on the whole list, and `out['fallback']` says why. `compress=False`
-  searches the whole list at once. The short list's root decides, so a whole list whose own root lies more than 1 Ha
+  searches the whole list at once. The complex poles near the axis enter the short search's starting value through the
+  same rule, and only those within the window are points of it. S_c itself keeps them all (2026-12-22). Before, each of
+  them was a point, and the search took a time that grows as their number to the power 1.8: 36 s in place of 7 s for
+  HF/cc-pVTZ's HOMO with 1.6e5 of them, and 22 minutes in aug-cc-pVTZ with about a million. The roots are the same to
+  the last bit on 22 rows. The short list's root decides, so a whole list whose own root lies more than 1 Ha
   from the level is searched in full only when the short list's choice also lies there.
-- Weights above one (`z_max`, for CB-B2 and cycle 1's levels that it starts from). The rule above takes Z in (0, 1],
-  which presumes a self-energy with positive residues. There the weights of the roots are positive and add up to one, so
-  at most one root exceeds a half. With negative residues neither holds. The quasiparticle root can lie at Z > 1, and a
-  near-tangency of F, two roots of opposite weights, can put a second root of large Z far from the level. With
-  `z_max` > 1 the root kept is therefore the one nearest the level among the good ones, those with Z between
+- Weights above one (`z_max`, for SG-I/L, CB-B2 and cycle 1's levels that CB-B2 starts from). The rule above takes Z in
+  (0, 1], which presumes a self-energy with positive residues. There the weights of the roots are positive and add up to
+  one, so at most one root exceeds a half. With negative residues neither holds. The quasiparticle root can lie at
+  Z > 1, and a near-tangency of F, two roots of opposite weights, can put a second root of large Z far from the level.
+  With `z_max` > 1 the root kept is therefore the one nearest the level among the good ones, those with Z between
   QP_WINDOW_Z_MIN = 0.5 and `z_max`: the rule's root and every root within HEDIN_QP_WINDOW = 1 Ha of the level. The
   rule's root is kept bit for bit where it wins, and also where there is no good root. The orbital then has no
   quasiparticle on the real axis, and its root is a satellite. `out['quasiparticle']` tells the two cases apart,
   `out['z_above_one']` tells whether the root kept has Z > 1, and `out['others']` lists the roots given up: the other
-  good ones, and the rule's root where it was not kept. The default `z_max` = 1 is the rule above, so SG-I/L and
-  SG-Γ/W do not change.
+  good ones, and the rule's root where it was not kept. `paired_root`'s default `z_max` = 1 is the rule above.
+  `SGILCycle2.quasiparticle` passes CLOSED_FORMS_Z_MAX = 2 (2026-12-23). SG-Γ/W's search starts from that root and takes
+  the root it reaches, whatever its Z.
   - The search (`_good_roots`) samples every interval within 1 Ha of the level, without the scan's cap.
     CLOSED_FORMS_SCAN_CELL = 256 neighbouring intervals share one short sum, the poles near the cell as they are and the
     others as a Chebyshev interpolant of degree CLOSED_FORMS_SCAN_DEGREE = 24 (exact to about 2e-14). The brackets of
@@ -246,6 +252,13 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
     (1005850) it replaced the rule's root wherever there was one, which gave up LiCl's quasiparticle at Z 0.935 for one
     root of a near-tangency (Z 1.244 and −1.228) 0.46 Ha below its level. In the third (1006012) the root of largest Z in
     (1, 2], sought in 64 intervals on either side of the level, replaced a rule's root with Z below 0.5.
+
+The other near coincidence, a TDHF energy Ω_S at a small distance d from a sum Ω_V + Ω_T of two others, stays two poles
+on the one-orbital path. They carry residues of opposite sign and about 1/d in size, which cancel in the sum. The
+number of such triples grows like n_S³, so in aug-cc-pVTZ about one a molecule lies within 1e-6 Ha by accident (CO, CS,
+BeO and LiCl have two to five). With one Ω_S of HF moved onto a sum, the rows stay within 4e-11 Ha of those beside it,
+down to d = 1e-9 Ha in 6-31G and 6-31+G* and 1e-8 Ha in aug-cc-pVDZ (2026-12-22). Closer than CLOSED_FORMS_TRIPLE_GAP
+the path raises ConfluentPoles.
 
 On the panel (2026-12-07) a row took 0.1 to 114 s on one thread and at most 1.23 GB, with up to 7.5e5 poles. The root
 search sets the time, not Σ^(2)_pp: on NH3/6-31G HOMO−1 `sigma_diagonal` took 2.4 s and the real poles' search 112.5 s
@@ -392,17 +405,20 @@ form (`chi_at`) takes only the pairs between the N1_o occupied and the N1_v empt
 2 N_aux N1 N1_o N1_v operations (lever L5 there), over g² with g irreps on the start (lever L4).
 `contour_grid` and `response_change_at` (Δχ at one
 frequency) may run outside the class, in parallel over the nodes, and pass the grid and Δχ at its nodes to
-`SGGWContour.from_cycle`. `with_rescreening` reuses Δχ at the nodes, the most of the build's cost. The coupling must
-be real and positive, since M_Δ(−iν) is taken as the complex conjugate of M_Δ(iν).
+`SGGWContour.from_cycle`. That Δχ must belong to the same cycle: it is a matrix in the Coulomb factors, whose signs and
+order within a degenerate set another run need not repeat. `with_rescreening` reuses Δχ at the nodes, the most of the
+build's cost. The coupling must be real and positive, since M_Δ(−iν) is taken as the complex conjugate of M_Δ(iν).
 
 `quasiparticle(p)` solves w = e_p + (Σ^(2) − Σ^(0))_pp(w) by Newton's method from SG-I/L's root (`newton_root`). The
 element is real at real w, so one evaluation at x + ih, with x real and h = CLOSED_FORMS_CD_NEWTON_STEP, gives its value
 at x as the real part and its slope there as the imaginary part over h, both up to order h². A step takes one
 evaluation, and Z takes none of its own. From the second point on, the parabola through the last point's value and slope
 and the slope at the point before it gives the root, and the cubic that takes in the value there too corrects the slope
-at that root, which gives Z. The search ends when this correction changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL, or
-when a step is shorter than that number in Ha. Without an end after CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations the root
-and Z are NaN.
+at that root, which gives Z. The search ends when this correction changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL of
+its value, or when a step is shorter than that number in Ha. Beside a pole of small weight Σ_pp is so steep that either
+test can hold where the equation is off by Hartrees, so an end with |Z| below CLOSED_FORMS_CD_NEWTON_Z_MIN counts as
+none. The root and Z are NaN then, and without an end after CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations. No step is
+longer than CLOSED_FORMS_CD_NEWTON_REACH, since an evaluation far from the gap takes many re-screenings.
 From SG-I/L's root a root of SG-Γ/W took 2 evaluations on the valence levels and 2 to 4 on the inner levels of H4, LiH
 and H2O in STO-3G and of Ne and HF in 6-31G (2026-12-22). The secant search with a four-point difference for Z that it
 replaced took 8 to 11, with the same roots to 6e-13 Ha, and missed Z by 5e-6 on LiH's Li 1s, close to satellites. Each
@@ -461,7 +477,8 @@ else, and L4 (2026-12-22) leaves out what the point group sets to zero. The whol
   nodes, and on workers of their own at the points off the grid, which the root search takes one after another. The
   children read R and L without copying them and write their results into shared memory, each under one BLAS thread.
   The blocks fix the order of the sums whatever the number of workers, and each chunk of ends fills its own rows, so
-  the workers give the serial numbers bitwise where the serial run has one BLAS thread too.
+  the workers give the serial numbers bitwise where the serial run has one BLAS thread too. The serial run holds its
+  eigenvectors in row order as the shared arrays do, since some BLAS kernels round a column-ordered array differently.
 - **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|··),
   χ^(2)'s ends Q and route C's re-screened ends) and its left products Lᵀ H taken a chunk of poles m of G^(1) at a
   time, about `chunk_mb` MB each in each process (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole
@@ -842,7 +859,7 @@ from both starts:
   0.1 Ha) to 5e-14, and Σ^(1) and P^(1)(0) on Ne/6-31G at β = 2/Ha smooth in a split of 1e-12 to 1e-10 Ha of its
   occupied 2p shell. With the plain difference of two Fermi functions they jumped by 1e-6 and 1.4e-5 there.
 
-`tests/test_hedin_closed_forms_cycle2.py` (fast, 31 s and 0.82 GB on one thread), SG-I/L's cycle 2:
+`tests/test_hedin_closed_forms_cycle2.py` (fast, 34 s and 0.82 GB on one thread), SG-I/L's cycle 2:
 - Its own code paths, all to below 1.3e-13. On linear H4/STO-3G and LiH/STO-3G: the TDHF pole form of δρ against the
   response equations, the upfolded Σ^(1) against `Cycle1`, H's pole form against H at points, and Σ^(2)_c's pole list
   against its body form and against the integral of its closure along the imaginary axis. On H4 alone: χ^(2)'s pole
@@ -864,7 +881,14 @@ from both starts:
   on either side at random, about 30 % of the residues negative) and a complex pair 0.02 Ha off the axis, at three
   levels: `compress_far`'s sum against the whole
   sum within 1 Ha of the level (1.1e-16 Ha), the roots and Z against the whole list (5.6e-17 Ha and 2.2e-16), and the
-  fallback taken at a window of 1e-3 Ha (3 of 3).
+  fallback taken at a window of 1e-3 Ha (3 of 3). With 500 complex pairs 1e-3 Ha off the axis and 2.5 to 8 Ha away the
+  short search has fewer points than there are complex poles and gives the whole list's root.
+- A TDHF energy next to the sum of two others, on LiH with one Ω_S moved to within 3e-7, 1e-8 and 2e-9 Ha of a sum
+  Ω_V + Ω_T: the roots and Z of all rows against the line through those at ±1e-5 Ha (5.9e-13, 1.1e-11 and 5.0e-10),
+  and a distance of 5e-10 Ha refused.
+- `quasiparticle`'s root rule on two rows in 3-21G (frozen cores, factor cut 1e-4) where the largest Z up to one keeps
+  another root: HF's 2σ level (40.79 eV and not 27.14 eV) and H2O's second empty level (−31.23 eV with Z = 1.17 and not
+  −29.04 eV with Z = 0.14). Both roots solve the row's equation to 2.8e-13 Ha.
 - A line with complex poles, H2O/STO-3G (all electrons, a pair at −21.38 Ha). G^(1)'s density from the occupation of
   Re E_m < μ against the integral of G^(1) along the imaginary axis through μ, which needs no occupation (2.3e-15),
   Σ^(2)_c against its closure's integral (9.1e-14), and the HOMO and LUMO roots with the complex poles in the smooth
@@ -903,7 +927,10 @@ from both starts:
   to 1.5e-11. L by route C against the same deformation by adaptive quadrature (scipy's `quad_vec` with the dense
   vertex) on H4 (3.7e-13).
 - The root search on its own (`newton_root`): on 200 random pole sums against brentq's root and the pole sum's
-  derivative, on a cubic that its closing step carries exactly, from a guess that is the root, and without a root.
+  derivative, on a cubic that its closing step carries exactly, from a guess that is the root, and without a root. From
+  beside a pole of weight 1e-6 it finds the level's root and from beside one of 1e-8 none, where the search without the
+  bound on |Z| gave energies that miss the equation by 0.6 and 0.3 Ha. On Ne's 2s level in model form, which has no real
+  root, no step is longer than its bound (27 Ha without one).
 - Route C at a complex pole of G^(1). On H2O/STO-3G, at the pair E_c with Im E_c = 0.0173 Ha, route C without
   re-screening and with CLOSED_FORMS_CD_NEAR at 0.005 Ha against SG-I/L's exact Σ^(2)_c for the O 1s orbital, at
   Re E_c and 0.01 and 0.04 Ha above it, to 2.9e-14 relative. The rule before the review of 2026-12-09 was off by 0.13
@@ -1172,8 +1199,10 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_CD_NEAR | 0.02 | route C subtracts each pole of G^(1) whose real part lies within this distance (Ha) of the point's, or within CLOSED_FORMS_CD_NEAR_RATIO times their imaginary distance if that is larger, and each pole the deformation crosses |
 | CLOSED_FORMS_CD_NEAR_RATIO | 3.0 | route C's window for a complex pole of G^(1), in units of its imaginary distance to the point: it keeps a pole left in the integrand at least arctan 3 = 1.25 from the grid's line in ln ν |
 | CLOSED_FORMS_CD_NEWTON_MAX_ITER | 20 | the most evaluations of Σ_pp in route C's root search |
+| CLOSED_FORMS_CD_NEWTON_REACH | 0.1 | the longest step (Ha) of that search |
 | CLOSED_FORMS_CD_NEWTON_STEP | 1e-7 | the imaginary part h (Ha) of the points at which that search evaluates Σ_pp, for its value and slope at once |
-| CLOSED_FORMS_CD_NEWTON_TOL | 1e-8 | the search ends when the cubic changes the parabola's Z by less than this, or when a step is below it (Ha) |
+| CLOSED_FORMS_CD_NEWTON_TOL | 1e-8 | the search ends when the cubic changes the parabola's Z by less than this fraction, or when a step is below it (Ha) |
+| CLOSED_FORMS_CD_NEWTON_Z_MIN | 1e-3 | an end of that search with a smaller \|Z\| counts as none: beside a pole of small weight its tests hold without a root |
 | CLOSED_FORMS_CD_NODES | 12 | Gauss–Legendre nodes on each panel of route C's imaginary grid |
 | CLOSED_FORMS_CD_PANEL | 2.0 | the largest width of a panel of route C's grid in ln ν |
 | CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
@@ -1184,7 +1213,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_COMPRESS_TOL | 1e-8 | the largest move (Ha) of the polish on the whole sum that keeps the compressed root |
 | CLOSED_FORMS_COMPRESS_WINDOW | 2.0 | poles within this distance (Ha) of the level stay exact in the compressed list |
 | CLOSED_FORMS_CONFLUENT_PAIR | 1e-12 | a pair whose level difference is below this is confluent: no pole, the backend's Ω = 0 term |
-| CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital paths, and a pole of W^(2) whose real part lies this close to zero is refused (UnstableScreening) |
+| CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital paths (E_m − w_ν = D_k, while Ω_S = Ω_V + Ω_T has CLOSED_FORMS_TRIPLE_GAP there), and a pole of W^(2) whose real part lies this close to zero is refused (UnstableScreening) |
 | CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
@@ -1193,14 +1222,16 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_POLE_MERGE | 1e-10 | poles closer than this are merged on the real axis (degenerate levels and excitations) and in Δχ. Route C's subtracted poles this close share one re-screening, and a pole of W^(2) this close to one of the vertex raises ConfluentPoles |
 | CLOSED_FORMS_RANK_TOL | 1e-13 | singular values of a residue kept in upfolding, the residue of M − 1 below which a pole is dark, the singular values of Δχ's residues kept by SG-Γ/W, and the couplings C_b of CB-B2's closure that enter its gap check (relative to the largest) |
 | CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real |
+| CLOSED_FORMS_RESIDUE_MAX | 1.0 | the largest pp residue (Ha²) counts as this at most in the cut below and in the test of a pair term against it |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
 | CLOSED_FORMS_ROW_BATCH | 16 | the response's bosons whose two-boson couplings CB-B2's diagonal elements add up in one matrix product |
 | CLOSED_FORMS_ROW_CUT | 1e-18 | residues of CB-B2's diagonal elements below this fraction of the list's largest are left out |
 | CLOSED_FORMS_SCAN_CELL | 256 | intervals between poles that share one short sum in the root search with weights above one |
 | CLOSED_FORMS_SCAN_DEGREE | 24 | degree of the Chebyshev interpolant that stands for the poles far from such a cell |
 | CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
+| CLOSED_FORMS_TRIPLE_GAP | 1e-9 | the one-orbital path of SG-I/L's cycle 2 refuses a TDHF energy Ω_S closer than this (Ha) to a sum Ω_V + Ω_T of two others |
 | CLOSED_FORMS_TRIPLE_LOSS | 1e-12 | CB-B2's diagonal elements refuse three coupled poles so close that splitting them would leave more than this (Ha²) of rounding in the residues (ConfluentPoles) |
-| CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of CB-B2's one-orbital roots and of its cycle-1 levels: the root nearest the level among those with Z from QP_WINDOW_Z_MIN = 0.5 to this is kept |
+| CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of SG-I/L's and CB-B2's one-orbital roots and of CB-B2's cycle-1 levels: the root nearest the level among those with Z from QP_WINDOW_Z_MIN = 0.5 to this is kept |
 
 The tests' bars are constants of the test modules, as for milestones 1 to 2b, each with its measured value in the
 module's docstring.
@@ -1210,9 +1241,10 @@ module's docstring.
 - The cycle-based schemes' cycle 2 and every scheme's cycle 3 as closed expressions (milestone 4 for the cycle-based
   cycle 2). Their diagram sets are milestone 3's, valued diagram by diagram. At cycle 1 the backend's two
   readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 from `'HF'` only,
-  so an unstable start (MgO/6-31G) has none. Their full residue matrices refuse confluent partial fractions, which the
-  one-orbital paths keep whole as pair terms. At complex coupling both refuse a Casida spectrum with degenerate levels
-  of one irrep, or with any without the point group.
+  so an unstable start (MgO/6-31G) has none. Their full residue matrices refuse confluent partial fractions. The
+  one-orbital paths keep the pairs E_m − w_ν = D_k whole as pair terms, and refuse Ω_S = Ω_V + Ω_T only within
+  CLOSED_FORMS_TRIPLE_GAP. At complex coupling both refuse a Casida spectrum with degenerate levels of one irrep, or
+  with any without the point group.
 - The point group of lever L4 is Abelian, so the partners of a degenerate irrep (an atom's three p-like ones, a linear
   molecule's pi pairs) are solved each on their own. CB-B2 and the full residue matrices take no irreps.
 - The pole list of one orbital is held whole, 32 bytes a pole, before the root search compresses it. By the counts that
@@ -1231,15 +1263,28 @@ module's docstring.
   satellites it takes more evaluations and may end at another root than that of largest Z, or at none, as the secant
   search before it did. On SG-I/L's exact list of HF's 2σ level, the searches from 1000 points within 5 mHa of the
   root of largest Z took 5 to 6 evaluations in the mean. In cc-pVDZ, where that Z is 0.069, 39 % of them ended at a
-  root with Z of 0.025 or less, and in 6-31+G\*, where it is 0.23, 4 % left the root's neighbourhood. A small Z of
+  satellite's root with Z = 0.025, and in 6-31+G\*, where it is 0.23, 4 % left the root's neighbourhood. A small Z of
   SG-I/L's root or of this one tells such a level. L has no pole list.
 - SG-Γ/W can have no real root for a level at all, whatever the search. Its Σ is no positive sum, and beside a pole of
   negative weight w = e_p + (Σ^(2) − Σ^(0))_pp(w) can have a complex pair in place of a real root. Ne's 2s level is such
   a case (2026-12-22). In aug-cc-pVDZ a pole of weight −5.5e-4 lies at −1.8239 Ha, a scan from −1.850 to −1.780 Ha finds
-  no zero, and the pair is −1.81255 ± 0.01769i Ha. In 6-31+G\* the pair is −1.81427 ± 0.02408i Ha. SG-I/L has one real
+  no zero, and the pair is −1.81241 ± 0.01760i Ha. In 6-31+G\* the pair is −1.81427 ± 0.02408i Ha. SG-I/L has one real
   root there, −1.80290 and −1.81801 Ha with Z = 0.80. `quasiparticle` gives NaN for such a level, after its 20
-  evaluations. A positive slope Σ_pp' at SG-I/L's root is the warning sign, since only poles of negative weight make
-  Σ_pp rise with w.
+  evaluations, or another root on its way. A positive slope Σ_pp' at SG-I/L's root is the warning sign, since only poles
+  of negative weight and complex pairs of poles make Σ_pp rise with w.
+- SG-I/L can lose a level's quasiparticle the same way, since its Σ has residues of both signs too. `quasiparticle` then
+  gives a satellite's root, and `out['quasiparticle']` is False. In 6-31G CH2O's second level has the pair 14.37 ± 0.31i
+  eV, whose two zeros carry the weight 2 Re Z = 0.88 together, and gives 16.19 eV with Z = 0.025. CS's third has the
+  pair 16.55 ± 0.82i eV of weight 0.63 and gives 17.96 eV with Z = 0.14 (2026-12-22).
+- SG-I/L's quasiparticle can have Z above one: CH2O's fourth level in 6-31G lies at 16.87 eV with Z = 1.05. Until
+  2026-12-23 `quasiparticle` took the largest Z up to one and gave a satellite at 22.43 eV with Z = 0.14 for it. That
+  rule could also take a second good root far from the level: HF/3-21G's 2σ level at 42.28 eV has roots at 40.79 eV with
+  Z = 0.857 and at 27.14 eV with Z = 0.867, and without the factor cut of 1e-4 the second has Z = 0.799.
+- Two functions still take the largest Z up to one: `realaxis.qp_root`, which gives cycle 1's roots as the backend does,
+  and `SGGWCycle2.quasiparticles`, SG-Γ/W's roots from its pole list. In cycle 1 the two rules differ on 1 of 149 levels
+  of eleven small systems (CH2O/6-31G's at 23.77 eV has its root at 22.12 eV, and the largest Z up to one is a satellite
+  at 27.64 eV), in SG-Γ/W on none of 28 levels of five in STO-3G (2026-12-23). `cb_b2_cycle2.cycle1_levels` gives cycle
+  1's roots by the new rule.
 - Kernel diagrams have no evaluator, so the kernels' sets are checked by their counts and by their place in the exact
   kernels, not against the backend's kernels (TEST_PLAN section 5.3). The toy ladder and the notes' own closed forms
   are not evaluated.

@@ -80,7 +80,11 @@ The root search on its own (sg_gw_cycle2.newton_root, no molecule)
     of the parabola through that point's value and both points' slopes, and Z = 1 / g' there, which the cubic through
     both values and slopes gives exactly for such a g. A guess that is the root takes one evaluation. A guess that is
     not finite, a g without a slope and a g without a root give NaN after 0, 1 and CLOSED_FORMS_CD_NEWTON_MAX_ITER
-    evaluations.
+    evaluations. From 2.0e-4 Ha beside a pole of weight 1e-6 the search finds the level's root 0.01 Ha away, and from
+    2e-8 Ha beside one of 1e-8 it gives NaN. The search of 2026-12-22 ended at both places, where w and the pole sum
+    differ by 0.6 and 0.3 Ha. On Ne's 2s level in model form (a pole of weight -5.5e-4 at 0 on a straight line, the
+    line's own root 0.023 above it), which has no real root, no step is longer than CLOSED_FORMS_CD_NEWTON_REACH and
+    the search ends without a root. Without that bound its longest step is 27 Ha.
 """
 import os
 import sys
@@ -498,13 +502,13 @@ def check_newton_root():
                f'newton_root on {len(counts)} random pole sums = brentq\'s root and the pole sum\'s Z',
                f'{max(d_root):.1e}, {max(d_z):.1e}, {np.mean(counts):.2f} evaluations, at most {max(counts)}')
     g = np.poly1d([0.7, 0.4, 1.3, -0.02])
-    slope, x0 = g.deriv(), 0.4
+    slope, x0 = g.deriv(), 0.1
     x1 = x0 - g(x0) / slope(x0)
     ends = np.roots([(slope(x0) - slope(x1)) / (2 * (x0 - x1)), slope(x1), g(x1)])
     end = x1 + ends[np.abs(ends).argmin()]
     tol = sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL
     try:
-        sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL = 0.1
+        sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL = 0.05
         w, Z, count = newton_root(lambda z: z - 0.3 - g(z), 0.3, x0)
     finally:
         sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_TOL = tol
@@ -515,7 +519,20 @@ def check_newton_root():
     root = g.roots[np.isreal(g.roots)].real[0]
     at_root = newton_root(lambda z: z - g(z), 0.0, root)
     none = [newton_root(f, 0.0, x) for f, x in ((lambda z: z - g(z), np.nan), (lambda z: z + 1.0, 0.5),
-                                                (lambda z: z - z ** 2 - 1.0, 0.5))]
+                                                (lambda z: z - z ** 2 - 1.0, 0.53))]
+    exact = 0.005 - np.sqrt(2.5e-5 + 1e-6)
+    beside = [newton_root(lambda z: r / (z - 0.01), 0.0, x) for r, x in ((1e-6, 0.0102004259), (1e-8, 0.01000002))]
+    ok &= check(abs(beside[0][0] - exact) < ROUNDING_TOL and abs(beside[0][1] - 1 / (1 + 1e-6 / (exact - 0.01) ** 2))
+                < 1e-8 and np.isnan(beside[1][0]) and np.isnan(beside[1][1]),
+                'newton_root beside a weak pole: the level\'s root, or NaN, and no energy that is no root',
+                f'{abs(beside[0][0] - exact):.1e} after {beside[0][2]} evaluations, {beside[1][0]}')
+    points = []
+    w, Z, count = newton_root(lambda z: (points.append(z.real), 1.26 * 0.023 - 0.26 * z - 5.5e-4 / z)[1], 0.0, 0.0209)
+    step = np.abs(np.diff(points)).max()
+    ok &= check(np.isnan(w) and np.isnan(Z) and count == most
+                and step < sg_gw_cycle2.CLOSED_FORMS_CD_NEWTON_REACH * (1 + 1e-12),
+                'newton_root on a level inside a pole of negative weight: no root, and no step above the bound',
+                f'longest step {step:.2g} Ha')
     return ok & check(abs(at_root[0] - root) < ROUNDING_TOL and abs(at_root[1] - 1 / slope(root)) < ROUNDING_TOL
                       and at_root[2] == 1 and [c for _, _, c in none] == [0, 1, most]
                       and all(np.isnan(w) and np.isnan(Z) for w, Z, _ in none),

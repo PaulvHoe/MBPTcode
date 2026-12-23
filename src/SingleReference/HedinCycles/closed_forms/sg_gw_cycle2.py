@@ -90,8 +90,9 @@ W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^
 import numpy as np
 
 from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_NEAR_RATIO, CLOSED_FORMS_CD_NODES,
-                                         CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_STEP,
-                                         CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_PANEL,
+                                         CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_REACH,
+                                         CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL,
+                                         CLOSED_FORMS_CD_NEWTON_Z_MIN, CLOSED_FORMS_CD_PANEL,
                                          CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CONFLUENT_GAP,
                                          CLOSED_FORMS_DEFECTIVE_COND,
                                          CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
@@ -461,17 +462,20 @@ def newton_root(sigma, level, guess):
 
     One evaluation at x + i h, with h = CLOSED_FORMS_CD_NEWTON_STEP (Ha), gives sigma(x) as its real part and
     sigma'(x) as its imaginary part over h, both up to the order h^2, so a step takes one evaluation and Z takes none
-    of its own. The next point is the root of the tangent to g(w) = w - level - sigma(w) at the last point x_1. With
-    x_0 the point before it, d = x_0 - x_1 and t = w - x_1,
+    of its own. The next point is the root of the tangent to g(w) = w - level - sigma(w) at the last point x_1, at most
+    CLOSED_FORMS_CD_NEWTON_REACH (Ha) from it. With x_0 the point before it, d = x_0 - x_1 and t = w - x_1,
     - the parabola g(x_1) + g'(x_1) t + c t^2 with the slope g'(x_0) at x_0 gives a root t closer than the tangent's,
     - the cubic with the value g(x_0) there too adds b t^2 (t - 3 d / 2) to it, and 3 b t (t - d) to its slope, which Z
       takes in.
-    The search ends there when that last term changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL. It also ends at the
-    root of the tangent, with Z from the slope at x_1, when that root lies closer than CLOSED_FORMS_CD_NEWTON_TOL (Ha):
-    a guess that is the root already, or a pole of sigma too close for the cubic. w and Z are NaN after
-    CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations without an end, or for a guess that is not finite."""
-    h, tol = CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL
+    The search ends there when that last term changes Z by less than CLOSED_FORMS_CD_NEWTON_TOL times Z. It also ends at
+    the root of the tangent, with Z from the slope at x_1, when that root lies closer than CLOSED_FORMS_CD_NEWTON_TOL
+    (Ha): a guess that is the root already, or a pole of sigma too close for the cubic. Beside a weak pole of sigma g is
+    so steep that this happens where g is not small, so an end with |Z| < CLOSED_FORMS_CD_NEWTON_Z_MIN counts as none.
+    w and Z are NaN then, after CLOSED_FORMS_CD_NEWTON_MAX_ITER evaluations without an end, and for a guess that is not
+    finite."""
+    h, tol, reach = CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_NEWTON_REACH
     x, before, count = float(guess), None, 0
+    w = Z = float('nan')
     while np.isfinite(x) and count < CLOSED_FORMS_CD_NEWTON_MAX_ITER:
         s = complex(sigma(x + 1j * h))
         count += 1
@@ -486,14 +490,18 @@ def newton_root(sigma, level, guess):
             if square > 0.0:
                 t = -2 * g / (slope + np.copysign(np.sqrt(square), slope))
                 bent = slope + 2 * c * t
-                Z = 1.0 / (bent + 3 * b * t * (t - d))
-                if abs(Z - 1.0 / bent) < tol:
-                    return float(x + t), float(Z), count
+                full = bent + 3 * b * t * (t - d)
+                if abs(full - bent) < tol * abs(full):
+                    w, Z = x + t, 1.0 / full
+                    break
         if abs(g / slope) < tol:
-            return float(x - g / slope), float(1.0 / slope), count
+            w, Z = x - g / slope, 1.0 / slope
+            break
         before = (x, g, slope)
-        x -= g / slope
-    return float('nan'), float('nan'), count
+        x -= np.clip(g / slope, -reach, reach)
+    if not abs(Z) >= CLOSED_FORMS_CD_NEWTON_Z_MIN:
+        w = Z = float('nan')
+    return float(w), float(Z), count
 
 
 def response_change_at(il, w, irreps=None):
@@ -535,7 +543,8 @@ class SGGWContour:
     def from_cycle(cls, il, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None, dchi_nodes=None):
         """Route C on an SG-I/L cycle already built. grid (nu, wt) is contour_grid(il, near) by default, and dchi_nodes
         (n_nu, N_aux, N_aux), dchi at the nodes i nu as response_change_at gives it, may come from elsewhere (a pool
-        of processes, say)."""
+        of processes, say). It is a matrix in the Coulomb factors of this il. Another run's dchi does not fit, since
+        its factors can have other signs and another order within a degenerate set."""
         out = cls.__new__(cls)
         out._build(il, rescreening, near, grid, dchi_nodes)
         return out

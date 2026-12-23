@@ -24,8 +24,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from src.Base.numerics.constants import (CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_TOL,
-                                         HEDIN_QP_ETA, HEDIN_QP_WINDOW)
+from src.Base.numerics.constants import (CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_MAX,
+                                         CLOSED_FORMS_RESIDUE_TOL, HEDIN_QP_ETA, HEDIN_QP_WINDOW)
 from src.Solvers.qp_equation import solve_qp_equation_poles
 
 
@@ -45,12 +45,12 @@ def diagonal(sigma, p):
     """(static, poles, residues) of the pp element of a PoleSum: poles closer than CLOSED_FORMS_POLE_MERGE merged
     with their residues summed (degenerate excitations, whose eigenvectors the non-Hermitian eigensolver returns
     complex, so that each residue is complex and only their sum real), and then the residues below
-    CLOSED_FORMS_RESIDUE_TOL of the largest dropped (symmetry-forbidden poles, whose rounding residues would give
-    roots the solver cannot weigh)."""
+    CLOSED_FORMS_RESIDUE_TOL of the largest, which counts as CLOSED_FORMS_RESIDUE_MAX at most, dropped
+    (symmetry-forbidden poles, whose rounding residues would give roots the solver cannot weigh)."""
     s0, z, r = sigma.element(p)
     z, r = _merged(z, r)
     size = np.abs(r)
-    keep = size > CLOSED_FORMS_RESIDUE_TOL * size.max(initial=0.0)
+    keep = size > CLOSED_FORMS_RESIDUE_TOL * min(size.max(initial=0.0), CLOSED_FORMS_RESIDUE_MAX)
     return complex(s0), z[keep], r[keep]
 
 

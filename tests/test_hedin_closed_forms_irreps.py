@@ -168,7 +168,8 @@ def check_vertex(cycles, c2z):
             cases.append((hx, bare, lin, ((Pm, bare.Pm), (Ppt, bare.Ppt))))
         for hx, H, blocks, coefficients in cases:
             full = blocks.dense()
-            errs.append(rel(H.dense()[:, *within], full[:, *within]))
+            at = (slice(None), *within)
+            errs.append(rel(H.dense()[at], full[at]))
             for P, by_irrep in coefficients or ():
                 whole = np.zeros_like(P)
                 for h, M in by_irrep.items():
@@ -324,8 +325,9 @@ def check_forks(starts):
             got.append([c2.E, *(M for x in c2.poles if x is not None for M in (x.R, x.LT, x.R_im, x.LT_im)),
                         c2.chi_at(0.31), pos, res, *pairs, gw.M_nodes, gw.sigma_c_at(p, POINTS[1])])
     same = [np.array_equal(a, b) and np.asarray(a).dtype == np.asarray(b).dtype for a, b in zip(*got)]
+    errs = [rel(a, b) if np.shape(a) == np.shape(b) and np.size(a) else 0.0 for a, b in zip(*got)]
     return check(all(same), f'{name}: two forked workers = one, bitwise: eigenvectors, chi^(2), pole list and route C',
-                 f'{len(same)} arrays')
+                 f'{sum(same)} of {len(same)} arrays, largest relative difference {max(errs):.1e}')
 
 
 def run():

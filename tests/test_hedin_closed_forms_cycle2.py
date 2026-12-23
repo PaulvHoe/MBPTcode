@@ -58,9 +58,14 @@ Tier 3 (exact)
     and linear H4/STO-3G. At lambda^4 they differ.
 13. The compressed search of paired_root (constructed pp element, 11060 real poles and a complex pair, three levels):
     compress_far's sum against the whole sum within window / 2 of the level, the root and Z against the whole-list
-    search, and the fall back to the whole list for a window of 1e-3 Ha.
+    search, and the fall back to the whole list for a window of 1e-3 Ha. 500 far complex pairs near the axis are no
+    points of the compressed search and leave the root as it is.
+15. SGILCycle2.quasiparticle's root rule on two rows in small bases (frozen cores, factor cut 1e-4): the root nearest
+    the level with Z from 0.5 to CLOSED_FORMS_Z_MAX, where the house rule (the largest Z up to one) keeps another. HF's
+    2 sigma level has two roots with Z above a half, and the house rule takes the one 15 eV from the level. H2O's second
+    empty level has its root at Z above one, and the house rule takes a satellite.
 
-Measured on one thread (31 s, 0.82 GB at most, 2026-12-08, and rows 5, 7, 8, 9 and 12 again on 2026-12-15 after
+Measured on one thread (34 s, 0.82 GB at most, 2026-12-08, and rows 5, 7, 8, 9 and 12 again on 2026-12-15 after
 sigma_c's two halves came to share one denominator), relative to the largest element compared unless said otherwise. The
 molecules of Tier 1 are linear H4/STO-3G and LiH/STO-3G on pyscf's exact integrals (and H2O/STO-3G in 9., H2/STO-3G in
 7.), the dimer is the half-filled Hubbard dimer at hopping 1 and on-site interaction 1:
@@ -85,7 +90,12 @@ molecules of Tier 1 are linear H4/STO-3G and LiH/STO-3G on pyscf's exact integra
 | 11. dimer: backend's vertex error in Sigma_c, boxes 24 and 36 | rate 3.00, 7.0e-7 at 24 | (2.8, 3.2), below 1e-5 |
 | 12. lambda^2, lambda^3 against the oracle (dynamic, static) | below 1.4e-13 absolute | 1e-11 |
 | 13. compressed search: sums within window / 2, roots, Z against the whole list, fall back | 1.1e-16 Ha, 5.6e-17 Ha, 2.2e-16, 3 of 3 | 1e-12, 1e-12, 1e-12, all |
+| 13. the same with 500 far complex pairs: points of the compressed search, root and Z against the whole list | 571 (2060 in the whole list), 0, 0 | fewer than the 1000 poles, 1e-12, 1e-12 |
 | 12. lambda^4 against the oracle | 1.1e-3 to 1.9e-2 absolute | above 1e-4 |
+| 15. HF/3-21G's 2 sigma level at 42.28 eV: root and Z, the house rule's | 40.79 eV, 0.857, 27.14 eV, 0.867 | nearer the level, both Z in [0.5, 1] |
+| 15. H2O/3-21G's second empty level at -32.45 eV: root and Z, the house rule's | -31.23 eV, 1.172, -29.04 eV, 0.144 | Z in (1, 2], below 0.5 |
+| 15. both rows: the equation at both roots, Z against the difference | 2.8e-13 Ha, 9.3e-11 | 1e-12 Ha, 1e-9 |
+| 14. LiH with Omega_S moved to within 3e-7, 1e-8 and 2e-9 Ha of Omega_V + Omega_T: roots and Z against the line through +-1e-5 Ha, closer than 1e-9 Ha refused | 5.9e-13, 1.1e-11, 5.0e-10 | 2e-9 |
 
 Run: python tests/test_hedin_closed_forms_cycle2.py, or under pytest.
 """
@@ -102,6 +112,8 @@ from pyscf import ao2mo, gto, scf
 from scipy.integrate import quad_vec
 from scipy.optimize import brentq
 from test_hedin_cycles_matsubara import check
+from src.Base.numerics.constants import (CLOSED_FORMS_TRIPLE_GAP, CLOSED_FORMS_Z_MAX, HARTREE_TO_EV,
+                                         QP_WINDOW_Z_MIN)
 from src.Base.numerics.numerics import Numerics
 from src.CodeGeneration.diagrammatic import exact_oracle as EO
 from src.SingleReference.HedinCycles.closed_forms import Cycle1, SGILCycle2, Start
@@ -116,6 +128,7 @@ from src.Solvers.qp_equation import select_qp_root
 
 ROUNDING_TOL = 1e-12
 INTEGRAL_TOL = 1e-10
+TRIPLE_TOL = 2e-9                           # Ha and Z: rounding of residues of 3e5 Ha^2 that cancel
 Z_DIFFERENCE_TOL = 1e-9                     # a four-point difference with a step of 1e-3 of the nearest pole's distance
 RATE = (2.8, 3.2)
 H2 = ('H 0 0 0; H 0 0 1.4', 'sto-3g')
@@ -599,6 +612,53 @@ def check_oracle():
     return ok
 
 
+def check_near_triple(cases):
+    """14. The one-orbital path where a TDHF energy Omega_S lies at a small distance d from a sum Omega_V + Omega_T, as
+    happens by accident in molecules of aug-cc-pVTZ size. The two poles then carry residues of opposite sign and about
+    1 / d in size, which cancel in the sum. Omega_S of LiH's closest triple that has such residues is moved onto its
+    sum, the vectors kept. The roots and Z of all rows at three distances lie on the line through those at d = +-1e-5
+    Ha, and a distance below CLOSED_FORMS_TRIPLE_GAP is refused."""
+    class Moved(SGILCycle2):
+        triple = distance = None
+
+        def _tdhf(self):
+            super()._tdhf()
+            S, V, T = self.triple
+            self.Om = self.Om.copy()
+            self.Om[S] = self.Om[V] + self.Om[T] - self.distance
+
+    def moved(d):
+        Moved.distance = d
+        return Moved(c2.start)
+
+    def values(d):
+        c = moved(d)
+        return np.array([[r.energy, r.weight] for r in (c.quasiparticle(p)[0] for p in range(c.n))])
+
+    def largest(d):
+        c = moved(d)
+        return max(np.abs(c.sigma_c_diagonal(p)[1]).max() for p in range(c.n))
+
+    c2 = cases['LiH/STO-3G']
+    gaps = np.abs(c2.Om[:, None, None] - c2.Om[None, :, None] - c2.Om[None, None, :])
+    for k in np.argsort(gaps, axis=None):
+        Moved.triple = np.unravel_index(k, gaps.shape)
+        size = largest(1e-6)
+        if size > 100 * largest(1e-3):
+            break
+    up, down = values(1e-5), values(-1e-5)
+    errs = [np.abs(values(d) - (up + down) / 2 - (up - down) / 2e-5 * d).max() for d in (3e-7, -1e-8, 2e-9)]
+    try:
+        values(0.5 * CLOSED_FORMS_TRIPLE_GAP)
+        refused = False
+    except cycle2_module.ConfluentPoles:
+        refused = True
+    return check(size > 100 and max(errs) < TRIPLE_TOL and refused,
+                 'LiH/STO-3G with Omega_{} = Omega_{} + Omega_{} - d: roots and Z at d = 3e-7, -1e-8 and 2e-9 Ha, and '
+                 'd = 5e-10 Ha refused'.format(*Moved.triple),
+                 f'{", ".join(f"{e:.1e}" for e in errs)}, largest residue {size:.0e} Ha^2 at 1e-6 Ha')
+
+
 def check_compressed_root():
     """paired_root's compressed search (check 13) on a constructed pp element: 60 real poles within 1 Ha of zero, 11000
     between 1 and 8 Ha from it on both sides, residues of both signs, and a complex pair, at three levels.
@@ -628,9 +688,61 @@ def check_compressed_root():
         out = {}
         r = cycle2_module.paired_root(0, e_p, sig, out=out, compress=True, window=1e-3)
         fellback.append('fallback' in out and abs(r.energy - ref.energy) == 0.0)
-    return check(max(d_sum) < 1e-12 and max(d_root) < 1e-12 and max(d_z) < 1e-12 and all(compressed) and all(fellback),
-                 f'compressed search: sums {max(d_sum):.1e} Ha, roots {max(d_root):.1e} Ha, Z {max(d_z):.1e}, '
-                 f'compressed {compressed}, fallback {fellback}')
+    ok = check(max(d_sum) < 1e-12 and max(d_root) < 1e-12 and max(d_z) < 1e-12 and all(compressed) and all(fellback),
+               f'compressed search: sums {max(d_sum):.1e} Ha, roots {max(d_root):.1e} Ha, Z {max(d_z):.1e}, '
+               f'compressed {compressed}, fallback {fellback}')
+    # complex pairs near the axis and far from the level, with 1060 of the real poles
+    pairs = rng.choice([-1.0, 1.0], 500) * rng.uniform(2.5, 8.0, 500) + 1e-3j
+    r_pairs = rng.uniform(-1e-5, 1e-5, 500) + 1j * rng.uniform(-1e-5, 1e-5, 500)
+    sig = cycle2_module.PairedPoleSum(np.array([[0.0]]), np.concatenate([zr[:1060], pairs, pairs.conj()]),
+                                      np.concatenate([rr[:1060], r_pairs, r_pairs.conj()])[:, None, None],
+                                      (np.zeros(0),) * 3)
+    solver, points, out = cycle2_module.solve_qp_equation_poles, [], {}
+
+    def counted(r, z, level):
+        points.append(len(z))
+        return solver(r, z, level)
+
+    cycle2_module.solve_qp_equation_poles = counted
+    try:
+        r = cycle2_module.paired_root(0, 0.0, sig, out=out, compress=True)
+        short = len(points)
+        ref = cycle2_module.paired_root(0, 0.0, sig, compress=False)
+    finally:
+        cycle2_module.solve_qp_equation_poles = solver
+    return ok & check('compressed' in out and short == 1 and points[0] < 2 * len(pairs) < points[1]
+                      and abs(r.energy - ref.energy) < 1e-12 and abs(r.weight - ref.weight) < 1e-12,
+                      f'far complex poles near the axis: {points[0]} points in the compressed search, {points[1]} in '
+                      f'the whole one, root {abs(r.energy - ref.energy):.1e} Ha, Z {abs(r.weight - ref.weight):.1e}')
+
+
+def check_root_rule():
+    """15. SGILCycle2.quasiparticle keeps the root nearest the level with Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX],
+    since Sigma^(2) has residues of both signs, on two rows where the house rule keeps another root. Both roots solve
+    the row's equation, with Z = the slope's inverse by a difference, and z_max = 1 gives the house rule's."""
+    ok = True
+    for name, atom, p in (('HF/3-21G', 'H 0 0 0; F 0 0 0.9169', 0),
+                          ('H2O/3-21G', 'O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587', 6)):
+        mf = scf.RHF(gto.M(atom=atom, basis='3-21g', verbose=0))
+        mf.conv_tol, mf.conv_tol_grad = 1e-13, 1e-10
+        system = from_pyscf(mf.run(), name, spin_adapted=True, ncore=1)
+        c2 = SGILCycle2(Start.from_system(system, 'HF', Numerics(hedin=dict(factor_cut=1e-4))))
+        out = {}
+        root, sig = c2.quasiparticle(p, out=out)
+        level = float(c2.e[p])
+        house = cycle2_module.paired_root(p, level, sig)
+        same = c2.quasiparticle(p, z_max=1.0)[0]
+        resid = max(abs(r.energy - level - sig(np.array([r.energy + 0j]))[0, 0, 0].real) for r in (root, house))
+        d_z = max(abs(r.weight - z_difference(sig, r.energy)) for r in (root, house))
+        two_good = QP_WINDOW_Z_MIN <= min(root.weight, house.weight) and house.weight <= 1.0
+        above_one = 1.0 < root.weight <= CLOSED_FORMS_Z_MAX and house.weight < QP_WINDOW_Z_MIN
+        ok &= check((two_good if p == 0 else above_one) and out.get('quasiparticle') and same.energy == house.energy
+                    and abs(root.energy - level) < abs(house.energy - level) and resid < ROUNDING_TOL
+                    and d_z < Z_DIFFERENCE_TOL,
+                    f'{name} orbital {p}, level {-HARTREE_TO_EV * level:.2f} eV: the root at '
+                    f'{-HARTREE_TO_EV * root.energy:.2f} eV, Z {root.weight:.3f}, not the house rule\'s at '
+                    f'{-HARTREE_TO_EV * house.energy:.2f} eV, Z {house.weight:.3f}', f'{resid:.1e} Ha, {d_z:.1e}')
+    return ok
 
 
 def run():
@@ -651,7 +763,9 @@ def run():
     ok &= check_diagonal(cases)
     ok &= check_paired_root()
     ok &= check_compressed_root()
-    for f in (check_complex_line, check_spin, check_backend_vertex, check_backend_density, check_oracle):
+    ok &= check_near_triple(cases)
+    for f in (check_root_rule, check_complex_line, check_spin, check_backend_vertex, check_backend_density,
+              check_oracle):
         print(f.__name__)
         ok &= f()
     print(f'{time.time() - t0:.1f} s')

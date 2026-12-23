@@ -185,10 +185,11 @@ class IrrepPoles:
         first = self._pairs(E, R)                                   # the first of each conjugate pair, Im E > 0
         self.cx = np.stack([first, first + 1], axis=1).ravel()
         self.R_im = np.empty((len(R), len(self.cx)))
-        self.R_im[:, ::2], self.R_im[:, 1::2] = R[:, first + 1], -R[:, first + 1]
-        R[:, first + 1] = R[:, first]
         self.LT_im = np.empty((len(self.cx), len(R)))
-        self.LT_im[::2], self.LT_im[1::2] = -LT[first + 1] / 2, LT[first + 1] / 2
+        if len(first):
+            self.R_im[:, ::2], self.R_im[:, 1::2] = R[:, first + 1], -R[:, first + 1]
+            R[:, first + 1] = R[:, first]
+            self.LT_im[::2], self.LT_im[1::2] = -LT[first + 1] / 2, LT[first + 1] / 2
         LT[first] /= 2
         LT[first + 1] = LT[first]
         self._place = np.full(len(E), -1)
@@ -229,7 +230,8 @@ class IrrepPoles:
         reach = bright | (left > CLOSED_FORMS_RANK_TOL * left.max())
         run = np.where(reach, np.where(E.real < mu, 0, 1), 2)
         order = np.lexsort((E.real, run))
-        return E[order], R[:, order], LT[order], np.stack([run, bright])[:, order]
+        # in row order, as the shared arrays of forked workers are, so that BLAS does the same arithmetic either way
+        return E[order], np.ascontiguousarray(R[:, order]), LT[order], np.stack([run, bright])[:, order]
 
     def _complex(self, ms):
         """The places in ms (a slice or an index array) of the poles of cx, and theirs in cx."""

@@ -83,8 +83,9 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COM
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
                                          CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
-                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_CELL,
-                                         CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SCAN_INTERVALS, CLOSED_FORMS_SCAN_NODES,
+                                         CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_MAX,
+                                         CLOSED_FORMS_SCAN_CELL, CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SCAN_INTERVALS,
+                                         CLOSED_FORMS_SCAN_NODES, CLOSED_FORMS_TRIPLE_GAP, CLOSED_FORMS_Z_MAX,
                                          HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
@@ -98,15 +99,16 @@ from src.Solvers.qp_equation import select_qp_root, solve_qp_equation_poles
 
 
 class ConfluentPoles(ValueError):
-    """Two poles of one of the derivation's partial fractions lie within CLOSED_FORMS_CONFLUENT_GAP."""
+    """Two poles of one of the derivation's partial fractions lie closer than the path carries (`gap_check`)."""
 
 
-def gap_check(gaps, what):
-    """Raise ConfluentPoles when two poles of a partial fraction lie closer than CLOSED_FORMS_CONFLUENT_GAP: gaps holds
-    their distances (Ha) and what names the pair in the message. SG-Gamma/W's cycle 2 (sg_gw_cycle2) makes the same
-    check."""
+def gap_check(gaps, what, least=None):
+    """Raise ConfluentPoles when two poles of a partial fraction lie closer than `least` (CLOSED_FORMS_CONFLUENT_GAP by
+    default): gaps holds their distances (Ha) and what names the pair in the message. SG-Gamma/W's cycle 2
+    (sg_gw_cycle2) makes the same check."""
     gaps = np.asarray(gaps)
-    if gaps.size and np.abs(gaps).min() < CLOSED_FORMS_CONFLUENT_GAP:
+    least = CLOSED_FORMS_CONFLUENT_GAP if least is None else least
+    if gaps.size and np.abs(gaps).min() < least:
         raise ConfluentPoles(f'{what}: two poles {np.abs(gaps).min():.2e} Ha apart (confluent case, not carried)')
 
 
@@ -422,10 +424,11 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     (`SGILCycle2.sigma_diagonal`). out (a dict) receives the branch: 'plain', 'local' or 'scan'.
 
     Pair terms. A pair term A / ((w - a)(w - b)) with both poles real goes in as its partial fractions, A / (a - b) at a
-    and -A / (a - b) at b, where these stay within the largest simple residue. Its poles then join the simple poles
-    they coincide with (a pole of F1 and a satellite of F3), and the list is the full residue path's pp element. A
-    stiffer pair, or one with a complex pole, stays whole in the smooth part below. On the panel every pair is of the
-    first kind (PH3/6-31G's largest |A / (a - b)|, 1.1e-3 Ha^2, is about 1 % of its largest residue).
+    and -A / (a - b) at b, where these stay within the largest simple residue, which counts as
+    CLOSED_FORMS_RESIDUE_MAX at most. Its poles then join the simple poles they coincide with (a pole of F1 and a
+    satellite of F3), and the list is the full residue path's pp element. A stiffer pair, or one with a complex pole,
+    stays whole in the smooth part below. On the panel every pair is of the first kind (PH3/6-31G's largest
+    |A / (a - b)|, 1.1e-3 Ha^2, is about 1 % of its largest residue).
 
     The list goes through `realaxis.diagonal` (poles closer than CLOSED_FORMS_POLE_MERGE merged, rounding residues
     dropped). A pole whose imaginary part exceeds half CLOSED_FORMS_POLE_MERGE is complex: its conjugate was not merged
@@ -453,19 +456,21 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     all raises RuntimeError. Root.complex_poles lists the complex poles beside a finite root.
 
     Compression. With more than CLOSED_FORMS_COMPRESS_MIN real poles (compress=None), or always (compress=True), the
-    search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of it kept exact. Its
-    root, if it lies within window / 2 of the level, is polished by Newton's method on the whole equation inside its
-    interval between the whole list's real poles and singular points, and kept when the polish moves it by at most
-    CLOSED_FORMS_COMPRESS_TOL with Z in (0, z_max]. Otherwise the search runs again on the whole list. out receives
+    search above runs on `compress_far`'s list about the level, the poles within `window` (Ha) of it kept exact. The
+    complex poles near the axis enter its starting value the same way, and only those within the window bound its
+    intervals, while the equation keeps them all. Its root, if it lies within window / 2 of the level, is polished by
+    Newton's method on the whole equation inside its interval between the whole list's real poles and singular points,
+    and kept when the polish moves it by at most CLOSED_FORMS_COMPRESS_TOL with Z in (0, z_max]. Otherwise the search
+    runs again on the whole list. out receives
     'compressed' (the numbers of real poles before and after) or 'fallback' (why the whole list was searched).
     compress=False searches the whole list at once.
 
     Weights above one. z_max = 1, the default, is the house rule above (`quasiparticle_weight`), which presumes a
     self-energy with positive residues. There the weights of the roots are positive and add up to one, so none exceeds
-    one and at most one exceeds a half. With negative residues (cycle 1's and CB-B2's self-energies, whose two ends
-    differ) weights can be negative too, and neither holds: the quasiparticle root can have Z > 1, which the house rule
-    rejects, and a near-tangency of F can put a second root of any large Z far from the level. With z_max > 1
-    (CLOSED_FORMS_Z_MAX for these two) the root kept is therefore the one nearest the level among the good ones, those
+    one and at most one exceeds a half. With negative residues (cycle 1's, SG-I/L's and CB-B2's self-energies, whose two
+    ends differ) weights can be negative too, and neither holds: the quasiparticle root can have Z > 1, which the house
+    rule rejects, and a near-tangency of F can put a second root of any large Z far from the level. With z_max > 1
+    (CLOSED_FORMS_Z_MAX for these three) the root kept is therefore the one nearest the level among the good ones, those
     with Z in [QP_WINDOW_Z_MIN, z_max]: the house rule's root and every root within HEDIN_QP_WINDOW of the level
     (`_good_roots`). A house rule's root that stays is kept bit for bit. Without a good root it stays too, a satellite
     or, where no root has Z in (0, 1], the root nearest the level whatever its Z, and the row has no quasiparticle on
@@ -484,7 +489,7 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     real_ends = ((np.abs(pa.imag) <= CLOSED_FORMS_REAL_TOL) & (np.abs(pb.imag) <= CLOSED_FORMS_REAL_TOL)
                  & (pa != pb))
     R = np.divide(pA, pa - pb, out=np.zeros_like(pA), where=real_ends)
-    mild = real_ends & (np.abs(R) <= np.abs(r0).max(initial=0.0))
+    mild = real_ends & (np.abs(R) <= min(np.abs(r0).max(initial=0.0), CLOSED_FORMS_RESIDUE_MAX))
     whole = PoleSum(np.array([[s0]]), np.concatenate([z0, pa[mild], pb[mild]]),
                     np.concatenate([r0, R[mild], -R[mild]])[:, None, None])
     s0, z, r = diagonal(whole, 0)
@@ -519,8 +524,9 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
         out['others'] = found + ([(w, Z)] if np.isfinite(w) and not good and kept[0] != w else [])
         return kept + (branch if kept[0] == w or not np.isfinite(kept[0]) else 'scan',)
 
-    def search(zs, rs):
-        """(w, Z, branch) on the real poles zs with residues rs, the smooth part whole."""
+    def search(zs, rs, extra_z, extra_r, singular):
+        """(w, Z, branch) on the real poles zs with residues rs, the smooth part whole. Its poles near the axis enter
+        the starting value as real poles extra_z with residues extra_r, and the points singular bound the intervals."""
         eq, points = _AxisEquation(level, zs, rs, zc, rc, (sa, sb, sA)), np.concatenate([zs, singular])
         if not smooth:
             w, Z = solve_qp_equation_poles(rs, zs, level)
@@ -547,10 +553,12 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     got = None
     if (len(zr) > CLOSED_FORMS_COMPRESS_MIN) if compress is None else bool(compress):
         zr_c, rr_c = compress_far(zr, rr, level, window)
+        near_axis = (*compress_far(extra_z, extra_r, level, window),
+                     singular[np.abs(singular - level) <= window])
         why = 'nothing to compress'
         if len(zr_c) < len(zr):
             try:
-                wc, Zc, branch = search(zr_c, rr_c)
+                wc, Zc, branch = search(zr_c, rr_c, *near_axis)
             except (RuntimeError, ConfluentPoles) as err:
                 wc, why = float('nan'), f'the compressed search failed: {err}'
             if np.isfinite(wc) and abs(wc - level) <= 0.5 * window:
@@ -568,7 +576,7 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
                 why = 'the compressed search found no root'
         if got is None:
             out['fallback'] = why
-    w, Z, out['branch'] = got if got is not None else search(zr, rr)
+    w, Z, out['branch'] = got if got is not None else search(zr, rr, extra_z, extra_r, singular)
     if z_max > 1.0:
         out['z_above_one'] = bool(np.isfinite(Z) and Z > 1.0)
         out['quasiparticle'] = bool(QP_WINDOW_Z_MIN <= Z <= z_max)
@@ -1272,7 +1280,9 @@ class SGILCycle2:
         sigma_c's pp element, except where a pole E_m - w_nu lies within CLOSED_FORMS_CONFLUENT_GAP of a satellite
         D_k: sigma_c refuses that pair, and this path keeps it whole as a pair term A / ((z - a)(z - b)), a = E_m -
         w_nu and b = D_k, out of both pole families. On the panel such pairs are accidental coincidences in the
-        satellite region (H2O/6-31G: 9.4e-7 Ha apart at +117 eV).
+        satellite region (H2O/6-31G: 9.4e-7 Ha apart at +117 eV). A pole at Omega_S and one at Omega_V + Omega_T stay
+        two poles down to CLOSED_FORMS_TRIPLE_GAP, where sigma_c refuses them at CLOSED_FORMS_CONFLUENT_GAP: in
+        aug-cc-pVTZ about one triple a molecule lies within the latter by accident.
 
         Irreps (lever L4, point_group). With h(p) the irrep of p, a pole m of the irrep h(m) meets the ends t of that
         irrep alone, and every row L_m^T H that enters has its columns in the irrep h(p). So the pole at +-Omega_S takes
@@ -1406,7 +1416,7 @@ class SGILCycle2:
             a = Om[sym.excs[hT]][:, None] + Om[sym.excs[hT ^ hS]][None, :]          # [T, V]
             if len(S) and a.size:
                 below, above = a[None] - Om[S][:, None, None], a[None] + Om[S][:, None, None]     # [S, T, V]
-                gap_check(below, 'Omega_S against Omega_V + Omega_T')
+                gap_check(below, 'Omega_S against Omega_V + Omega_T', CLOSED_FORMS_TRIPLE_GAP)
                 plus, minus = cp[np.ix_(ts, S)], cm[np.ix_(ts, S)]
                 (Pm_p, Pm_m), (Pt_p, Pt_m) = Pu[hS, hT]
                 Pm = Pm + np.tensordot(plus, Pm_p / below, 1) - np.tensordot(minus, Pm_m / above, 1)
@@ -1491,12 +1501,15 @@ class SGILCycle2:
         pos, res, pairs = self.sigma_c_diagonal(p)
         return PairedPoleSum(np.array([[self.sigma_hf_change(hermitian)[p, p]]]), pos, res[:, None, None], pairs)
 
-    def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None):
+    def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, z_max=CLOSED_FORMS_Z_MAX):
         """(Root, sigma): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w) by `paired_root` and the 1 x 1
-        PairedPoleSum it was taken on. scan=True goes to paired_root's scan at once (a check of the scan), out (a
-        dict) receives the branch taken, and compress is paired_root's (None: by the number of real poles)."""
+        PairedPoleSum it was taken on. The root kept is the one nearest the level with Z in [QP_WINDOW_Z_MIN, z_max],
+        since Sigma^(2) has residues of both signs (CH2O's fourth level in 6-31G has Z = 1.05). Where there is none it
+        is a satellite, and out['quasiparticle'] is False. scan=True goes to paired_root's scan at once (a check of the
+        scan), out (a dict) receives the branch taken, and compress is paired_root's (None: by the number of real
+        poles)."""
         sig = self.sigma_diagonal(p, hermitian)
-        return paired_root(p, float(self.e[p]), sig, scan, out, compress), sig
+        return paired_root(p, float(self.e[p]), sig, scan, out, compress, z_max=z_max), sig
 
     # ---------------------------------------------------------------------------- the density response
     def _bubble_parts(self):
