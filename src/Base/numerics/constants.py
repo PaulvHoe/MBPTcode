@@ -4450,7 +4450,8 @@ HEDIN_DIAGNOSTICS_MAX_N = 40
 # systems it was set on (cycle 1 of H2/STO-3G and He/cc-pVDZ, cycle 2 of H2/6-31G from (HF)) and flagged ones 0.07
 # to 0.93 (cycle 2 on H2/STO-3G). On the IP benchmark's panel (2026-12-01) it fires on about half the rows the
 # quasiparticle rule keeps, cycle 1's included (18 of its 49 rows), and on Ar/6-31G it comes and goes with beta, so it
-# marks the fit as much as the vertex. It is reported, not used to leave rows out. HEDIN_QP_STABILITY_TOL (Ha):
+# marks the fit as much as the vertex. It is reported, not used to leave rows out. HEDIN_QP_WINDOW is also how far from
+# the level a root with Z up to CLOSED_FORMS_Z_MAX may lie to count as the quasiparticle. HEDIN_QP_STABILITY_TOL (Ha):
 # a root that moves by more when the fit keeps the lowest half of its points, or a fit without a root, raises
 # 'hedin_qp_unstable': stable roots move by 0 (cycle 1) to 5e-6 Ha (cycle 2 on H2/STO-3G and H2/6-31G), an
 # unstable one by 4.1e-4 (H2/STO-3G from (H), SG-I/L's HOMO). Measured 2026-11-27 with the Thiele-Pade fit.
@@ -4785,18 +4786,20 @@ CLOSED_FORMS_ON_POLE = 1e-12
 # CLOSED_FORMS_Z_MAX: the largest weight Z = 1/F'(w) that a one-orbital root of the closed forms may carry
 # (`sg_il_cycle2.paired_root` with z_max): cycle 1's (`realaxis.qp_root`, and `cb_b2_cycle2.cycle1_levels` for CB-B2),
 # SG-I/L's (`SGILCycle2.quasiparticle`), SG-Gamma/W's from its pole list (`SGGWCycle2.quasiparticles`) and CB-B2's
-# (`CBB2Cycle2.quasiparticle`), all since 2026-12-23. These self-energies have negative residues, since the two ends of
-# their terms differ, so the quasiparticle root can lie at Z > 1, where the house rule (`quasiparticle_weight`, the
-# largest Z in (0, 1]) rejects it for a satellite. On the IP panel (ADA job 1004883, 2026-12-21) six rows of NaF and LiF
-# lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to 0.106, 17 to 21 eV away, and cycle 1's level of CH2O's 1b2
-# orbital in aug-cc-pVTZ lost one at Z 1.146 to one at Z 0.102, 4.2 eV away (2026-12-22). The root kept is the one
-# nearest the level among those with Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX]. Nearest and not largest, because F can
-# nearly touch zero anywhere on the axis: two roots of opposite weights, which grow without bound as the two meet. The
-# largest Z up to one fails the same way: HF/3-21G's 2 sigma level at 42.28 eV has roots at 40.79 eV (Z 0.857) and 27.14
-# eV (Z 0.867 with factor_cut 1e-4 and 0.799 without a cut, so the cut alone moved SG-I/L's row by 13.7 eV). The largest
-# Z above one gave up LiCl/6-31G's quasiparticle at Z 0.935 for one of two such roots at Z 1.244 and -1.228, 0.46 Ha
-# below the level (ADA job 1005850, 2026-12-22). The cap keeps out the closest pairs. 2 is a choice: twice the largest
-# weight of a positive self-energy, and above every quasiparticle weight on the panel.
+# (`CBB2Cycle2.quasiparticle`), all since 2026-12-23. The backend's continued self-energies follow the same rule with
+# the same limit since that day (`matsubara.quasiparticles`), so that the two can be compared root by root. These
+# self-energies have negative residues, since the two ends of their terms differ, so the quasiparticle root can lie at Z
+# > 1, where the house rule (`quasiparticle_weight`, the largest Z in (0, 1]) rejects it for a satellite. On the IP
+# panel (ADA job 1004883, 2026-12-21) six rows of NaF and LiF lost roots at Z 1.012 to 1.205 to satellites at Z 0.022 to
+# 0.106, 17 to 21 eV away, and cycle 1's level of CH2O's 1b2 orbital in aug-cc-pVTZ lost one at Z 1.146 to one at Z
+# 0.102, 4.2 eV away (2026-12-22). The root kept is the one nearest the level among those with Z in [QP_WINDOW_Z_MIN,
+# CLOSED_FORMS_Z_MAX]. Nearest and not largest, because F can nearly touch zero anywhere on the axis: two roots of
+# opposite weights, which grow without bound as the two meet. The largest Z up to one fails the same way: HF/3-21G's 2
+# sigma level at 42.28 eV has roots at 40.79 eV (Z 0.857) and 27.14 eV (Z 0.867 with factor_cut 1e-4 and 0.799 without a
+# cut, so the cut alone moved SG-I/L's row by 13.7 eV). The largest Z above one gave up LiCl/6-31G's quasiparticle at Z
+# 0.935 for one of two such roots at Z 1.244 and -1.228, 0.46 Ha below the level (ADA job 1005850, 2026-12-22). The cap
+# keeps out the closest pairs. 2 is a choice: twice the largest weight of a positive self-energy, and above every
+# quasiparticle weight on the panel.
 CLOSED_FORMS_Z_MAX = 2.0
 # CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_NODES and
 # CLOSED_FORMS_COMPRESS_TOL: the one-orbital quasiparticle root (`sg_il_cycle2.paired_root`) of a self-energy with more

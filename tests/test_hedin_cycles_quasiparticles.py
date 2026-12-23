@@ -9,8 +9,9 @@ milestone 3, fast).
    with the self-energy's on the axis, 2.1e-4, 2.9e-5 and 3.8e-6 for 128, 256 and 512 points), with the same
    weight to 1e-3 and no flag.
 2. The flags on a known self-energy: one pole of positive weight gives the root of w = a + r / (w - P) to 1e-8
-   and no flag, a pole of negative weight near the root raises 'hedin_qp_negative_weight' (and the root solver's
-   'z_outside', recorded beside it), a half fit whose root moves past the bar raises 'hedin_qp_unstable' (the fit on
+   and no flag, a pole of negative weight near the root raises 'hedin_qp_negative_weight' alone and its root at Z 1.17
+   is a quasiparticle (by the house rule, z_max = 1, it is none, with 'z_outside' beside that flag), a half fit whose
+   root moves past the bar raises 'hedin_qp_unstable' (the fit on
    the lowest half of the points made to see the one pole 0.05 Ha away: a one-pole self-energy is continued exactly
    from any number of points on any machine, so the decision is tested without the continuation's rounding: its
    root moves by 5.3e-3 Ha, 53 times the bar), and a
@@ -29,6 +30,16 @@ milestone 3, fast).
    last bit (review of 2026-12-09, finding A6). The flags are reported, not asserted, since cycle 2's are the self-
    energy's. An unknown fit, and a grid of 3 Matsubara points with nu > 0 (the half fit would hold one point, and the
    AAA needs two), are refused.
+   The root rule (since 2026-12-23 the closed forms', z_max = CLOSED_FORMS_Z_MAX = 2) on six self-energies of one to
+   three poles whose real roots are known as eigenvalues of a small matrix. Kept is a root at Z 1.11 beside the level
+   and not the satellite at Z 0.008 that the house rule takes, and of two good roots the one nearer the level with its
+   static part (Z 0.70), not the one of larger Z (0.91) nor the one nearer the bare level. A good root of the house rule
+   1.24 Ha from the level stays. Without a good root (three roots of Z 0.28 to 0.39, one of Z 0.45 beside one of Z 1.16
+   that lies 1.44 Ha from the level, or two next to a tangency with Z 8 and -7) the house rule's root stays, is no
+   quasiparticle, and only the Z of 8 raises 'z_outside'. The first is made with both fits. Then 24 random
+   self-energies of two to four poles of either sign, eight of them with two good roots, against the closed forms'
+   search on the same poles (`qp_root`): the same verdict on every one, and where there is a quasiparticle the same
+   root to 1e-6 Ha (measured 3e-9 Ha) and the same good roots listed beside it.
    top_occupied names one orbital per distinct occupied level, highest first, as the FCI vertex split does:
    the 2p and 2s levels of Ne/6-31G in both spin forms, the one level of H2/STO-3G, and the levels -1.0, -0.50015,
    -0.50008 and -0.5 Ha as the split's default_orbitals names them (the three close ones chain into one level, which
@@ -63,9 +74,10 @@ from pyscf import gto, scf
 from test_hedin_cycles_matsubara import check
 from src.SingleReference.BSE.second_order_qp import cycle_self_energy
 from src.SingleReference.HedinCycles import run_cycles
+from src.SingleReference.HedinCycles.closed_forms import PoleSum, qp_root
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend, SelfEnergy
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
-from src.Base.numerics.constants import AAA_RTOL, HEDIN_QP_STABILITY_TOL
+from src.Base.numerics.constants import AAA_RTOL, CLOSED_FORMS_Z_MAX, HEDIN_QP_STABILITY_TOL, QP_WINDOW_Z_MIN
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.grids.analytic_continuation import AAAFit, PadeFit
 from src.SingleReference.HedinCycles.matsubara import quasiparticles as qp_module
@@ -139,9 +151,13 @@ def check_flags():
         ok = check(abs(q.energy - w) < 1e-8 and not q.flags and q.quasiparticle,
                    'one pole of positive weight: the exact root, no flag', f'{q.energy - w:.1e} Ha, Z {q.weight:.4f} '
                    f'against {Z:.4f}')
-        q = quasiparticle(alg, synthetic(alg, p, -0.02, a - 0.3), 1, p)
-        ok &= check('hedin_qp_negative_weight' in names(q), 'a pole of negative weight near the root is flagged',
-                    f'{names(q)}')
+        line = synthetic(alg, p, -0.01, a - 0.3)
+        q, house = quasiparticle(alg, line, 1, p), quasiparticle(alg, line, 1, p, z_max=1.0)
+        ok &= check(names(q) == ['hedin_qp_negative_weight'] and q.quasiparticle and q.weight > 1.0
+                    and names(house) == ['hedin_qp_negative_weight', 'z_outside'] and not house.quasiparticle,
+                    'a pole of negative weight near the root is flagged, and its root at Z above one is a '
+                    'quasiparticle, though not by the house rule', f'Z {q.weight:.3f}, {names(q)}, house rule '
+                    f'{names(house)}')
         # the stability decision itself: the fit on the lowest half of the points sees the pole 0.05 Ha away, so its
         # root moves far past the bar, on any machine (one pole is continued exactly from any number of points)
         moved = synthetic(alg, p, 0.05, a - 0.55)
@@ -215,6 +231,96 @@ def check_continuation_option():
     return ok
 
 
+def real_roots(residues, poles):
+    """The real roots x of x = sum_k r_k / (x - P_k), ascending, and their weights 1 / (1 + sum_k r_k / (x - P_k)^2):
+    the real eigenvalues of [[0, r], [1, diag(P)]]. Then the eigenvalues off the axis."""
+    r, P = np.asarray(residues, dtype=float), np.asarray(poles, dtype=float)
+    M = np.diag(np.concatenate([[0.0], P]))
+    M[0, 1:], M[1:, 0] = r, 1.0
+    x = np.linalg.eigvals(M)
+    on = np.abs(x.imag) < 1e-9
+    w = np.sort(x[on].real)
+    return w, 1.0 / (1.0 + (r / (w[:, None] - P) ** 2).sum(axis=1)), x[~on]
+
+
+#: (what is kept, the residues r_k in Ha^2 and the poles P_k in Ha from the level a = e_p + static, the static part, the
+#: root kept, whether it is a quasiparticle, the roots listed beside it, the house rule's root and its verdict), the
+#: roots from a too
+RULE = (('a root at Z above one beside the level, not a satellite', (-1e-3, 5e-3), (0.1, 0.8), 0.0,
+         0.004, True, [0.806], 0.806, False),
+        ('the nearer of two good roots, not the one of larger Z', (0.005, 0.034, -0.033), (0.08, 0.24, 0.58), -0.2,
+         -0.085, True, [0.409], 0.409, True),
+        ('a good root of the house rule farther than 1 Ha', (4.0,), (-2.0,), 0.0, 1.236, True, [], 1.236, True),
+        ('no good root, the largest Z below a half', (0.04, 0.04), (-0.2, 0.25), 0.0, 0.015, False, [], 0.015, False),
+        ('no good root, the one at Z above one farther than 1 Ha', (-0.32, 1.56), (-2.1, 0.2), 0.0,
+         1.311, False, [], 1.311, False),
+        ('no good root, Z of 8 next to a tangency', (-0.0224,), (-0.3,), 0.0, -0.14, False, [], -0.14, False))
+
+
+def check_root_rule():
+    mol = molecule('H 0 0 0; H 0 0 0.74', 'sto-3g', 'H2/STO-3G')
+    ok = True
+    for kind, cases in (('aaa', RULE), ('pade', RULE[:1])):
+        alg = MatsubaraBackend(mol, 'HF', Numerics(hedin={'qp_continuation': kind}))
+        p = alg.start.nocc - 1
+        for what, r, P, static, kept, verdict, beside, by_house, house_verdict in cases:
+            a, (x, Z, _) = float(alg.e[p]) + static, real_roots(r, P)
+            line = synthetic(alg, p, r, a + np.array(P), static)
+            q, house = quasiparticle(alg, line, 1, p), quasiparticle(alg, line, 1, p, z_max=1.0)
+            k, h = (int(np.argmin(np.abs(x - y))) for y in (kept, by_house))
+            near = [int(np.argmin(np.abs(x - y))) for y in beside]
+            err = max(abs(q.energy - a - x[k]), abs(house.energy - a - x[h]), abs(q.weight / Z[k] - 1) / 1e3,
+                      *(abs(w - a - x[j]) for (w, _), j in zip(q.others, near)))
+            flags = {'z_outside', 'no_root', 'hedin_qp_unstable'}
+            ok &= check(err < 1e-6 and (q.quasiparticle, house.quasiparticle) == (verdict, house_verdict)
+                        and len(q.others) == len(beside) and house.others == []
+                        and flags & set(names(q)) == ({'z_outside'} if Z[k] > CLOSED_FORMS_Z_MAX else set())
+                        and (k != h or (q.energy, q.weight) == (house.energy, house.weight)),
+                        f'{kind}: {what}', f'{x[k]:+.3f} Ha at Z {Z[k]:.3f}, house rule {x[h]:+.3f} at {Z[h]:.3f}, '
+                        f'off by {err:.0e}, flags {names(q) or "none"}')
+    return ok & check_rule_against_closed_forms(MatsubaraBackend(mol, 'HF'))
+
+
+def check_rule_against_closed_forms(alg, count=24):
+    """The rule against the closed forms' `qp_root` on `count` random self-energies of two to four poles of either sign
+    within 1.5 Ha of the level, every third with two good roots within 1 Ha of it. Drawn again: one whose roots lie so
+    close to a border of the rule (a weight of 0.5, 1 or 2, a distance of 1 Ha, two good roots at one distance, a
+    tangency) that rounding decides."""
+    p, rng, e_p = alg.start.nocc - 1, np.random.default_rng(5), float(alg.e[alg.start.nocc - 1])
+    worst, wrong, seen = 0.0, [], {'Z above one': 0, 'not the house rule\'s': 0, 'two good': 0, 'none': 0}
+    for case in range(count):
+        while True:
+            n = int(rng.integers(2, 5))
+            P, static = np.sort(rng.uniform(-1.5, 1.5, n)), float(rng.uniform(-0.1, 0.1))
+            r = rng.choice([-1.0, 1.0], n) * 10.0 ** rng.uniform(-3.0, -1.0, n)
+            x, Z, off = real_roots(r, P)
+            far = np.sort(np.abs(x[(Z > 0.45) & (Z < 2.1)]))
+            gaps = [np.diff(P).min(), np.diff(x).min(initial=1.0), np.diff(far).min(initial=1.0),
+                    np.abs(off.imag).min(initial=1.0), np.abs(np.abs(x) - 1.0).min(initial=1.0),
+                    np.abs(Z[:, None] - [QP_WINDOW_Z_MIN, 1.0, CLOSED_FORMS_Z_MAX]).min(initial=1.0)]
+            good = (Z >= QP_WINDOW_Z_MIN) & (Z <= CLOSED_FORMS_Z_MAX) & (np.abs(x) < 1.0)
+            if min(gaps) > 0.02 and (case % 3 or np.count_nonzero(good) > 1):
+                break
+        a, note = e_p + static, {}
+        q = quasiparticle(alg, synthetic(alg, p, r, a + P, static), 1, p)
+        ref = qp_root(SimpleNamespace(e=np.array([e_p])),
+                      PoleSum(np.array([[static]]), a + P, r[:, None, None]), 0, out=note)
+        mine, theirs = ([w for w, z in pairs if QP_WINDOW_Z_MIN <= z <= CLOSED_FORMS_Z_MAX]
+                        for pairs in (q.others, note['others']))
+        same = q.quasiparticle == note['quasiparticle'] and len(mine) == len(theirs)
+        if same and q.quasiparticle:
+            worst = max(worst, abs(q.energy - ref.energy), *(abs(b - c) for b, c in zip(mine, theirs)))
+            valid = np.where((Z > 0.0) & (Z <= 1.0), Z, 0.0)
+            seen['Z above one'] += int(q.weight > 1.0)
+            seen["not the house rule's"] += int(abs(x[int(np.argmax(valid))] + a - q.energy) > 1e-3)
+            seen['two good'] += int(len(mine) > 0)
+        seen['none'] += int(not q.quasiparticle)
+        wrong += [] if same else [case]
+    return check(not wrong and worst < 1e-6 and min(seen.values()) > 0,
+                 f'{count} random self-energies: the closed forms\' search keeps the same quasiparticles',
+                 f'off by {worst:.0e} Ha at most, cases {seen}, disagreements {wrong or "none"}')
+
+
 def check_top_occupied():
     """The levels the FCI vertex split names (the HOMO and the next lower level): one orbital per distinct level,
     in both spin forms."""
@@ -273,7 +379,9 @@ def run():
     ok &= check_flags()
     print('\n-- 2a. the choice of the fit')
     ok &= check_continuation_option()
-    print('\n-- 2b. the occupied levels of the FCI split')
+    print('\n-- 2b. the root rule')
+    ok &= check_root_rule()
+    print('\n-- 2c. the occupied levels of the FCI split')
     ok &= check_top_occupied()
     print('\n-- 3. cycle 2 against exact diagonalization')
     report_cycle_two()

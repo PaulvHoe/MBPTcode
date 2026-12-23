@@ -1630,11 +1630,15 @@ BSE, its modulus and its signed lowest eigenvalue, the smaller of the singlet an
 refusals (an odd electron count in spatial orbitals, a spin other than the integer 1 or 2, occupations that
 do not match a mean field's orbitals, spin adaptation of an open shell).
 
-`tests/test_hedin_cycles_quasiparticles.py` (fast, 5 s): cycle 1's quasiparticles against the house pole
+`tests/test_hedin_cycles_quasiparticles.py` (fast, 9 s): cycle 1's quasiparticles against the house pole
 sums on H2/STO-3G and He/cc-pVDZ from both starts (to 1e-4 Ha, measured 3.6e-5 at most with either fit, every
 root finite), the flags on a known self-energy (one pole of positive weight: the exact root to 1e-8 and no flag, one of
-negative weight near the root: flagged, a half fit made to see the pole 0.05 Ha away: unstable, and a pole
-that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), and the choice of the fit
+negative weight near the root: flagged, with its root at Z = 1.17 a quasiparticle, a half fit made to see the pole
+0.05 Ha away: unstable, and a pole
+that leaves no root: a non-finite energy with `'no_root'` and `'hedin_qp_unstable'`), the root rule (on six
+self-energies whose real roots are the eigenvalues of a small matrix, among them one with two good roots and one whose
+house rule's root is a satellite, and on 24 random ones against the closed forms' `qp_root`: the same verdict on all and
+the same quasiparticles to 3e-9 Ha), and the choice of the fit
 (the default gives the root of the AAA fit as ADA job 1273616 built it and `qp_continuation='pade'` that of the
 Thiele–Padé, each to the last bit of the fit built in the test, and an unknown fit and a grid of 3 Matsubara points
 with ν > 0 are refused). 31 weak poles spread
@@ -1664,9 +1668,9 @@ of a run (by default the highest occupied and lowest empty start orbital, and `t
 names one orbital for each of the highest occupied levels, neighbours closer than `QP_DEGENERACY_TOL`
 (degenerate orbitals, the two spins of a level, or a chain of such neighbours) counted as one level, as the FCI
 vertex split groups them and names the HOMO and the next lower level), each a `Quasiparticle` with its
-energy in Ha, its dimensionless weight Z, whether a finite root with Z in (`QP_WINDOW_Z_MIN`, 1] was found,
-and its flags as {'flag', 'message'} entries. In the diagonal approximation the energy of orbital p solves
-w = e_p + ΔΣ_pp(w), with e_p the start's level, ΔΣ = Σ^(n) − Σ^(0), its static part exact and its
+energy in Ha, its dimensionless weight Z, whether that root is a quasiparticle by the rule below, its flags as
+{'flag', 'message'} entries and the roots not kept (`others`). In the diagonal approximation the energy of orbital p
+solves w = e_p + ΔΣ_pp(w), with e_p the start's level, ΔΣ = Σ^(n) − Σ^(0), its static part exact and its
 frequency-dependent part continued from the lowest `Numerics.hedin.qp_pade_points` Matsubara points with ν > 0
 (`HEDIN_QP_PADE_POINTS` = 64, a name kept from the Padé for the points of either fit) by the fit
 `Numerics.hedin.qp_continuation` names. The default (`HEDIN_QP_CONTINUATION` = `'aaa'`, since 2026-12-08) is the
@@ -1680,14 +1684,26 @@ at T = 0 in [hedin-closed-forms.md](hedin-closed-forms.md)), the mean absolute e
 44 rows was 1.7 meV for the AAA and 1.8 meV for the Padé, and relative noise of 1e-14 on the values moved the
 AAA's kept roots by a median 0.004 meV (at most 0.29 meV) against the Padé's 0.008 meV (at most 0.46 meV). The
 numbers in this
-document measured before 2026-12-08, the panel's among them, come from the Thiele–Padé. The root of largest weight
-is kept (`solve_qp_equation_pole_strength`, whose `'no_root'` and `'z_outside'` are recorded with the others). Two
-checks of the chosen fit raise named flags (`HedinContinuationWarning`): `'hedin_qp_negative_weight'`, a positive
+document measured before 2026-12-08, the panel's among them, come from the Thiele–Padé.
+
+The root kept (since 2026-12-23) is the one nearest the level a_p = e_p + ΔΣ_pp^static among the good ones, those with
+Z = 1/(1 − d Re ΔΣ_pp/dw) between `QP_WINDOW_Z_MIN` = 0.5 and `CLOSED_FORMS_Z_MAX` = 2. The candidates are every root
+within `HEDIN_QP_WINDOW` = 1 Ha of a_p and the root of largest Z in (0, 1] (`solve_qp_equation_pole_strength`, the rule
+until then, whose search reaches 2 Ha). Without a good root that one stays, and the orbital has no quasiparticle. This is the closed forms' rule ([hedin-closed-forms.md](hedin-closed-forms.md)), so the two methods can
+be compared root by root. A ΔΣ_pp with negative spectral weight, which a cycle's vertex can give, may have its
+quasiparticle at Z above one (CH₂O's 1b₂ level of cycle 1 in aug-cc-pVTZ at Z = 1.146), which the older rule gives up
+for a satellite, or a second root of large Z far from the level. On the 156 rows of the benchmark's 21 molecules in
+6-31+G* (cycle 1, SG-I/L and SG-Γ/W, one row per IP) both rules keep the same root, bit for bit. In one of their half
+fits (below) the older rule took a satellite at 37.22 eV with Z = 0.017 where the root lies at 14.31 eV with Z = 1.11
+(CH₂O's second IP in SG-Γ/W with the Padé). `z_max=1` gives the older rule. No root at all raises `'no_root'`, and a
+root kept with Z outside (0, `z_max`] raises `'z_outside'`. One with Z between 0 and 0.5 has no flag of its own.
+
+Two checks of the chosen fit raise named flags (`HedinContinuationWarning`): `'hedin_qp_negative_weight'`, a positive
 Im of the continued ΔΣ_pp on w + iη near the root, as integrated weight, with η = `HEDIN_QP_ETA` = 0.01 Ha, which a
 cycle's vertex can hold and a poor fit can make, and `'hedin_qp_unstable'`, when the root moves by more than
-`HEDIN_QP_STABILITY_TOL` = 1e-4 Ha as the same kind of fit keeps the lowest half of its points, or either fit has
-no root. A grid of fewer than 4 Matsubara points with ν > 0 is refused (the half fit would hold one point, and the
-AAA needs two).
+`HEDIN_QP_STABILITY_TOL` = 1e-4 Ha as the same kind of fit keeps the lowest half of its points (the half fit, its root
+by the same rule), or either fit has no root. A grid of fewer than 4 Matsubara points with ν > 0 is refused (the half
+fit would hold one point, and the AAA needs two).
 Cycle 1 equals the house pole sums' roots (G0W0 from `'H'`, Σ_TDHF@L_TDHF from `'HF'`) to the Matsubara grid's
 own error (2.4e-6 to 3.6e-5 Ha on H2/STO-3G and He/cc-pVDZ at the defaults, with either fit). Against exact
 diagonalization on H2/STO-3G (measured 2026-12-08 with the AAA, the Padé's in brackets where it differs by more than
