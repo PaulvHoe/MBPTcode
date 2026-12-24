@@ -248,7 +248,11 @@ includes the pair terms), and `quasiparticle(p)` solves the diagonal equation w 
   good ones, and the rule's root where it was not kept. `paired_root`'s default `z_max` = 1 is the rule above.
   `realaxis.qp_root`, `SGILCycle2.quasiparticle` and `SGGWCycle2.quasiparticles` pass CLOSED_FORMS_Z_MAX = 2
   (2026-12-23). SG-Γ/W's search by route C starts from SG-I/L's root and takes the root it reaches, whatever its Z.
-  - The search (`_roots_near`) samples every interval within 1 Ha of the level, without the scan's cap.
+  - The search (`_roots_near`) samples every interval within 1 Ha of the level, without the scan's cap. Beside a
+    complex pole x ± ig the function F changes within g, and the points of a wide interval can pass over the roots
+    there. Both searches therefore split an interval wider than CLOSED_FORMS_SCAN_RATIO = 5 times g at x − g, x and
+    x + g (since 2026-12-23). Before, 42 of 10139 constructed lists with such intervals lost their quasiparticle root,
+    and none does now. 101 rows of eight molecules have the same root to the last digit.
     CLOSED_FORMS_SCAN_CELL = 256 neighbouring intervals share one short sum, the poles near the cell as they are and the
     others as a Chebyshev interpolant of degree CLOSED_FORMS_SCAN_DEGREE = 24 (exact to about 2e-14). The brackets of
     a cell are refined together, and each root is polished on the whole equation. It takes 1.8 s on one thread for
@@ -370,15 +374,36 @@ exceeds CLOSED_FORMS_DEFECTIVE_COND, and a failed span test raise ValueError. Fa
 Ω^(2)_x is a ratio of two small numbers that loses about 1e-16/|Ω^(2)_x − w_ν| of its digits. LiH/STO-3G has an
 Ω^(2)_x 1.3e-8 Ha from a pair sum Ω_V + Ω_T, and H2O/STO-3G one 1.2e-8 Ha from one.
 
-Unstable screening. Δχ(0) is a real matrix. Where one of its eigenvalues lies above 1, det(1 − Δχ(iν)) is negative at
-ν = 0 and 1 at ν → ∞, so W^(2) has a complex pole beside the imaginary axis (on it, were Δχ symmetric). The transferred
-frequency's integral, and with it the limit T → 0 of Σ^(2), exists as long as that pole's real part is not zero. But it
-stands on a screening that has passed through a divergence at zero frequency, and only temperatures far below that real
-part come near it. Both routes keep the largest eigenvalue (`static`) and raise the named flag
-`'hedin_screening_unstable'` where it exceeds 1 (`static_eigenvalue`, since 2026-12-23). BN/6-31+G\* has the eigenvalue
-1.20 and the pole 0.0014 + 0.0167i Ha. C2 has 0.66 in that basis, with a real pole at 0.0637 Ha, and CH2O/6-31+G\*, HF
-and Ne in aug-cc-pVTZ have 0.10, 0.02 and 0.01. Of 269 random four-level models 30 had such an eigenvalue, each with a
-complex pair of poles, among them all 12 with a pole w of |Re w| < 0.15 |w|.
+Unstable screening. The poles of W^(2) are the zeros of D(w) = det(1 − Δχ(w)). At weak coupling each lies close to a
+pole of Δχ, on its side of the imaginary axis. Where one has crossed the axis since, W^(2) diverged at an imaginary
+frequency (or at zero) on the way from weak coupling, and Σ^(2) is no longer the continuation of weak coupling's. The
+transferred frequency's integral, and with it the limit T → 0 of Σ^(2), exists as long as no pole lies on the axis, but
+only temperatures far below the real part of the crossed pole come near it. D tends to 1 at infinity and D(−iν) =
+D(iν)\*, so the argument principle on the right half plane gives the net number of poles that have crossed into it,
+
+    N = [arg D(0) − arg D(iν → i∞)] / π,
+
+from the turn of the phase of D over route C's nodes, for one pair irrep at a time (`crossed_poles`, since 2026-12-23).
+Route A counts the poles of W^(2) and of Δχ with a positive real part on its lists. Both keep the number (`crossed`,
+without its sign) and raise the named flag `'hedin_screening_unstable'` where it is not zero. On 490 random four-level
+models the two numbers are the same, among them models with the pole on either side. An eigenvalue of Δχ(0) above 1, the
+criterion of the first version, is a sign of a crossed pole and no more: of 1390 such models 15 have one with N = 0, and
+one has N = 2 without it. At zero alone the sign of D tells whether N is odd. BN/6-31+G\* has N = 1, with the eigenvalue
+1.20 and the pole 0.0014 + 0.0167i Ha. N is zero for C2 in 6-31+G\* and aug-cc-pVTZ (largest eigenvalues 0.66 and 0.64),
+CH2O/6-31+G\* (0.10), and N2, HF and Ne in aug-cc-pVTZ (0.10, 0.02 and 0.01).
+
+A pole beside the axis also needs a fine grid. The phase of D turns by about π within the pole's distance from the axis,
+so the largest turn between two neighbouring nodes (`SGGWContour.phase_step`, in units of π) shows a pole that the grid
+does not resolve. Above CLOSED_FORMS_CD_PHASE_STEP = 0.1 the named flag `'hedin_contour_grid_coarse'` says that Σ^(2)
+and N can be wrong. On the 490 models the default grid's Σ^(2)_pp is within 1.1e-6 Ha of route A's on the 432 below that
+bar, off by more than 1e-6 Ha on 56 of the 58 above it, and by up to 1e-3 Ha where the turn is 0.1 to 0.2.
+
+The turn misses one case. Two turns of π between the same two nodes can add up to 2π, which the nodes do not show, for
+instance those of a pole of Δχ and a pole of W^(2) on opposite sides of the axis. N is then wrong by two, and no flag is
+raised. On a grid of 35 nodes this happened for 9 of 333 made-up responses without a flag, and for none of 357 whose
+complex poles of Δχ keep 0.02 Ha or more from the axis (2026-12-24). In all nine the matrix (1 − Δχ(iν))⁻¹ showed it,
+expanded in five Legendre polynomials on each piece of the grid: on one piece the last two coefficients reached 0.05 to
+0.2 of the largest. The runs in aug-cc-pVTZ halve a piece where they exceed 0.005.
 
 Ne and Ar, where the span test fails. Ne/6-31G and Ar/6-31G with the IP panel's frozen cores (1s, and 1s to 2p) have a
 threefold TDHF multiplet of excitations from the occupied p shell to the virtual one, coupled to the angular momentum 1
@@ -512,17 +537,22 @@ group.
   operands.
 - **L2.** `SGILCycle2(start, coupling, workers)` forks `workers` processes over the pole list's 2 n_S unit poles (the
   TDHF poles w_ν = ±Ω_S, which the pole list takes one at a time), taken in CLOSED_FORMS_FORK_BLOCKS fixed blocks,
-  and over the chunks of ends of χ^(2) at one frequency (the chunks of L3). Route C (`SGGWContour(..., workers=...)`,
-  or the cycle's `workers`) forks them over its nodes, for Δχ and for each orbital's pass (`sg_il_cycle2.each_task`
-  over `processes.fork_ranges`). A worker never forks again, so χ^(2)'s chunks run in turn inside the workers of the
-  nodes, and on workers of their own at the points off the grid, which the root search takes one after another. The
-  children read R and L without copying them and write their results into shared memory, each under one BLAS thread.
-  The blocks fix the order of the sums whatever the number of workers, and each chunk of ends fills its own rows, so
-  the workers give the serial numbers bitwise where the serial run has one BLAS thread too. The serial run holds its
-  eigenvectors in row order as the shared arrays do, since some BLAS kernels round a column-ordered array differently.
+  and over the two stages of χ^(2) at one frequency, first the parts of its resolvents (next section), then the chunks
+  of ends of L3. Route C (`SGGWContour(..., workers=...)`, or the cycle's `workers`) forks them over its nodes, for Δχ
+  and for each orbital's pass, and at a point off the grid over the chunks of the re-screened ends of all irreps
+  together (`sg_il_cycle2.each_task` over `processes.fork_ranges`). The nodes and the parts are dealt out in turn, the
+  first to worker 1, the second to worker 2 and so on, since the ones that take the most time lie side by side, the
+  nodes at the smallest frequencies. A worker never forks again, so a node runs on one worker as a whole, while the
+  points off the grid, which the root search takes one after another, have all of them. The children read R and L
+  without copying them and write their results into shared memory, each under one BLAS thread. The blocks fix the order
+  of the sums whatever the number of workers, and each chunk of ends fills its own rows, so the workers give the serial
+  numbers bitwise where the serial run has one BLAS thread too. The serial run holds its eigenvectors in row order as
+  the shared arrays do, since some BLAS kernels round a column-ordered array differently.
 - **L3.** The blocks of the vertex H are built a chunk of ends at a time (the unit poles, the Coulomb ends (pt|··),
   χ^(2)'s ends Q and route C's re-screened ends) and its left products Lᵀ H taken a chunk of poles m of G^(1) at a
-  time, about `chunk_mb` MB each in each process (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The pole
+  time, about `chunk_mb` MB each in each process (the cycle's attribute, CLOSED_FORMS_CHUNK_MB by default). The ends of
+  χ^(2) and of route C are the tasks of the forked workers, so their chunks take at most CLOSED_FORMS_ENDS_MB = 8 MB
+  (since 2026-12-23). With chunks of 256 MB all ends of a pair irrep of Ne in aug-cc-pVTZ were one task. The pole
   list's part Σ_tm R_tm (−f_m) [L_mᵀ H_∞,t]_k, with H_∞,t the vertex of the Coulomb end t at infinite frequency, sums
   over the poles first, W = L diag(−f) R_nᵀ with R_n the orbital rows of R, so that each end t meets its own column of
   W alone.
@@ -633,6 +663,12 @@ unknowns of the linear system, so that no large inverse distance enters. Against
 H4, LiH and H2O/STO-3G and Ne, HF and H2O/6-31G from 1.3i down to 1e-4 i was 4e-5 without the gap, 4e-9 at 0.01 Ha,
 2e-10 at 0.03 Ha and 7e-12 at 0.1 Ha.
 
+The resolvents of one frequency, one for each occupied pole and sum, are built before the ends. Each holds the inverse
+of M(z) and the weights of the satellites, `Resolvent.PART` = 32 of them are one task, and the forked workers of L2
+share the tasks and write into shared arrays (since 2026-12-23, before that one process built them all). On six workers
+of a workstation χ^(2) of one pair irrep at one frequency takes 0.38 s for Ne in aug-cc-pVTZ and 0.36 s for HF in
+aug-cc-pVDZ, against 1.33 and 1.25 s on one, bitwise the same. Before, six workers took as long as one.
+
 **SG-Γ/W's element by route C** (`SGGWContour._closed`, `_window`). In the integral over iν the sum over m is the
 resolvent at ω + iν,
 
@@ -647,8 +683,10 @@ their subtracted poles alone. Beside a pole E_m ∓ iν of this part, at a dista
 error of E_m counts divided by d (1e-9 Ha at worst, for the 1s level of H2O with all electrons).
 
 A complex pair of poles of G^(1) has terms whose imaginary parts cancel at real arguments. In the root search, which
-reads the slope from the imaginary part at 1e-7 Ha above the axis, this leaves up to 1e-8 in Z on the systems with such
-pairs (HF, N2, CO, H2O), in this form as in the sum over eigenvectors.
+reads the slope from the imaginary part at 1e-7 Ha above the axis, this leaves about 1e-8 in Z on small systems with
+such pairs (HF, N2, CO, H2O), in this form as in the sum over eigenvectors. Two evaluations of HF's second level in
+aug-cc-pVTZ differ by 1e-7 in Z, and two of CH2O's in 6-31+G\* by 7e-8 (2026-12-23), so a comparison of Z should allow
+for 1e-6.
 
 Times on one BLAS thread of a workstation (in s, for all ends of χ^(2) at w = 0.35i and for the HOMO at one node, before
 and after):
@@ -1093,8 +1131,10 @@ from both starts:
 - L3: chunks of one end and one pole against the default ones, on the HOMO's pole list with its pair terms (13 on
   H4/STO-3G, 137 on LiH/STO-3G with two-boson ones, to 1e-16), χ^(2) (6e-15) and route C (2e-14). The pole list in 3
   fork blocks, with several unit poles in a block and a chunk, against the default 64 to 1.9e-16.
-- L2: two forked workers give one worker's pole list, χ^(2) over its chunks of ends and route C bitwise, and
-  `each_task` runs its tasks in child processes that do not fork again.
+- L2: two forked workers give one worker's pole list, χ^(2) and route C bitwise, χ^(2) with one fork for its resolvents
+  and one for its chunks of ends, and `each_task` runs its tasks in child processes that do not fork again, in ranges
+  and in turns. With CLOSED_FORMS_ENDS_MB at 1e-3 MB χ^(2) and route C's closures fork over single ends, though
+  `chunk_mb` allows 256 MB.
 - The merge: `pole_groups` gives the groups of its rule taken pair by pair on 3000 lists of poles on and around the
   merge distance, many with complex poles, and on the pole lists of H4 and LiH, and 2e5 poles equal to rounding one
   group, in conjugate pairs two.
@@ -1117,11 +1157,15 @@ complex, and both have poles that do not reach the orbitals:
 - Spin orbitals give the lists of spatial ones to 2e-14 and route C's elements to 9e-12 (LiH), and two forked workers
   those of one bitwise (N2).
 
-`tests/test_hedin_closed_forms_near.py` (fast, 20 s and 0.66 GB on one thread), SG-I/L's quasiparticle root from the
+`tests/test_hedin_closed_forms_near.py` (fast, 25 s and 0.66 GB on one thread), SG-I/L's quasiparticle root from the
 poles near its level alone:
 - On 240 constructed lists with residues of both signs, complex poles, pair terms and strong far poles, the search of a
   long list keeps the root of the rule, lists the others and gives their weights as the real eigenvalues of the upfolded
-  matrix have them, to 1.2e-12, from the whole list and from one whose far poles are only summed.
+  matrix have them, to 1.2e-12, from the whole list and from one whose far poles are only summed. The search over the
+  whole axis keeps the same root wherever there is a good one.
+- On 166 lists without a real pole within 0.7 Ha of the level and with one to three complex pairs there, the same root
+  and Z to 5.2e-15. Without the split of wide intervals 16 of them lose it, and so do the ten lists beside them for the
+  rule with Z in (0, 1].
 - `sigma_near` gives the whole list's Σ^(2)_pp near the level, its root, Z and other roots to 1.6e-13 for the 34
   orbitals of N2, CO and LiH in STO-3G and H2O/6-31G, also with up to 2e5 pair terms kept whole. Two forked workers give
   the same bits as one.
@@ -1140,7 +1184,7 @@ they would lose digits:
   Ha of a pole E_m ∓ iν (LiH, H2O with all electrons, CO). A root search takes one pass. Two forked workers give the
   bits of one.
 
-`tests/test_hedin_closed_forms_negative_norm.py` (fast, 11 s and 0.2 GB on one thread), starts whose TDHF has
+`tests/test_hedin_closed_forms_negative_norm.py` (fast, 16 s and 0.2 GB on one thread), starts whose TDHF has
 excitations of norm −1:
 - The solver on 300 random problems with a known solution, one to three excitations of norm −1 below, between and above
   the others, some degenerate: energies, equations and norms to 8e-14, and imaginary amplitudes for just those. A stable
@@ -1155,10 +1199,13 @@ excitations of norm −1:
 - C2/STO-3G, whose excitation of norm −1 is a degenerate π pair, in D2h and without a point group: every level's list,
   χ^(2) from the occupied poles against all pairs, the short list's root, route C without re-screening against the list
   in the root and Z, and two forked workers against one, bitwise.
-- The named flag of an unstable screening: routes A and C raise it for just those of three four-level starts whose
-  largest eigenvalue of Δχ(0) exceeds 1 (0.985, 1.229 and 19.96, the last with an excitation of norm −1), which are
-  those with a pole of W^(2) beside the imaginary axis, and route C raises it on C2/STO-3G (1.59), but not without the
-  re-summation.
+- The two named flags of the screening on six four-level starts, some of them with one or two poles of W^(2) that have
+  crossed the imaginary axis, to either side. Routes A and C count the same poles and raise
+  `hedin_screening_unstable` for just these starts, also where the largest eigenvalue of Δχ(0) says the opposite. Route
+  C raises `hedin_contour_grid_coarse` on its default grid for just the four with a pole close to the axis, on a finer
+  grid only for the one 0.001 Ha from it, and agrees with route A to 1.1e-8 Ha wherever it does not. Two blocks of Δχ
+  with a pole crossed each way count as two, with the larger turn of the two in any order of the blocks and nodes.
+  C2/STO-3G has one, which its first node alone shows, and nothing is raised without the re-summation.
 
 `tests/test_hedin_closed_forms_mp.py` (fast, 4 s and 0.15 GB on one thread), E0 on the Hubbard dimer and seven
 molecules at ten couplings from 0.01 to 1:
@@ -1392,6 +1439,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_CD_NODES | 12 | Gauss–Legendre nodes on each panel of route C's imaginary grid |
 | CLOSED_FORMS_CD_PANEL | 2.0 | the largest width of a panel of route C's grid in ln ν |
 | CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
+| CLOSED_FORMS_CD_PHASE_STEP | 0.1 | the largest turn of the phase of det(1 − Δχ) between two of route C's nodes, in units of π, without the flag of a coarse grid |
 | CLOSED_FORMS_CD_WINDOW | 0.25 | route C takes the imaginary grid's part of an element in one pass over the nodes for all points within this distance (Ha) of a real energy |
 | CLOSED_FORMS_CHUNK_MB | 256 | the levers' chunks (L3): the blocks of the ends, the left products, the two-boson arrays, the occupied poles of χ^(2) and route C's re-screened ends are taken in chunks of about this many MB in each process |
 | CLOSED_FORMS_COMPRESS_MIN | 10000 | above this many real poles `paired_root` searches near the level alone, or with z_max = 1 a compressed list first |
@@ -1404,6 +1452,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
+| CLOSED_FORMS_ENDS_MB | 8 | the chunks of ends of χ^(2) at one frequency and of route C's closures, which are the tasks of the forked workers, take at most this many MB of vertex |
 | CLOSED_FORMS_FORK_BLOCKS | 64 | the pole list takes its unit poles in this many fixed blocks (L2), so that any number of forked workers gives the serial numbers bitwise |
 | CLOSED_FORMS_LIST_MAX | 1e7 | SG-I/L's quasiparticle search holds the whole pole list of an orbital up to this many poles, and of a longer one the poles within 2 Ha of the level and the sum of the others |
 | CLOSED_FORMS_OCCUPIED_GAP | 0.1 | `chi_at` leaves a pair of occupied poles whose difference lies this close (Ha) to the frequency out of its two sums, where the pair's terms cancel |
@@ -1419,6 +1468,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_SATELLITE_GAP | 1e-3 | satellites this close (Ha) to a resolvent's frequency stay unknowns of its linear system |
 | CLOSED_FORMS_SCAN_CELL | 256 | intervals between poles that share one short sum in the root search with weights above one |
 | CLOSED_FORMS_SCAN_DEGREE | 24 | degree of the Chebyshev interpolant that stands for the poles far from such a cell, and for those more than 2 Ha from the level of a long list. Also that of the polynomial in route C's window |
+| CLOSED_FORMS_SCAN_RATIO | 5 | a root search splits an interval between poles that is wider than this many times the distance of a complex pole above it from the axis, at the pole's real part and that distance on either side of it |
 | CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
 | CLOSED_FORMS_TRIPLE_GAP | 1e-9 | the one-orbital path of SG-I/L's cycle 2 refuses a TDHF energy Ω_S closer than this (Ha) to a sum Ω_V + Ω_T of two others |
 | CLOSED_FORMS_TRIPLE_LOSS | 1e-12 | CB-B2's diagonal elements refuse three coupled poles so close that splitting them would leave more than this (Ha²) of rounding in the residues (ConfluentPoles) |
@@ -1457,14 +1507,14 @@ module's docstring.
   root of largest Z took 5 to 6 evaluations in the mean. In cc-pVDZ, where that Z is 0.069, 39 % of them ended at a
   satellite's root with Z = 0.025, and in 6-31+G\*, where it is 0.23, 4 % left the root's neighbourhood. A small Z of
   SG-I/L's root or of this one tells such a level. L has no pole list.
-- Route C's default grid does not resolve a pole w of W^(2) close to the imaginary axis, and no flag says so. The
-  warning of an unstable screening does not cover it: of the two models with an error of 3e-3 Ha below one gives it. On
-  random four-level models with excitations of negative norm the default grid left errors of Σ^(2)_pp of 1e-10 Ha at
-  |Re w|/|w| = 0.87, 8e-9 and 7e-7 Ha at about 0.6 and 3e-3 Ha at 0.23, against route A (2026-12-23). A grid of about
-  940 nodes leaves 1e-11 Ha at most there, and halving only the panels concerned leaves 1e-10 Ha with at most 48 nodes
-  more. The stored nodes show which panels those are: with the re-screening M_Δ on a panel expanded in Legendre
-  polynomials, the square of the last two coefficients over the largest was 7 to 165 times the error. On C2/6-31+G\*,
-  CH2O and Ne these coefficients are 1.2e-6 at most.
+- Route C's default grid does not resolve a pole w of W^(2) close to the imaginary axis. Since 2026-12-23 a flag says so
+  (`phase_step`, the section on SG-Γ/W's cycle 2), but the grid is not refined on its own. On random four-level models
+  with excitations of negative norm the default grid left errors of Σ^(2)_pp of 1e-10 Ha at |Re w|/|w| = 0.87, 8e-9 and
+  7e-7 Ha at about 0.6 and 3e-3 Ha at 0.23, against route A (2026-12-23). A grid of about 940 nodes leaves 1e-11 Ha at
+  most there, and halving only the panels concerned leaves 1e-10 Ha with at most 48 nodes more. The stored nodes show
+  which panels those are: with the re-screening M_Δ on a panel expanded in Legendre polynomials, the square of the last
+  two coefficients over the largest was 7 to 165 times the error. On C2/6-31+G\*, CH2O and Ne these coefficients are
+  1.2e-6 at most.
 - SG-Γ/W can have no real root for a level at all, whatever the search. Its Σ is no positive sum, and beside a pole of
   negative weight w = e_p + (Σ^(2) − Σ^(0))_pp(w) can have a complex pair in place of a real root. Ne's 2s level is such
   a case (2026-12-22). In aug-cc-pVDZ a pole of weight −5.5e-4 lies at −1.8239 Ha, a scan from −1.850 to −1.780 Ha finds

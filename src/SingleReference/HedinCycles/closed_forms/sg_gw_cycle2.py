@@ -88,20 +88,34 @@ does, and no eigenvector of H1 (2026-12-23), since the sum over m is a resolvent
 with Y_t the vertex Y of the end G_t. As a function of z its poles are the E_m - i nu of the nodes +-i nu and the
 satellites D_k, so that one pass over the nodes gives it around a level (`SGGWContour._window`). Route C gives no pole
 list. A complex pair of W^(2) adds no residue, but one close to the imaginary axis needs a finer grid than the default
-one, and nothing here says so.
+one, which `SGGWContour.phase_step` shows (below).
 
-Unstable screening. An eigenvalue of dchi(0) above 1 means a complex pole of W^(2) beside the imaginary axis, on it for
-a symmetric dchi: det(1 - dchi(i nu)) is negative at nu = 0 where there is one such eigenvalue and 1 at infinity.
-Sigma^(2) keeps a limit T -> 0 as long as the pole's real part is not zero, but it stands on a screening that has passed
-through a divergence at zero frequency, and only temperatures far below that real part come near the limit. Both routes
-raise the named flag 'hedin_screening_unstable' (`static_eigenvalue`), a RuntimeWarning. BN/6-31+G* has the eigenvalue
-1.20 and the pole 0.0014 + 0.0167i Ha.
+Unstable screening. The poles of W^(2) are the zeros of D(w) = det(1 - dchi(w)). At weak coupling each lies close to a
+pole of dchi, on its side of the imaginary axis. Where one has crossed the axis since, W^(2) diverged at an imaginary
+frequency (or at zero) on the way from weak coupling, and Sigma^(2) is no longer the continuation of weak coupling's.
+It keeps a limit T -> 0 as long as no pole lies on the axis, but only temperatures far below the real part of the
+crossed pole come near it. D tends to 1 at infinity and D(-i nu) = D(i nu)^*, so that the argument principle on the
+right half plane gives the net number of poles that have crossed into it,
+
+    N = [arg D(0) - arg D(i nu -> i infinity)] / pi,
+
+from the turn of the phase of D over route C's nodes, for one block of dchi (a pair irrep) at a time (`crossed_poles`).
+Route A counts them on its lists. Where N is not zero both raise the named flag 'hedin_screening_unstable', a
+RuntimeWarning (since 2026-12-23). An eigenvalue of dchi(0) above 1 is a sign of it but no criterion: of 1390 random
+four-level models 15 have one with N = 0, and one has N = 2 without it. At zero alone the sign of D tells whether N is
+odd. BN/6-31+G* has N = 1, the eigenvalue 1.20 and the pole 0.0014 + 0.0167i Ha. Beside a pole close to the axis the
+phase turns by about pi within the pole's distance from it. So a large turn between two neighbouring nodes
+(`SGGWContour.phase_step`, in units of pi) shows a pole that the grid does not resolve, where route C's Sigma^(2) and
+its N can both be wrong. Above CLOSED_FORMS_CD_PHASE_STEP it raises the named flag 'hedin_contour_grid_coarse'. Two
+such turns between the same two nodes, as of a pole of dchi and one of W^(2) on opposite sides of the axis, can add up
+to 2 pi, which the nodes do not show: N is then wrong by two without a flag (measured on the method page).
 
 The option rescreening='linear' replaces M_D by 1 + dchi, the linearized re-screening L,
 W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), equal to SG-Gamma/W through lambda^6 and with no boson matrix (notes of
 2026-12-09 in m2b_dev/complex_poles).
 """
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 from numpy.polynomial.chebyshev import chebinterpolate, chebpts1, chebval
@@ -111,10 +125,11 @@ from src.Base.numerics.constants import (CLOSED_FORMS_CD_NEAR, CLOSED_FORMS_CD_N
                                          CLOSED_FORMS_CD_NEWTON_MAX_ITER, CLOSED_FORMS_CD_NEWTON_REACH,
                                          CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL,
                                          CLOSED_FORMS_CD_NEWTON_Z_MIN, CLOSED_FORMS_CD_PANEL,
-                                         CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_WINDOW,
+                                         CLOSED_FORMS_CD_PHASE_STEP, CLOSED_FORMS_CD_TAIL_NODES, CLOSED_FORMS_CD_WINDOW,
                                          CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DEFECTIVE_COND,
-                                         CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL,
-                                         CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SPAN_TOL, CLOSED_FORMS_Z_MAX)
+                                         CLOSED_FORMS_ENDS_MB, CLOSED_FORMS_POLE_MERGE, CLOSED_FORMS_RANK_TOL,
+                                         CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SPAN_TOL,
+                                         CLOSED_FORMS_Z_MAX)
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root, pole_groups
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import (ConfluentPoles, PairedPoleSum, SGILCycle2,
@@ -149,16 +164,33 @@ def _min_distance(a, b, chunk=4096):
     return min(float(np.abs(a[i:i + chunk, None] - b[None, :]).min()) for i in range(0, len(a), chunk))
 
 
-def static_eigenvalue(dchi, warn=True):
-    """The largest real part of the eigenvalues of dchi (N_aux, N_aux) at zero frequency or close to it. Above 1 the
-    screening of SG-Gamma/W's cycle 2 is unstable (module docstring), which raises the named flag
-    'hedin_screening_unstable' where warn is set."""
-    top = float(np.linalg.eigvals(dchi).real.max())
-    if warn and top > 1.0:
-        flag('hedin_screening_unstable', f'SG-Gamma/W\'s cycle 2 has an unstable screening: dchi has the eigenvalue '
-             f'{top:.3f} > 1 at zero frequency, so W^(2) has a pole beside the imaginary axis', RuntimeWarning,
-             stacklevel=4)
-    return top
+def crossed_poles(nu, dchi, blocks):
+    """(N, step) from dchi (n_nu, N_aux, N_aux) at the frequencies i nu > 0: how many poles of W^(2) have crossed the
+    imaginary axis on the way from weak coupling (module docstring, Unstable screening), the net number of each of the
+    `blocks` (the factors of a pair irrep) without its sign, added up, and the largest turn of a block's phase between
+    two neighbouring frequencies in units of pi. One frequency close to zero alone tells whether N is odd in a block.
+    Where two zeros or poles of det(1 - dchi) beside the axis turn the phase by 2 pi in all between two neighbouring
+    frequencies, N is wrong by two and step does not show it."""
+    order, crossed, step = np.argsort(nu), 0, 0.0
+    for qs in blocks:
+        one = np.eye(len(qs))
+        phase = np.unwrap([np.angle(np.linalg.slogdet(one - dchi[i][np.ix_(qs, qs)])[0]) for i in order])
+        left = np.angle(np.exp(1j * phase[-1]))             # what the last frequency's phase still turns to infinity
+        crossed += abs(round(float(phase[0] - phase[-1] + left) / np.pi))
+        step = max(step, float(np.abs(np.diff(phase)).max(initial=0.0) / np.pi))
+    return crossed, step
+
+
+def _screening_flags(crossed, step=0.0):
+    """The named flags of an unstable screening, for `crossed` poles, and of a grid too coarse for a pole beside the
+    imaginary axis, for the largest turn `step` of the phase between two nodes."""
+    if step > CLOSED_FORMS_CD_PHASE_STEP:
+        flag('hedin_contour_grid_coarse', f'route C\'s grid does not resolve a pole of W^(2) beside the imaginary '
+             f'axis: the phase of det(1 - dchi) turns by {step:.2f} pi between two nodes, so SG-Gamma/W\'s self-energy '
+             f'and the count of crossed poles can be wrong', RuntimeWarning, stacklevel=4)
+    if crossed:
+        flag('hedin_screening_unstable', f'SG-Gamma/W\'s cycle 2 has an unstable screening: {crossed} of the poles of '
+             f'W^(2) crossed the imaginary axis on the way from weak coupling', RuntimeWarning, stacklevel=4)
 
 
 class SGGWCycle2:
@@ -167,8 +199,9 @@ class SGGWCycle2:
 
     Attributes: Omega (n_P,) the eigenvalues Omega2_x in the order of their real and then imaginary parts, p and q
     (N_aux, n_P) M_D's residue factors, h (n_P,) the boson occupations, A, B and d dchi's factors, n_P, n_complex (the
-    Omega2_x with |Im| above CLOSED_FORMS_REAL_TOL), cond (the eigenvectors' condition number in the 1-norm), static
-    (static_eigenvalue, with its warning for a real positive coupling), vertex_gap (the least |Omega2_x - zeta_nu|),
+    Omega2_x with |Im| above CLOSED_FORMS_REAL_TOL), cond (the eigenvectors' condition number in the 1-norm), crossed
+    (how many of W^(2)'s poles have crossed the imaginary axis, a net number, with the flag of an unstable screening
+    where it is not zero, both for a real positive coupling alone), vertex_gap (the least |Omega2_x - zeta_nu|),
     span_residual (the span test), and the counts n_dchi (dchi's poles), n_merged (after merging), most_merged (the most
     poles in one) and ranks (the rank of each merged residue)."""
 
@@ -193,7 +226,11 @@ class SGGWCycle2:
         self._response_change()
         self._vertex()
         self._boson()
-        self.static = static_eigenvalue(self.dchi_factored(0.0), not np.iscomplexobj(il.coupling) and il.coupling > 0)
+        self.crossed = None
+        if not np.iscomplexobj(il.coupling) and il.coupling > 0:
+            # the argument principle on the right half plane: the zeros of det(1 - dchi) less its poles there
+            self.crossed = abs(int(np.count_nonzero(self.Omega.real > 0)) - int(np.count_nonzero(self.d.real > 0)))
+            _screening_flags(self.crossed)
 
     # ------------------------------------------------------------------------------- the response change
     def _response_change(self):
@@ -589,16 +626,16 @@ class SGGWContour:
 
     Attributes: il (the SG-I/L cycle), rescreening, near (CLOSED_FORMS_CD_NEAR by default), nu and wt (the nodes and
     weights of the imaginary grid on (0, infinity)), dchi_nodes and M_nodes (n_nu, N_aux, N_aux) dchi and the
-    re-screening at the nodes i nu, static (static_eigenvalue at the node nearest zero, None without dchi, with its
-    warning for 'resummed' alone), and evaluations (the re-screenings at points off the grid so far, one per group of
+    re-screening at the nodes i nu, crossed and phase_step (crossed_poles on them, None without dchi, with their named
+    flags for 'resummed' alone), and evaluations (the re-screenings at points off the grid so far, one per group of
     coinciding subtracted poles). The coupling must be real and positive, since M_D(-i nu) is taken as the complex
     conjugate of M_D(i nu).
 
     The nodes (dchi in the build, an orbital's closures in _nodes) run on il.workers processes forked from this one (the
-    cost note's lever L2), and so do the chunks of ends of chi^(2) at each point off the grid (SGILCycle2.chi_at). An
-    orbital takes one pass over the nodes for all points within CLOSED_FORMS_CD_WINDOW of the first real point asked for
-    (_window), so a root search takes one, and one for each point farther off the axis (_grid_at). The Coulomb ends t go
-    in chunks of about il.chunk_mb MB (lever L3)."""
+    cost note's lever L2), and so do chi^(2) at each point off the grid (SGILCycle2.chi_at) and the closures of its
+    poles (_closed). An orbital takes one pass over the nodes for all points within CLOSED_FORMS_CD_WINDOW of the first
+    real point asked for (_window), so a root search takes one, and one for each point farther off the axis (_grid_at).
+    The Coulomb ends t go in chunks of at most CLOSED_FORMS_ENDS_MB, or il.chunk_mb where that is less (lever L3)."""
 
     RESCREENINGS = ('resummed', 'linear', 'none')
 
@@ -629,8 +666,10 @@ class SGGWContour:
         if dchi_nodes is None and rescreening != 'none':
             dchi_nodes = self._dchi_nodes()
         self.dchi_nodes = dchi_nodes                # None for 'none' built on its own (dchi is not needed)
-        self.static = None if dchi_nodes is None else static_eigenvalue(dchi_nodes[np.argmin(self.nu)],
-                                                                        rescreening == 'resummed')
+        self.crossed, self.phase_step = (None, None) if dchi_nodes is None else crossed_poles(
+            self.nu, dchi_nodes, il.factors.values())
+        if rescreening == 'resummed':
+            _screening_flags(self.crossed, self.phase_step)
         self.M_nodes = (np.broadcast_to(np.eye(naux), (len(self.nu), naux, naux)) if rescreening == 'none'
                         else np.array([self._rescreen(d) for d in dchi_nodes]))
         self._windows = {}
@@ -651,7 +690,7 @@ class SGGWContour:
 
         def node(i):
             out[i] = self.dchi_at(1j * nu[i])
-        each_task(node, len(nu), il.workers, name=lambda i: f'dchi at the node nu = {nu[i]:.6g}')
+        each_task(node, len(nu), il.workers, name=lambda i: f'dchi at the node nu = {nu[i]:.6g}', turns=True)
         return np.array(out)
 
     def dchi_at(self, w, irreps=None):
@@ -695,29 +734,41 @@ class SGGWContour:
         the weights 1 / (z_j - E_m), without their eigenvectors (resolvent.Resolvent). Y_t(w) is the vertex H(w) of the
         end G_t = sum_SI F^S M_SI F^I_pt less the bare one (pt|..) in its PP block, over the columns of the irrep of p
         (_columns), where alone its products with a row are nonzero (lever L4). A pole m meets the ends t of its own
-        irrep. The ends go in chunks of about il.chunk_mb MB (lever L3)."""
+        irrep. The ends go in chunks of CLOSED_FORMS_ENDS_MB at most (lever L3), the tasks of il.workers forked
+        processes (lever L2) unless the nodes themselves are."""
         il = self.il
         sym, hp, ms = il.sym, int(il.sym.orb[p]), np.asarray(ms, dtype=int)
-        out, got = np.zeros(len(z), dtype=complex), np.zeros(len(ms), dtype=complex)
-        own = sym.groups(il.pole_irrep[ms])
+        own, sets, tasks = sym.groups(il.pole_irrep[ms]), {}, []
         for ht in (sym.coupled if len(z) else own):
-            hx, qs, mine = ht ^ hp, il.factors.get(ht ^ hp), own.get(ht, ())
+            hx, mine = ht ^ hp, own.get(ht, np.zeros(0, dtype=int))
+            qs = il.factors.get(hx)
             if qs is None or il.poles[ht] is None:                              # (pt|..) = 0, or no orbital t
                 continue
-            ts, x, cols = sym.orbs[ht], il.poles[ht], il.pole_col[ms[mine]] if len(mine) else ()
+            ts = sym.orbs[ht]
             ends = (M[np.ix_(qs, qs)] @ il.F[np.ix_(qs, [p], ts)][:, 0]).T @ sym.pairs(il.F[qs], hx)
-            bare = sym.pairs(il.eri[p][ts], hx)
-            line = il.resolvent(ht, z) if len(z) else None
-            left = x.left_columns(cols) if len(mine) else None
+            sets[ht] = (hx, mine, il.pole_col[ms[mine]], ends, sym.pairs(il.eri[p][ts], hx),
+                        il.resolvent(ht, z) if len(z) else None)
             held = 48 * sym.rows[ht].size * (len(z) + len(mine))
-            for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]) + held, il.chunk_mb):
-                H = il.irrep_vertex(hx, ends[at], w, [ht], bare[at])
-                if len(z):
-                    out += line(H.right(ht, V))[np.arange(len(at)), at].sum(axis=0)
-                if len(mine):
-                    got[mine] += np.einsum('tm,bm,tbm->m', x.Rn[np.ix_(at, cols)], left, H.right(ht, U[:, mine]),
-                                           optimize=True)
-        return out, got
+            tasks += [(ht, at) for at in chunks(len(ts), sym.vertex_bytes(hx, [ht]) + held,
+                                                min(il.chunk_mb, CLOSED_FORMS_ENDS_MB))]
+        out = task_array(forking(il.workers, len(tasks)), (len(tasks), len(z) + len(ms)))
+
+        @lru_cache(maxsize=1)                                                   # one irrep's at a time
+        def left(ht):
+            return il.poles[ht].left_columns(sets[ht][2])
+
+        def chunk(i):
+            ht, at = tasks[i]
+            hx, mine, cols, ends, bare, line = sets[ht]
+            H = il.irrep_vertex(hx, ends[at], w, [ht], bare[at])
+            if len(z):
+                out[i, :len(z)] = line(H.right(ht, V))[np.arange(len(at)), at].sum(axis=0)
+            if len(mine):
+                out[i, len(z) + mine] = np.einsum('tm,bm,tbm->m', il.poles[ht].Rn[np.ix_(at, cols)], left(ht),
+                                                  H.right(ht, U[:, mine]), optimize=True)
+        each_task(chunk, len(tasks), il.workers, name=lambda i: f'orbital {p} at w = {w:.6g}, irrep {tasks[i][0]}')
+        out = out.sum(axis=0)
+        return out[:len(z)], out[len(z):]
 
     def _nodes(self, p, z, V, ms=()):
         """_closed at every node i nu > 0 of the grid, (n_nu, J) and (n_nu, len(ms)): the closures of the points z, with
@@ -729,7 +780,7 @@ class SGGWContour:
         def node(i):
             w = 1j * nu[i]
             out[i] = np.concatenate(self._closed(self.M_nodes[i], w, p, z + w, V, ms, self._legs(p, il.E[ms] - w)))
-        each_task(node, len(nu), il.workers, name=lambda i: f'orbital {p} at the node nu = {nu[i]:.6g}')
+        each_task(node, len(nu), il.workers, name=lambda i: f'orbital {p} at the node nu = {nu[i]:.6g}', turns=True)
         return np.array(out[:, :len(z)]), np.array(out[:, len(z):])
 
     def _grid_at(self, p, z):

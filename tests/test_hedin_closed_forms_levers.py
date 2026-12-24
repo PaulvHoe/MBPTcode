@@ -9,9 +9,10 @@ test_hedin_closed_forms_sggw's check_route_c (route C against route A).
 
 L1: `Blocks.left` takes the term of the boson block (one matrix per side, occupied or virtual satellite orbital) as one
 matrix product per end and side. L2: the pole list's 2 n_S unit poles (in CLOSED_FORMS_FORK_BLOCKS blocks), route C's
-nodes and, at a point off its grid, the chunks of ends of chi^(2) (`chi_at`) run on SGILCycle2.workers processes forked
-from the caller (`sg_il_cycle2.each_task` over processes.fork_ranges), each writing its results into shared memory. A
-worker does not fork again, so chi_at's chunks run in turn inside the workers of route C's nodes. L3: the blocks of the
+nodes and, at a point off its grid, the resolvents and the chunks of ends of chi^(2) (`chi_at`) and the closures' chunks
+of ends run on SGILCycle2.workers processes forked from the caller (`sg_il_cycle2.each_task` over
+processes.fork_ranges), each writing its results into shared memory. A worker does not fork again, so chi_at's chunks
+run in turn inside the workers of route C's nodes. L3: the blocks of the
 vertex H are built a chunk of ends at a time and its left products L^T H taken a chunk of poles m of G^(1) at a time
 (SGILCycle2.chunk_mb MB), and the start's part of the pole list sums over the poles first, W = L diag(-f) R_n^T. L5
 took the sandwich L^T H R of chi^(2)(w) only between occupied and empty poles of G^(1), where the bubble factor f_n -
@@ -34,7 +35,7 @@ BLAS thread, 2026-12-21 and 2026-12-22):
 | 3. chi_at = the bubble form with the whole sandwich (H2O/STO-3G, w = 0.7i and 0.05i) | 2.3e-12 | 1e-10 |
 | 4. L3: chunks of 1e-3 MB (one end and one pole a chunk) = the default ones: the HOMO's pole list with its pair terms at the gap 0.02 Ha (H4/STO-3G, 13 pairs of unit poles, and LiH/STO-3G, 137 pairs of which 24 two-boson ones) and chi_at (H2O/STO-3G), and at 0.02 MB (one end a chunk) route C's HOMO element at five points (H2O/STO-3G) | 9e-17, 1e-16, 6e-15, 2e-14 | 1e-13, 1e-13, 1e-10, 1e-10 |
 | 5. L3 within a fork block: the HOMO's pole list in 3 fork blocks (several unit poles a block and a piece) = in CLOSED_FORMS_FORK_BLOCKS = 64 (one a block on these molecules, which have 8 and 16 unit poles), H4/STO-3G and LiH/STO-3G | 1.9e-16, 1.3e-16 | 1e-13 |
-| 6. L2: two forked workers = one, bitwise: the pole list with its pair terms (H4), and in the chunks of check 4 chi_at, which forks once over its chunks of ends, and route C's element (H2O). each_task's two tasks on two workers ran in two child processes, neither of which would fork again | equal | equal |
+| 6. L2: two forked workers = one, bitwise: the pole list with its pair terms (H4), and in the chunks of check 4 chi_at, which forks over its resolvents and then over its chunks of ends, and route C's element (H2O). each_task's five tasks on two workers ran in two child processes, neither of which would fork again, in two ranges and in turns. With CLOSED_FORMS_ENDS_MB at 1e-3 MB chi_at and route C's closures fork over single ends, though chunk_mb allows 256 MB | equal | equal |
 | 7. The merge: pole_groups = its rule pair by pair on MERGE_LISTS lists of up to 24 poles on and around the merge distance (lattices, real chains, conjugate pairs, clusters and levels in three half planes) and on the pole lists of check 4, and one group for MERGE_LONG poles equal to rounding and two for as many in conjugate pairs, whose pairs would take hours one by one | equal | equal |
 
 28 s on the workstation at one BLAS thread, 0.15 GB.
@@ -54,9 +55,9 @@ from src.Base.numerics.constants import CLOSED_FORMS_POLE_MERGE  # noqa: E402
 from src.Base.utils.parallel.processes import fork_available, fork_ranges  # noqa: E402
 from src.Base.utils.parallel.threads import blas_single_threaded  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms import SGILCycle2  # noqa: E402
+from src.SingleReference.HedinCycles.closed_forms import sg_gw_cycle2 as contour_module  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms import sg_il_cycle2 as cycle2_module  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms.realaxis import pole_groups  # noqa: E402
-from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import SGGWContour  # noqa: E402
 
 LEVER_TOL = 1e-13                           # the levers change the order of the sums only
 RESOLVENT_TOL = 1e-10                       # what goes through a resolvent instead of a sum over the poles
@@ -85,14 +86,16 @@ def cycles():
             (('H4/STO-3G', H4), ('H2O/STO-3G', H2O), ('LiH/STO-3G', LIH))}
 
 
-def with_module(name, value, fn):
-    """fn() with sg_il_cycle2's module constant `name` at value (the module reads it at the call)."""
-    saved = getattr(cycle2_module, name)
-    setattr(cycle2_module, name, value)
+def with_module(name, value, fn, modules=(cycle2_module,)):
+    """fn() with the constant `name` of the modules at value (they read it at the call)."""
+    saved = [getattr(module, name) for module in modules]
+    for module in modules:
+        setattr(module, name, value)
     try:
         return fn()
     finally:
-        setattr(cycle2_module, name, saved)
+        for module, old in zip(modules, saved):
+            setattr(module, name, old)
 
 
 def pole_list(c2, chunk_mb=None, workers=1):
@@ -119,7 +122,7 @@ def route_c(c2, chunk_mb=None, workers=1):
     c2.chunk_mb, c2.workers = (chunk_mb or saved[0]), workers
     try:
         with blas_single_threaded(min_threads=1):
-            gw = SGGWContour.from_cycle(c2)
+            gw = contour_module.SGGWContour.from_cycle(c2)
             p = c2.nocc - 1
             return np.array([gw.sigma_c_at(p, z) for z in c2.e[p] + np.array([0.1j, 0.5 + 0.05j, -0.5 + 0.05j, 1j,
                                                                                 -2 + 0.2j])])
@@ -215,20 +218,38 @@ def check_blocks(cs, lists):
                  f'{cycle2_module.CLOSED_FORMS_FORK_BLOCKS} ({", ".join(sizes)})', ', '.join(f'{e:.1e}' for e in errs))
 
 
+def last_forks(c2, forks):
+    """The last entry that chi_at at w = 0.7i and route C's closures at the HOMO's level (without the re-screening) on
+    two workers leave in the list forks."""
+    gw, p, saved, last = contour_module.SGGWContour.from_cycle(c2, rescreening='none'), c2.nocc - 1, c2.workers, []
+    c2.workers = 2
+    try:
+        for run in (lambda: c2.chi_at(0.7j), lambda: gw.sigma_c_at(p, c2.e[p])):
+            forks.clear()
+            run()
+            last.append(forks[-1])
+    finally:
+        c2.workers = saved
+    return last
+
+
 def check_forks(cs, lists, route_small, name_c):
-    """6. L2: two forked workers against one, bitwise, with chi_at's fork over its chunks of ends counted, and
-    each_task's two tasks on two workers in child processes that do not fork again."""
+    """6. L2: two forked workers against one, bitwise, with chi_at's forks counted, and each_task's five tasks on two
+    workers in child processes that do not fork again, in two ranges and in turns. The chunks of ends stay below
+    CLOSED_FORMS_ENDS_MB where chunk_mb allows more."""
     if not fork_available():
         return check(True, 'L2: no fork on this platform, the workers run in turn')
-    forked = cycle2_module.forking(2, 2)
-    seen = cycle2_module.task_array(forked, (2, 2), dtype=float)
+    forked = cycle2_module.forking(2, 5)
+    seen = cycle2_module.task_array(forked, (2, 5, 2), dtype=float)
+    for k, turns in enumerate((False, True)):
 
-    def note(i):
-        seen[i] = os.getpid(), cycle2_module.forking(2, 2)
+        def note(i):
+            seen[k, i] = os.getpid(), cycle2_module.forking(2, 2)
 
-    cycle2_module.each_task(note, 2, workers=2)
-    pids = seen[:, 0].tolist()
-    children = forked and len(set(pids)) == 2 and float(os.getpid()) not in pids and not seen[:, 1].any()
+        cycle2_module.each_task(note, 5, workers=2, turns=turns)
+    children = forked and float(os.getpid()) not in seen[..., 0] and not seen[..., 1].any()
+    ranges, turned = ([row.index(x) for x in row] for row in seen[..., 0].tolist())     # who did the task first
+    children = children and ranges == [0, 0, 2, 2, 2] and turned == [0, 1, 0, 1, 0]
     name_p, forks = LISTS[0], []
 
     def counted(fn, count, workers, name=None):
@@ -240,12 +261,18 @@ def check_forks(cs, lists, route_small, name_c):
             and all(np.array_equal(x, y) for x, y in zip(a[2], b[2])))
     c2c = cs[name_c]
     chi_two = with_module('fork_ranges', counted, lambda: chi_tiny(c2c, workers=2))
-    same_chi = np.array_equal(chi_two, chi_tiny(c2c)) and forks == [(len(c2c.F), 2)]
+    same_chi = np.array_equal(chi_two, chi_tiny(c2c)) and forks == [(2, 2), (len(c2c.F), 2)]
     same_c = np.array_equal(route_c(c2c, ROUTE_C_CHUNK_MB, workers=2), route_small)
-    return check(children and same and same_chi and same_c,
-                 f'L2, two forked workers = one, bitwise: {name_p}\'s pole list with its pair terms, {name_c}\'s '
-                 'chi_at over its chunks of ends and route C, and each_task\'s two tasks ran in two child processes',
-                 f'chi_at forked over {forks} (chunks, workers)')
+    ok = check(children and same and same_chi and same_c,
+               f'L2, two forked workers = one, bitwise: {name_p}\'s pole list with its pair terms, {name_c}\'s '
+               'chi_at and route C, and each_task\'s tasks ran in two child processes, in ranges and in turns',
+               f'chi_at forked over {forks} (tasks, workers), its resolvents in turns and its chunks of ends')
+    few = with_module('fork_ranges', counted, lambda: last_forks(c2c, forks))
+    many = with_module('fork_ranges', counted, lambda: with_module(
+        'CLOSED_FORMS_ENDS_MB', TINY_CHUNK_MB, lambda: last_forks(c2c, forks), (cycle2_module, contour_module)))
+    return ok & check(many == [(len(c2c.F), 2), (c2c.n, 2)] and few != many,
+                      f'chi_at and route C\'s closures fork over single ends with CLOSED_FORMS_ENDS_MB at '
+                      f'{TINY_CHUNK_MB} MB, though chunk_mb allows {c2c.chunk_mb} MB', f'{many}, and {few} without')
 
 
 def pairwise_groups(poles):

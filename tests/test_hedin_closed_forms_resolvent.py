@@ -44,6 +44,8 @@ import os
 import sys
 import time
 import warnings
+from functools import partial
+from unittest import mock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
@@ -76,8 +78,14 @@ def upfolded(rng, n=4, sats=36):
     return np.sort(rng.uniform(-1, 1, n)), B, A, np.sort(rng.uniform(-2, 2, sats))
 
 
+def columns(E, V, ms):
+    """The columns ms of the eigenvectors V, real where their eigenvalues are."""
+    return V[:, ms] if E[ms].imag.any() else V[:, ms].real
+
+
+@mock.patch.object(Resolvent, 'PART', 4)
 def check_resolvent():
-    """1. The resolvent against the sum over eigenpairs and a dense solve."""
+    """1. The resolvent against the sum over eigenpairs and a dense solve, its matrices built in two or more parts."""
     rng, errs, seen = np.random.default_rng(23), {'poles left out': [], 'satellites': []}, [0, 0]
     for trial in range(MATRICES):
         e, B, A, D = upfolded(rng)
@@ -95,7 +103,7 @@ def check_resolvent():
                 z = z.real                                                      # a complex pair left out on the axis
             near = [np.flatnonzero(np.abs(x - E) < max(NEAR, 1.01 * abs(E[k].imag))) for x in z]
             seen[0] += int(E[k].imag != 0)
-            line = Resolvent(e, B, A, D, z, near, E, lambda ms: R[:, ms], lambda ms: L[:, ms])
+            line = Resolvent(e, B, A, D, z, near, E, *(partial(columns, E, V) for V in (R, L)))
             got = line(np.repeat(U, len(z), axis=2))
             for a, x in enumerate(z):
                 far = np.delete(np.arange(len(E)), near[a])

@@ -8,31 +8,38 @@ list (branch 'near') and the list that is never held whole (`SGILCycle2.sigma_ne
    eigenvalues of the upfolded matrix [[e, u^T], [v, M]], a simple pole on the diagonal of M and a pair term as its
    block [[a, 1], [0, b]], and shares no code with the search. The root kept, its weight Z, the other roots listed and
    the flags are the rule's (the good root nearest the level, good meaning Z in [QP_WINDOW_Z_MIN, CLOSED_FORMS_Z_MAX],
-   else the largest Z in (0, 1], all within 1 Ha), from the whole list and from a NearPoleSum of it. A pair term near
-   the root that the whole list splits into two poles, since a far pole has a larger residue, is split near the level
-   too, and one that it refuses is refused. Where no root lies within 1 Ha of the level, the whole list is searched,
-   and the short one has no root.
-2. Molecules: sigma_near against sigma_diagonal for every orbital of N2 and CO in STO-3G (D2h and C2v, with complex
+   else the largest Z in (0, 1], all within 1 Ha), from the whole list and from a NearPoleSum of it. The search over the
+   whole axis (compress=False) keeps the same root where there is a good one. A pair term near the root that the whole
+   list splits into two poles, since a far pole has a larger residue, is split near the level too, and one that it
+   refuses is refused. Where no root lies within 1 Ha of the level, the whole list is searched, and the short one has no
+   root.
+2. Wide lists: 166 lists without a real pole within 0.7 Ha of the level, and with one to three complex pairs 0.008 to
+   0.4 Ha off the axis, beside which the self-energy changes within that distance. Before `_split` the search passed
+   over the root in 16 of them, and the scan of the house rule (z_max = 1) over that in ten more. The root and Z of all
+   searches against the upfolded matrix.
+3. Molecules: sigma_near against sigma_diagonal for every orbital of N2 and CO in STO-3G (D2h and C2v, with complex
    pairs among the empty poles of G^(1) and among the occupied ones), of LiH/STO-3G, and of H2O/6-31G without a point
    group: the number of poles, Sigma_pp on the real axis within 1 Ha of the level and 0.05 Ha above it, the root, Z,
    the other roots and the flags. The whole list keeps every residue here: the ones below 1e-12 of its largest, which
    it drops elsewhere, move the root of H2O's second empty level by 9e-12 Ha, and the short list has them in its sum.
    Again with near-confluent pairs up to 0.02 Ha apart kept whole as pair terms, near the level and far from it. Two
    forked workers give the same bits as one, and chunks of one pole m the same sums.
-3. SGILCycle2.quasiparticle takes the short list by itself above CLOSED_FORMS_LIST_MAX poles, and the whole one where
+4. SGILCycle2.quasiparticle takes the short list by itself above CLOSED_FORMS_LIST_MAX poles, and the whole one where
    the house rule, the scan or compress=False need it. paired_root refuses a NearPoleSum there.
 
-Measured on one thread (20 s, 0.66 GB, 2026-12-23):
+Measured on one thread (25 s, 0.66 GB, 2026-12-23):
 | check | measured | bar |
 |---|---|---|
 | 1. 240 lists: root, Z and other roots against the upfolded matrix (173 with a quasiparticle, 32 at Z above one, 40 with several good roots, 4 refused for a pair term at the root) | 1.2e-12, none wrong | 1e-10, none |
 | 1. the pair term beside the root, the largest residue far away and not | split in two and refused, in both lists | as said |
-| 2. Sigma_pp near the level, relative to max(1 Ha, its size) | below 1.6e-13 | 1e-11 |
-| 2. root, Z and the other roots, 34 orbitals | below 1.6e-13 | 1e-10 |
-| 2. the same with 98 to 192804 pair terms up to 0.02 Ha apart | below 1.6e-13 | as above |
-| 2. two forked workers against one | bitwise | bitwise |
+| 2. 166 wide lists (115 with a quasiparticle), and ten by the house rule: root and Z against the upfolded matrix | 5.2e-15 | 1e-10 |
+| 3. Sigma_pp near the level, relative to max(1 Ha, its size) | below 1.6e-13 | 1e-11 |
+| 3. root, Z and the other roots, 34 orbitals | below 1.6e-13 | 1e-10 |
+| 3. the same with 98 to 192804 pair terms up to 0.02 Ha apart | below 1.6e-13 | as above |
+| 3. two forked workers against one | bitwise | bitwise |
 
-Outside this test 4000 more random lists as in 1. (3754 good roots) gave no wrong root, with differences up to 1.1e-12.
+Outside this test 4000 more random lists as in 1. (3754 good roots) gave no wrong root, with differences up to 1.1e-12,
+nor did 67327 more wide lists as in 2.
 
 Run: python tests/test_hedin_closed_forms_near.py, or under pytest.
 """
@@ -58,6 +65,11 @@ from src.SingleReference.HedinCycles.matsubara.systems import from_pyscf  # noqa
 ROOT_TOL = 1e-10
 SUM_TOL = 1e-11
 WIDE_GAP = 0.02
+# seeds of `wide_list` whose root the search missed without `_split` (the last one also with a split at x alone), and
+# those that the scan of the house rule missed, where the real poles' residues are taken positive
+MISSED = (100716, 101044, 101248, 200308, 200791, 201165, 300126, 300145, 300203, 400165, 400726, 400979, 500092,
+          500288, 500683, 448247)
+MISSED_BY_SCAN = (10133, 10153, 10957, 10958, 600199, 600639, 601175, 700805, 700975, 700987)
 NONE = np.zeros(0, dtype=complex)
 
 
@@ -135,6 +147,19 @@ def random_list(rng, e_p, strong):
     return (np.concatenate([real, half, half.conj()]), np.concatenate([r_real, r_half, r_half.conj()]), pairs)
 
 
+def wide_list(rng):
+    """A list about the level 0 (check 2): no real pole within 0.7 Ha of it, and one to three complex pairs 0.008 to 0.4
+    Ha off the axis whose residues are about the square of that distance: (poles, residues)."""
+    n, c = rng.integers(1, 5), rng.integers(1, 4)
+    lo, hi = rng.uniform(0.7, 1.3, 2)
+    real = np.concatenate([-lo - rng.uniform(0, 1, n), hi + rng.uniform(0, 1, n)])
+    r_real = 10.0 ** rng.uniform(-5, -2, 2 * n) * rng.choice([1, 1, 1, -1], 2 * n)
+    off = 10.0 ** rng.uniform(np.log10(0.008), np.log10(0.4), c)
+    half = rng.uniform(-0.5, 0.5, c) + 1j * off
+    r_half = rng.uniform(0.1, 3.0, c) * off ** 2 * np.exp(2j * np.pi * rng.uniform(size=c))
+    return np.concatenate([real, half, half.conj()]), np.concatenate([r_real, r_half, r_half.conj()])
+
+
 def check_constructed():
     rng, err, wrong, kinds, refused = np.random.default_rng(23), 0.0, 0, [0, 0, 0, 0], 0
     for k in range(240):
@@ -159,6 +184,9 @@ def check_constructed():
             err = max(err, abs(root.energy - w[kept]), abs(root.weight - Z[kept]))
             if len(listed) == len(others):
                 err = max(err, np.abs(listed - np.column_stack([w[others], Z[others]])).max(initial=0.0))
+        if good:                                                    # the search over the whole axis keeps it too
+            root = module.paired_root(0, e_p, whole, compress=False, z_max=CLOSED_FORMS_Z_MAX)
+            err = max(err, abs(root.energy - w[kept]), abs(root.weight - Z[kept]))
         several = sum(QP_WINDOW_Z_MIN <= x <= CLOSED_FORMS_Z_MAX for x in Z) > 1
         kinds = [kinds[0] + good, kinds[1] + (Z[kept] > 1.0), kinds[2] + several, kinds[3] + (len(others) > 1)]
     ok = check(err < ROOT_TOL and wrong == 0 and min(kinds) >= 4 and kinds[0] < 230 and refused % 2 == 0,
@@ -191,6 +219,32 @@ def check_constructed():
                       and (notes[1]['branch'], notes[1]['quasiparticle']) == ('near', False),
                       'no root within 1 Ha of the level: the search over the whole list, and no root near the level',
                       f'{found}')
+
+
+def check_wide():
+    """2. The search beside narrow complex pairs in a wide interval, by the rule and by the house rule (z_max = 1)."""
+    err, count, none = 0.0, 0, (NONE,) * 3
+    for seed in (*MISSED, *range(150)):
+        z, r = wide_list(np.random.default_rng(seed))
+        w, Z = upfolded_roots(0.0, z, r, none)
+        kept, _, good = rule(w, Z, 0.0) if len(w) else (0, None, False)
+        if good:
+            count += 1
+            whole = module.PairedPoleSum(np.zeros((1, 1)), z, r[:, None, None], none)
+            for sigma, options in ((whole, dict(compress=True)), (near_sum(z, r, none, 0.0), {}),
+                                   (whole, dict(compress=False))):
+                root = module.paired_root(0, 0.0, sigma, z_max=CLOSED_FORMS_Z_MAX, **options)
+                err = max(err, abs(root.energy - w[kept]), abs(root.weight - Z[kept]))
+    for seed in MISSED_BY_SCAN:
+        z, r = wide_list(np.random.default_rng(seed))
+        r = np.where(z.imag == 0.0, np.abs(r), r)
+        w, Z = upfolded_roots(0.0, z, r, none)
+        house = int(np.argmax(np.where((Z > 0.0) & (Z <= 1.0), Z, 0.0)))
+        root = module.paired_root(0, 0.0, module.PairedPoleSum(np.zeros((1, 1)), z, r[:, None, None], none))
+        err = max(err, abs(root.energy - w[house]), abs(root.weight - Z[house]))
+    return check(err < ROOT_TOL and count > 100, f'{len(MISSED) + 150} lists with one to three complex pairs in an '
+                 f'interval at least 1.4 Ha wide, and {len(MISSED_BY_SCAN)} by the house rule: the root kept and Z = '
+                 'those of the upfolded matrix', f'{err:.1e}, {count} with a quasiparticle')
 
 
 def cases():
@@ -269,7 +323,7 @@ def check_molecules(cycles):
 
 
 def check_choice(c2):
-    """3. Which list quasiparticle takes, and the refusals."""
+    """4. Which list quasiparticle takes, and the refusals."""
     p = c2.nocc - 1
     kind = lambda **options: type(c2.quasiparticle(p, **options)[1]).__name__          # noqa: E731
     kinds = with_module('CLOSED_FORMS_LIST_MAX', c2.pole_count(p) - 1, lambda: [
@@ -290,6 +344,7 @@ def run():
     warnings.simplefilter('ignore')
     t0 = time.time()
     ok = check_constructed()
+    ok &= check_wide()
     cycles = cases()
     ok &= check_molecules(cycles)
     ok &= check_choice(cycles['H2O/6-31G'])

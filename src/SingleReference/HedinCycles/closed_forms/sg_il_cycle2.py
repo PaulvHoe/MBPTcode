@@ -76,7 +76,7 @@ pole, 284 GB for one orbital of CO2 in aug-cc-pVTZ. The quasiparticle's root nee
 alone and the sum of the others (`sigma_near`, a NearPoleSum), which `quasiparticle` takes for a long list.
 """
 import threading
-from functools import cached_property
+from functools import cached_property, partial
 from itertools import groupby
 
 import numpy as np
@@ -86,12 +86,12 @@ from scipy.optimize import brentq, minimize_scalar
 from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
-                                         CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_LIST_MAX, CLOSED_FORMS_OCCUPIED_GAP,
-                                         CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
+                                         CLOSED_FORMS_ENDS_MB, CLOSED_FORMS_FORK_BLOCKS, CLOSED_FORMS_LIST_MAX,
+                                         CLOSED_FORMS_OCCUPIED_GAP, CLOSED_FORMS_PAIR_DISTANCE, CLOSED_FORMS_POLE_MERGE,
                                          CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_REAL_TOL, CLOSED_FORMS_RESIDUE_MAX,
                                          CLOSED_FORMS_SCAN_CELL, CLOSED_FORMS_SCAN_DEGREE, CLOSED_FORMS_SCAN_INTERVALS,
-                                         CLOSED_FORMS_SCAN_NODES, CLOSED_FORMS_TRIPLE_GAP, CLOSED_FORMS_Z_MAX,
-                                         HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
+                                         CLOSED_FORMS_SCAN_NODES, CLOSED_FORMS_SCAN_RATIO, CLOSED_FORMS_TRIPLE_GAP,
+                                         CLOSED_FORMS_Z_MAX, HEDIN_QP_WINDOW, QP_WINDOW_Z_MIN)
 from src.Base.utils.parallel.processes import fork_available, fork_ranges, shared_zeros
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart, signed_casida
@@ -336,14 +336,29 @@ def _sample_points():
                                      1.0 - near]))
 
 
+def _split(eq, edges):
+    """The ends `edges` of the intervals of a search, ascending, with three more for each complex pole of eq at x +- i g
+    whose interval is wider than CLOSED_FORMS_SCAN_RATIO times g: x - g, x and x + g. Beside such a pole F changes
+    within g, which the points of a wide interval (`_sample_points`) can pass over, and they are dense at its ends."""
+    z = np.concatenate([eq.zc, eq.pa, eq.pb])
+    k = np.searchsorted(edges, z.real)
+    inside = (k > 0) & (k < len(edges))
+    x, g, k = z.real[inside], np.abs(z.imag[inside]), k[inside]
+    wide = edges[k] - edges[k - 1] > CLOSED_FORMS_SCAN_RATIO * g
+    x, g = x[wide], g[wide]
+    new = np.concatenate([x - g, x, x + g])
+    return np.unique(np.concatenate([edges, new[(new > edges[0]) & (new < edges[-1])]]))
+
+
 def _scan(eq, singular, center, window=HEDIN_QP_WINDOW):
     """[(root, Z)] of F in the intervals between the singular points within window of center, at most
-    CLOSED_FORMS_SCAN_INTERVALS on each side of it. Each interval is sampled at `_sample_points`, and each bracket is
-    refined by brentq."""
+    CLOSED_FORMS_SCAN_INTERVALS on each side of it, wide ones split beside the complex poles (`_split`). Each interval
+    is sampled at `_sample_points`, and each bracket is refined by brentq."""
     s = np.unique(singular[np.abs(singular - center) < window])
     k, cap = int(np.searchsorted(s, center)), CLOSED_FORMS_SCAN_INTERVALS
     edges = np.concatenate([[center - window] if k <= cap else [], s[max(0, k - cap):k + cap],
                             [center + window] if k + cap >= len(s) else []])
+    edges = _split(eq, edges)
     t = _sample_points()
     roots = []
     for lo, hi in zip(edges[:-1], edges[1:]):
@@ -408,11 +423,12 @@ def _refined(eq, a, b, up):
 
 def _roots_near(eq, singular, reach):
     """(w, Z): the roots of F within reach (Ha) of its level, ascending, and their weights Z = 1 / F'(w). Every interval
-    between the singular points is sampled as `_scan` does it, without its cap: CLOSED_FORMS_SCAN_CELL intervals in a
-    row share one stretch of eq, and their brackets are refined together. Two roots closer together than the points of
-    their interval can be missed."""
+    between the singular points is split and sampled as `_scan` does it, without its cap: CLOSED_FORMS_SCAN_CELL
+    intervals in a row share one stretch of eq, and their brackets are refined together. Two roots closer together than
+    the points of their interval can be missed."""
     level = eq.level
     edges = np.concatenate([[level - reach], np.unique(singular[np.abs(singular - level) < reach]), [level + reach]])
+    edges = _split(eq, edges)
     t, found = _sample_points(), []
     for i in range(0, len(edges) - 1, CLOSED_FORMS_SCAN_CELL):
         ends = edges[i:i + CLOSED_FORMS_SCAN_CELL + 1]
@@ -546,8 +562,9 @@ def paired_root(p, e_p, sigma, scan=False, out=None, compress=None, window=CLOSE
     - 'local': Newton's method on F moves that root within its interval between the real poles and the singular
       points, with Z = 1 / F'(w) = 1 / (1 - S_real'(w) - S_c'(w)).
     - 'scan': F on the intervals between those points within HEDIN_QP_WINDOW of that root, at most
-      CLOSED_FORMS_SCAN_INTERVALS on each side (`_scan`). A sign change of F between two sampled points, or a turn of F
-      toward zero that crosses it, brackets a root, refined by brentq.
+      CLOSED_FORMS_SCAN_INTERVALS on each side, wide ones split beside the complex poles above them (`_scan`,
+      `_split`). A sign change of F between two sampled points, or a turn of F toward zero that crosses it, brackets a
+      root, refined by brentq.
     The root of largest Z in (0, 1] (`select_qp_root`) among the local root and the scan's is kept. scan=True leaves
     the local root out (a check of the scan). The scan costs about 2 CLOSED_FORMS_SCAN_INTERVALS (CLOSED_FORMS_SCAN_NODES
     + 40) evaluations of the pole sum, 6 s for 7.5e5 poles. It does not see two roots closer together than the points
@@ -748,17 +765,23 @@ def _as_worker(run):
     return child
 
 
-def each_task(fn, count, workers=1, name=None):
+def each_task(fn, count, workers=1, name=None, turns=False):
     """fn(i) for i in range(count) (the cost note's lever L2): in order here, or, where forking(workers, count), over
-    that many processes forked from this one, each on a contiguous range of the tasks in order with BLAS at one thread
-    under them (processes.fork_ranges, whose RuntimeError carries a failed child's traceback and names its tasks by
-    name(i)). fn returns nothing and writes into arrays from task_array. The children read the parent's arrays (R and
-    L, say) without copying them, and each task is the same arithmetic either way, so the workers give the serial
-    numbers bitwise where the serial loop runs BLAS at one thread too."""
+    that many processes forked from this one, each on a contiguous range of the tasks in order, or with `turns` on every
+    workers-th task, for tasks whose cost changes steadily along the list. BLAS runs at one thread under them
+    (processes.fork_ranges, whose RuntimeError carries a failed child's traceback and names its tasks by name(i)). fn
+    returns nothing and writes into arrays from task_array. The children read the parent's arrays (R and L, say)
+    without copying them, and each task is the same arithmetic either way, so the workers give the serial numbers
+    bitwise where the serial loop runs BLAS at one thread too."""
     if forking(workers, count):
+        workers = min(workers, count)
         with blas_single_threaded(min_threads=1):
-            fork_ranges(_as_worker(lambda i0, i1: [fn(i) for i in range(i0, i1)]), count, min(workers, count),
-                        name=name)
+            if turns:
+                named = name or (lambda i: f'task {i}')
+                fork_ranges(_as_worker(lambda k0, k1: [fn(i) for k in range(k0, k1) for i in range(k, count, workers)]),
+                            workers, workers, name=lambda k: f'{named(k)} and every {workers}th task after it')
+            else:
+                fork_ranges(_as_worker(lambda i0, i1: [fn(i) for i in range(i0, i1)]), count, workers, name=name)
         return
     for i in range(count):
         fn(i)
@@ -1782,29 +1805,33 @@ class SGILCycle2:
         occ = f[None, :] - f[:, None]                                               # [m, n]: f_n - f_m
         return dens, occ
 
-    def resolvent(self, h, z, near=None, transposed=False):
+    def resolvent(self, h, z, near=None, transposed=False, zeros=None):
         """(z_a - H1)^-1 on the irrep h for the frequencies z (a,), closed on its orbitals, without the poles near[a]
-        (their places among the irrep's), or (z_a - H1^T)^-1 with transposed (resolvent.Resolvent)."""
+        (their places among the irrep's), or (z_a - H1^T)^-1 with transposed. zeros is resolvent.Resolvent's."""
         row, x = self.sym.rows[h], self.poles[h]
         B, A = self.Cb[np.ix_(row.orbs, row.sat)], self.C[np.ix_(row.sat, row.orbs)]
         right, left = x.right_columns, x.left_columns
         if transposed:
             B, A, right, left = A.T, B.T, left, right
-        return Resolvent(self.e[row.orbs], B, A, self.D[row.sat], z, near, x.E, right, left)
+        return Resolvent(self.e[row.orbs], B, A, self.D[row.sat], z, near, x.E, right, left, zeros)
 
     def _occupied_lines(self, hx, w):
         """{h: (left, right)}, chi_at's resolvents for the ends of the pair irrep hx: left acts at E_m - w on the rows
         L_m^T H of the occupied poles m of h, right at E_n + w on the columns H R_n of those n of h ^ hx, both without
-        the pairs (m, n) of occupied poles within CLOSED_FORMS_OCCUPIED_GAP of w, dark poles included."""
-        out = {}
+        the pairs (m, n) of occupied poles within CLOSED_FORMS_OCCUPIED_GAP of w, dark poles included. Their matrices
+        are built on self.workers forked processes (lever L2)."""
+        out, zeros = {}, partial(task_array, forking(self.workers, self.workers))
         for h in self.sym.coupled:
             x, y = self.poles[h], self.poles[h ^ hx]
             if y is None:
                 continue
             ms, ns = np.flatnonzero(x.f), np.flatnonzero(y.f)                       # the occupied slice comes first
             close = np.abs(w - x.E[ms][:, None] + y.E[ns][None, :]) < CLOSED_FORMS_OCCUPIED_GAP
-            out[h] = (self.resolvent(h ^ hx, x.E[x.occupied] - w, [ns[c] for c in close[x.occupied]], transposed=True),
-                      self.resolvent(h, y.E[y.occupied] + w, [ms[c] for c in close.T[y.occupied]]))
+            out[h] = (self.resolvent(h ^ hx, x.E[x.occupied] - w, [ns[c] for c in close[x.occupied]], True, zeros),
+                      self.resolvent(h, y.E[y.occupied] + w, [ms[c] for c in close.T[y.occupied]], zeros=zeros))
+        parts = [(line, i) for pair in out.values() for line in pair for i in range(line.parts)]
+        each_task(lambda k: parts[k][0].build(parts[k][1]), len(parts), self.workers, turns=True,
+                  name=lambda k: f'part {k} of the resolvents of chi^(2) at w = {w:.6g}')
         return out
 
     def chi_at(self, w, irreps=None):
@@ -1826,16 +1853,17 @@ class SGILCycle2:
         meets the vertex with the occupied poles alone, which are n_o / n of all (2026-12-23). The occupied pairs within
         CLOSED_FORMS_OCCUPIED_GAP of w, whose terms are large, are left out of both sums (`resolvent.Resolvent`).
 
-        The ends Q and the occupied poles go in chunks (lever L3). The chunks of ends run on self.workers forked
-        processes (lever L2), each writing its own rows Q of Z. Inside a worker of a stage that is forked itself (route
-        C's nodes) they run in turn."""
+        The ends Q and the occupied poles go in chunks (lever L3), the ends in chunks of CLOSED_FORMS_ENDS_MB at most,
+        so that there are enough for many workers. The resolvents and then the chunks of ends run on self.workers
+        forked processes (lever L2), each chunk writing its own rows Q of Z. Inside a worker of a stage that is forked
+        itself (route C's nodes) they run in turn."""
         n, F, sym = self.n, self.F, self.sym
         naux = F.shape[0]
         out = np.zeros((naux, naux), dtype=complex)
         for hx in (h for h in self.factors if irreps is None or h in irreps):
             qs = self.factors[hx]
             lines = self._occupied_lines(hx, w)
-            pieces = chunks(len(qs), sym.vertex_bytes(hx), self.chunk_mb)
+            pieces = chunks(len(qs), sym.vertex_bytes(hx), min(self.chunk_mb, CLOSED_FORMS_ENDS_MB))
             Z = task_array(forking(self.workers, len(pieces)), (len(qs), n, n))
 
             def ends(i):

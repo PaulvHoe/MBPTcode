@@ -4756,6 +4756,14 @@ CLOSED_FORMS_PAIR_DISTANCE = 1e-2
 # thread for a list of 7.5e5 poles with 12540 of them within the window (2026-12-08).
 CLOSED_FORMS_SCAN_INTERVALS = 64
 CLOSED_FORMS_SCAN_NODES = 16
+# CLOSED_FORMS_SCAN_RATIO: an interval of these searches wider than this many times the distance g (Hartree) from the
+# axis of a complex pole x +- i g above it is split at x - g, x and x + g (`sg_il_cycle2._split`). The equation's
+# function changes there within g, and the sampled points of a wide interval can lie on both sides of such a change
+# without showing it. Of 10139 constructed lists, most of them with one to three such poles in an interval of 0.4 to 2.6
+# Ha without a real pole, 42 lost their quasiparticle root without the split and none with it, at every ratio from 2 to
+# 20, against the eigenvalues of the upfolded matrix. 101 rows of eight molecules keep their root to the last digit, and
+# the search its time (2026-12-23).
+CLOSED_FORMS_SCAN_RATIO = 5.0
 # CLOSED_FORMS_SCAN_CELL and CLOSED_FORMS_SCAN_DEGREE: with weights above one allowed (the next constant) the root's
 # search looks at every interval within HEDIN_QP_WINDOW of the level, sampled at the points of the two constants above
 # but without their cap (`sg_il_cycle2._roots_near`). CLOSED_FORMS_SCAN_CELL neighbouring intervals share one short sum:
@@ -4824,8 +4832,8 @@ CLOSED_FORMS_COMPRESS_TOL = 1e-8
 # CLOSED_FORMS_CHUNK_MB: the closed forms' exact cost lever L3 (CLOSED_FORMS_COST_2026-12-21.md of the
 # Christmas sizing, 2026-12-21), in MB per process, since each forked worker holds chunks of its own. These go in
 # chunks of about this many MB of arrays each, and only the order of the sums changes:
-# - the ends of the vertex's blocks (`point_group.RowIrreps.vertex_bytes`, in the pole list and in chi_at, whose
-#   chunks of ends are also the tasks of its forked workers, 82 for Ne in aug-cc-pVTZ without its point group),
+# - the ends of the vertex's blocks (`point_group.RowIrreps.vertex_bytes`) in the pole list. Those of chi_at and of
+#   route C are the tasks of forked workers and take CLOSED_FORMS_ENDS_MB below where that is less,
 # - the poles m of the unit poles' left products and of the two-boson arrays in SG-I/L's pole list
 #   (`SGILCycle2.sigma_c_diagonal`),
 # - the occupied poles of G^(1) whose products with the vertex give the density response (`SGILCycle2.chi_at`),
@@ -4835,6 +4843,14 @@ CLOSED_FORMS_COMPRESS_TOL = 1e-8
 # thread of the workstation a complex product of 150 rows or more ran within 5 % of its rate at 1000 rows in two runs,
 # 2026-12-21).
 CLOSED_FORMS_CHUNK_MB = 256
+# CLOSED_FORMS_ENDS_MB: the chunks of ends of SG-I/L's chi^(2) at one frequency (`SGILCycle2.chi_at`) and of route C's
+# closures (`sg_gw_cycle2.SGGWContour._closed`) take at most this many MB of vertex
+# (`point_group.RowIrreps.vertex_bytes`) where CLOSED_FORMS_CHUNK_MB allows more, since the chunks are the tasks of the
+# forked workers. At 256 MB HF, N2 and CH2O in aug-cc-pVTZ had 6 to 10, 5 to 7 and 155 to 206 of them for a pair irrep,
+# too few for 32 workers on the lighter ones, and Ne had one. With 8 MB each end is a chunk of its own from about HF on.
+# On one thread chi^(2) at one frequency took H2O/aug-cc-pVDZ 3.6 s in chunks of two ends, about 8 MB, against 3.4 s in
+# one chunk of 44, and N2/cc-pVDZ, whose ends are below 1 MB, keeps chunks of more than ten (2026-12-23).
+CLOSED_FORMS_ENDS_MB = 8
 # CLOSED_FORMS_FORK_BLOCKS: SG-I/L's pole list takes its 2 n_S unit poles in this many blocks (fewer where there are
 # fewer unit poles), each block's sums in a row of its own (n n_S complex numbers, 18 MB for all 64 rows for HF in
 # aug-cc-pVTZ), so that the forked workers of lever L2 (SGILCycle2.workers, processes.fork_ranges over the blocks)
@@ -4932,15 +4948,25 @@ CLOSED_FORMS_CD_NEAR_RATIO = 3.0
 # holds more poles, each a vector more at every node, and a narrower one may lose a root search, whose steps are at most
 # CLOSED_FORMS_CD_NEWTON_REACH, so that a second pass is needed.
 CLOSED_FORMS_CD_WINDOW = 0.25
+# CLOSED_FORMS_CD_PHASE_STEP: route C counts the poles of W^(2) that have crossed the imaginary axis by the turn of the
+# phase of det(1 - dchi(i nu)) over its nodes (`sg_gw_cycle2.crossed_poles`, 2026-12-23). Beside a pole close to the
+# axis the phase turns by about pi within the pole's distance from it. A turn between two neighbouring nodes above this,
+# in units of pi, raises the named flag 'hedin_contour_grid_coarse', since the grid then does not resolve such a pole.
+# Two such turns between the same two nodes that add up to 2 pi go unseen (the method page).
+# Measured on 490 random four-level models, the default grid against route A at two points beside each of the two middle
+# levels: Sigma_pp to 1.1e-6 Ha at most on the 432 models below 0.1, and off by more than 1e-6 Ha on 56 of the 58
+# others, by up to 1e-3 Ha between 0.1 and 0.2 and by up to 2 Ha beyond. The turn is below 0.005 on C2, N2, HF and Ne
+# in aug-cc-pVTZ.
+CLOSED_FORMS_CD_PHASE_STEP = 0.1
 # CLOSED_FORMS_CD_NEWTON_STEP, CLOSED_FORMS_CD_NEWTON_TOL, CLOSED_FORMS_CD_NEWTON_MAX_ITER,
 # CLOSED_FORMS_CD_NEWTON_REACH, CLOSED_FORMS_CD_NEWTON_Z_MIN: route C's quasiparticle root
 # (`sg_gw_cycle2.newton_root`). One evaluation of Sigma_pp at x + i h, h = CLOSED_FORMS_CD_NEWTON_STEP (Ha), gives the
 # value and the slope at x with the errors h^2 / 2 |Sigma_pp''| and h^2 / 6 |Sigma_pp'''|, and the slope carries a
 # rounding error of about 1e-18 / h. Where G^(1) has complex poles, whose conjugate terms cancel in the imaginary part,
-# it is up to 1e-15 / h (Z then differs by up to 7e-9 between two ways of summing, CO/STO-3G). Against exact pole lists
-# on H4, LiH, Ne and HF/6-31G (2026-12-22, 13 levels) the
-# value at h = 1e-7 is within 5e-15 Ha of the one at x, and 5e-12 Ha for LiH's Li 1s (|Sigma''| = 1e3 / Ha), and the
-# slope within 2.4e-10. At h = 1e-6 the value is off by up to 5e-10 Ha there, and at 1e-8 the slope by up to 1e-9. The
+# it is 1e-15 to 1e-14 Ha / h: two evaluations of Z differ by up to 7e-9 for CO/STO-3G and 1e-7 for HF's second level
+# in aug-cc-pVTZ (2026-12-23). Against exact pole lists on H4, LiH, Ne and HF/6-31G (2026-12-22, 13 levels) the value at
+# h = 1e-7 is within 5e-15 Ha of the one at x, and 5e-12 Ha for LiH's Li 1s (|Sigma''| = 1e3 / Ha), and the slope within
+# 2.4e-10. At h = 1e-6 the value is off by up to 5e-10 Ha there, and at 1e-8 the slope by up to 1e-9. The
 # search ends when the last two points' cubic and parabola give the same Z to CLOSED_FORMS_CD_NEWTON_TOL of its value,
 # or when a step is below that number in Ha. On 228 searches on the pole lists of seven small systems (from SG-I/L's
 # root for SG-Gamma/W, and from 3e-4 to 1e-2 Ha off for SG-I/L) this took 2 to 6 evaluations, 2.2 in the mean, and
