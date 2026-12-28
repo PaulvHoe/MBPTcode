@@ -446,10 +446,13 @@ each hold an exact zero.
 - The factor cut (`leading_factors`) diagonalizes the factors' Gram matrix one pair irrep at a time, with the same cut
   against the largest eigenvalue of all, so that it keeps as many factors as without irreps.
 
-Where the integrals or the one-body part couple orbitals of different irreps above `HEDIN_IRREP_TOL` = 1e-10 of their
+Where the integrals or the one-body part couple orbitals of different irreps above `HEDIN_IRREP_TOL` = 1e-7 of their
 largest elements, or pyscf cannot label an orbital, `from_pyscf` builds the system without irreps and raises
 `'hedin_irreps_broken'`. The start line does the same where its Fock matrix couples irreps above that bar (its SCF
-then ended on a density that breaks the point group): it takes one eigh and runs without irreps.
+then ended on a density that breaks the point group): it takes one eigh and runs without irreps. The bar lies above
+pyscf's rounding, which grows with the diffuse functions of the basis: 3.5e-10 on CH4 and 3.1e-9 on SiH4 in aug-cc-pVTZ,
+which lost their irreps at the bar of 1e-10 used until 2026-12-28. Random couplings of 1e-7 planted in all these elements
+at once and then left out move an IP by at most 0.1 meV on Ne/6-31G and 0.003 meV on H2O/6-31G.
 
 Where pyscf ran with symmetry, `from_pyscf` refuses orbitals that are not orthonormal, max |Cᵀ S C − 1| above
 `HEDIN_ORTHONORMAL_TOL` = 1e-10 with C the orbitals and S the atomic orbitals' overlap. pyscf takes a point group
@@ -561,7 +564,8 @@ numerics' identity at False, so records of the code before it keep their identit
 worker for CH4 in aug-cc-pVTZ (N = 137 orbitals, N_aux = 415 factors, 310 transfers, two target columns), and its arrays
 did not fit a node. Inside `mpi_grid.distributed(comm)` one run now spreads over MPI ranks, one a node ([Threads and
 MPI](../parallel.md#the-hedin-cycles) has the commands). Every rank runs the whole cycle loop on rank 0's settings,
-system, start line and factors, and the ranks share the two parts that carry the cost, each rank over its own workers:
+system, start line and factors, also where rounding on another type of CPU gave its own system another number of Coulomb
+factors (`backend._rank0_arrays`), and the ranks share the two parts that carry the cost, each rank over its own workers:
 the transfers of the vertex box in the self-energy tangent, for every scheme (`Tangents._sigma_terms`, contiguous
 shares, every rank ending with every rank's rows verbatim), and in a run with targets the start's vertex over the boson
 frequencies (`MatsubaraBackend._pair_vertex`). Every sum over the ranks or workers runs in fixed pieces that are added
@@ -1407,7 +1411,8 @@ and LUMO by 1 to 7 meV between m_boson 56 and 896, with negative-weight and inst
 pair irrep against `coulomb_factors`' on Ne, H2O and N2 in 6-31G (as many factors, their eigenvalues within 1.4e-15
 of the largest, the dropped part between pair irreps 0 to 1.7e-14), Ne's SO3 ids and N2's Dooh ids modulo 10 against
 pyscf's D2h labels level by level, the refusals (h or a factor across irreps, irreps at the spin bit, orbitals that
-are not orthonormal where pyscf ran with symmetry) and orbitals labelled wrongly (`'hedin_irreps_broken'`, no
+are not orthonormal where pyscf ran with symmetry), integrals that couple irreps by rounding (3.1e-9, the factors of
+integrals without the coupling) and by ten times the bar, and orbitals labelled wrongly (`'hedin_irreps_broken'`, no
 irreps), the start line by irrep against one eigh (levels 2e-15 Ha, degenerate projectors 2e-14) and its fallback
 with the flag, CH4/6-31G at the panel's geometry in Cs (levels of two irreps 5e-6 Ha apart, K still exactly block
 diagonal), K exactly zero between Ne's pair blocks (singlet and triplet, also with factor_cut 1e-2), the blocked solve
@@ -1442,16 +1447,19 @@ with every pair, with weighted pairs and with the closed sums (0.91 to 1.01), th
 responses (cycle 2's density response, excitations and static ratio refused with one, two or all orbitals as targets,
 cycle 1's response and the spin responses bitwise those of the run without) complete it.
 
-`tests/test_hedin_cycles_ranks.py` (fast, 35 s) holds one run split over ranks, workers and blocks of memory. SG-I/L
+`tests/test_hedin_cycles_ranks.py` (fast, 36 s) holds one run split over ranks, workers and blocks of memory. SG-I/L
 with a target, weighted pairs and the closed sums on H2O/STO-3G over 2, 3 and 9 simulated ranks (more than its 7
 transfers), without the closed sums on N2/STO-3G over 2, and SG-Γ/W on H2O over 2 give the run on one rank bitwise on
-every rank, though each rank brings orbitals of other signs and a β that differs in its last digits. So do two forked
+every rank, though each rank brings orbitals of other signs, every other rank one Coulomb factor fewer, and a β that
+differs in its last digits. So do two forked
 workers, and over 2 ranks, on H2 and LiH in STO-3G at small grids, the cycle-based schemes, cycle 3 with and without the
 lag, targets with every pair, from the start `'H'`, with a factor cut and in spin orbitals, SG-Γ/W with both linearized
 options and with the closed sums, and cycle 2's density response, `other_hartree`'s run and a quasiparticle, each read by
 every rank. A self-energy that a factor 1 + 1e-13 moves on one rank ends as rank 0's on both, and a factor 1 + 1e-6 is
 refused on both, as are a backend built before the ranks' block and a run that one rank's memory cannot hold, after which
-the ranks make the next run together. At a tile that leaves one row orbital and two box frequencies to a block, Σ^(2) agrees to 1.8e-16, and over 2
+the ranks make the next run together. A rank whose factor cut keeps another number of factors, whose system or start has
+no irreps or whose closed sums fail their grid's check takes rank 0's, and ranks that hold two molecules are refused. At a
+tile that leaves one row orbital and two box frequencies to a block, Σ^(2) agrees to 1.8e-16, and over 2
 ranks bitwise. At a tile between, every rank takes two row orbitals at a time, whatever its share of the transfers, and
 2 ranks again give the run on one bitwise. The new parts are held against their plain forms: the start's vertex on its pairs against the dense solve
 in every way the code reads it (4.8e-16), the kernel's matrix against the kernel applied to every unit pair, the final

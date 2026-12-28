@@ -11,8 +11,8 @@ tests/test_hedin_cycles_targets.py, everything at one BLAS thread.
 1. Ranks: SG-I/L with a target, weighted pairs and the closed boson sums on H2O over 2, 3 and 9 ranks (9 are more than
    the 7 transfers, so that some ranks hold none), the same on N2 without the closed sums over 2 ranks, and SG-Gamma/W
    in every column on H2O over 2 ranks, each bitwise the run on one rank, on every rank. Each rank gets a system of its
-   own, its orbitals with other signs, and a beta that differs in the last digits, as separate SCF runs would give, so
-   that the check fails where a rank keeps its own.
+   own, its orbitals with other signs, on odd ranks one Coulomb factor fewer, and a beta that differs in the last
+   digits, as separate SCF runs on CPUs of two types would give, so that the check fails where a rank keeps its own.
 2. The other schemes and options over 2 ranks, bitwise one rank in the same way, on H2 and LiH in STO-3G at small grids
    (option_runs): the cycle-based schemes, cycle 3 with and without the lag, a target without weighted pairs, from the
    start 'H', with a factor cut and in spin orbitals, SG-Gamma/W with both linearized options and with the closed boson
@@ -45,6 +45,11 @@ tests/test_hedin_cycles_targets.py, everything at one BLAS thread.
    least twice what the met box holds (its sums and their copy).
 10. The refusals: a closing line without target columns, sources that are not the Coulomb factors, a box part met by
    another line than the self-energy's, and one in SG-Gamma/W's self-energy.
+11. The shapes of rank 0 (backend._rank0_arrays): three ranks of N2 in D2h, two of which hold one Coulomb factor fewer,
+   no irreps, a start that lost them, or one factor fewer after the factor cut, each get the system, start line and
+   factors of the run on one rank, bitwise, and where rank 0 has no irreps no rank has. The systems handed in stay as
+   they were. Closed boson sums that rank 1 alone would leave out are taken by both. Ranks that hold two different
+   molecules are refused, on both.
 
 Run: python tests/test_hedin_cycles_ranks.py (about 30 s on one BLAS thread, two forked workers for a second, 1.5 GB
 peak footprint), or under pytest.
@@ -65,13 +70,14 @@ import test_hedin_cycles_targets
 from test_hedin_cycles_point_group import backend, mean_field, refused, system_of
 from test_hedin_cycles_speedups import cpus
 from test_hedin_cycles_targets import CLOSED_COUNTS, homo
+from src.Base.numerics.constants import HEDIN_IRREP_TOL
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel import memory, simulated_comm
 from src.Base.utils.parallel.mpi_grid import current_comm, distributed
 from src.Base.utils.parallel.simulated_comm import run_simulated
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles import run_cycles
-from src.SingleReference.HedinCycles.matsubara import dlr, tangents
+from src.SingleReference.HedinCycles.matsubara import backend as backend_module, dlr, starts, tangents
 from src.SingleReference.HedinCycles.matsubara.backend import MatsubaraBackend, PairVertex, ThreePoint, real_product
 from src.SingleReference.HedinCycles.matsubara.quasiparticles import quasiparticle
 from src.SingleReference.HedinCycles.matsubara.systems import Reference, System
@@ -97,11 +103,12 @@ WAIT = 30.0
 
 
 def rank_system(label, rank, ncore=0, spin_adapted=True):
-    """The system of label as this rank's own SCF might give it: every (rank + 1)-th orbital with the other sign."""
+    """The system of label as this rank's own SCF might give it: every (rank + 1)-th orbital with the other sign, and on
+    odd ranks without the smallest Coulomb factor, as where rounding puts it below HEDIN_FACTOR_TOL on their CPU."""
     s = system_of(label, SYMMETRY[label], spin_adapted, ncore)
     d = np.where(np.arange(s.norb) % (rank + 1) == 0, -1.0, 1.0) if rank else np.ones(s.norb)
     ref = Reference(d[:, None] * s.reference.density * d, s.reference.levels)
-    return System(d[:, None] * s.h * d, d[:, None] * s.B * d, s.nelec, s.name, s.spin, ref, s.irreps)
+    return System(d[:, None] * s.h * d, d[:, None] * s.B[rank % 2:] * d, s.nelec, s.name, s.spin, ref, s.irreps)
 
 
 def beta_of(label):
@@ -346,6 +353,61 @@ def check_one_calculation():
                       f'{whole:.2f} and {shared[0]:.2f} MB, {direction:.3f} MB a direction')
 
 
+def check_rank0_shapes():
+    """What a threshold decides on each rank, its arrays' shapes or presence: in what the backends hold, and for the
+    closed boson sums in a run."""
+    label, cut = 'N2-sto', 0.1
+    beta, whole = beta_of(label), [rank_system(label, rank) for rank in range(3)]
+    bare = [System(s.h, s.B, s.nelec, s.name, s.spin, s.reference) for s in whole]              # without irreps
+
+    def inputs(systems, comm=None):
+        alg = backend(label, system=systems[0 if comm is None else comm.Get_rank()], beta=beta, factor_cut=cut)
+        s, st = alg.system, alg.start
+        return [s.h, s.B, s.irreps, s.reference.density, s.reference.levels, st.e, st.C, st.F, st.irreps, alg.ctx.B,
+                alg.ctx.B_hf, None if alg.ctx.pair_blocks is None else np.concatenate(alg.ctx.pair_blocks),
+                np.array([st.gap, st.mu, st.irreps_dropped or 0.0])]
+
+    def on_rank(rank, real, change):
+        """real with its result changed on one of the ranks."""
+        def call(*args):
+            out, comm = real(*args), current_comm()
+            return change(out) if comm is not None and comm.Get_rank() == rank else out
+        return call
+
+    def equal(got, one):
+        return len(got) == len(one) and all((a is None) == (b is None) and (a is None or same(a, b))
+                                            for a, b in zip(got, one))
+    ok, one = True, inputs(whole)
+    counts, before = [len(s.B) for s in whole], [s.B.copy() for s in whole]
+    # rank 1 has no irreps, rank 2's start couples them above the bound, and rank 1 cuts one factor more
+    with setting(starts, 'eigh_by_irrep', on_rank(2, starts.eigh_by_irrep,
+                                                  lambda out: out[:3] + (10 * HEDIN_IRREP_TOL,))), \
+            setting(backend_module, 'leading_factors', on_rank(1, backend_module.leading_factors, lambda B: B[1:])):
+        every = endings(lambda comm: inputs([whole[0], bare[1], whole[2]], comm), 3)
+    ok &= check(counts[1] == counts[0] - 1 and one[2] is not None and one[8] is not None and len(one[9]) < len(one[10])
+                and all(equal(got, one) for got in every),
+                'ranks with other numbers of Coulomb factors, before and after the cut, and without irreps in the system '
+                'or in the start: every one takes rank 0\'s', f'{counts} factors, {len(one[9])} after the cut')
+    every = endings(lambda comm: inputs([bare[0], whole[1], whole[2]], comm), 3)
+    ok &= check(all(equal(got, inputs(bare)) and got[2] is None and got[11] is None for got in every),
+                'and where rank 0 has no irreps no rank has')
+    ok &= check(all(np.array_equal(s.B, b) for s, b in zip(whole, before)), 'the caller\'s systems stay as they were')
+    name = 'SG-Gamma/W with the closed sums'
+    systems = option_systems(name, 2)
+
+    def closed_run(comm=None):
+        alg = option_backend(name, systems, comm)
+        return [np.array(alg.closed_sums() is not None), option_run(name, alg).sigmas[2].at_grid()]
+    with setting(dlr.ClosedSums, 'reasons', on_rank(1, dlr.ClosedSums.reasons, lambda out: ['rank 1 alone'])):
+        one, every = closed_run(), endings(closed_run)
+    ok &= check(bool(one[0]) and all(equal(got, one) for got in every),
+                'closed boson sums whose grid fails its check on one rank alone: both take rank 0\'s, bitwise one rank')
+    other = [rank_system('H2-sto', 0), rank_system('LiH-sto', 1)]
+    said = endings(lambda comm: MatsubaraBackend(other[comm.Get_rank()], 'HF', Numerics(hedin=dict(MID, beta=beta))))
+    return ok & check(all(isinstance(e, str) and e.startswith('ValueError: lockstep') for e in said),
+                      'ranks that hold two different molecules are still refused, on both', f'{said[0]}'[:120])
+
+
 def check_workers():
     if cpus() < 2:
         print('  [skip] forked workers: this process may run on one CPU')
@@ -543,7 +605,8 @@ def run():
                                          ('the kernel\'s matrix', check_kernel_matrix),
                                          ('the final sums on the diagonal line', check_diagonal_sums),
                                          ('the vertex box met by the line', check_box_sum),
-                                         ('the refusals', check_refusals)), 1):
+                                         ('the refusals', check_refusals),
+                                         ('rank 0\'s shapes', check_rank0_shapes)), 1):
             print(f'{chr(10) if i > 1 else ""}-- {i}. {title}')
             ok &= fn()
     print('\nALL PASSED' if ok else '\nFAILURES DETECTED')

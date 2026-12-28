@@ -234,6 +234,8 @@ Three rules keep the ranks together:
 
 - Build the backend inside the block, where every rank takes rank 0's system, start line and factors. A backend built
   before it holds the orbitals of its own rank's SCF, and a run on it inside the block raises a ValueError on every rank.
+  The ranks' own systems must be of one molecule in one basis. They may differ by rounding, also in the number of their
+  Coulomb factors: CPUs of two types keep one or two more or fewer at the threshold `HEDIN_FACTOR_TOL`.
 - Inside the block, make every reading on every rank. `quasiparticle`, `excitations` and `other_hartree` gather the
   ranks' numerical flags there, so a call on rank 0 alone waits for the others for ever. After the block each rank
   reads for itself, and one rank can read alone.

@@ -207,7 +207,8 @@ def pure_coulomb_factors(eri_spatial, irreps):
     HEDIN_FACTOR_TOL times the largest of all blocks kept (in ascending order, as coulomb_factors orders them), so
     that each factor sits on the pairs of one pair irrep with exact zeros elsewhere. Returns the factors and the
     largest element of the matrix between two pair irreps relative to its largest element, which they leave out
-    (zero for integrals that keep the point group, rounding for pyscf's: 7.3e-12 on N2/6-31+G*)."""
+    (zero for integrals that keep the point group, rounding for pyscf's: 7.3e-12 on N2/6-31+G*, 3.1e-9 on
+    SiH4/aug-cc-pVTZ)."""
     n = eri_spatial.shape[0]
     V = eri_spatial.reshape(n * n, n * n)
     V = 0.5 * (V + V.T)

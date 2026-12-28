@@ -4292,13 +4292,16 @@ HEDIN_FACTOR_TOL = 1e-12
 # integrals' elements between pair irreps, and its start line diagonalizes the Fock matrix one irrep at a time and
 # drops the Fock matrix's elements between irreps. Each dropped part, relative to the largest element of its array,
 # must stay below this, and the one-body part's elements between irreps too: above it from_pyscf builds the system
-# without irreps and the start line takes one eigh, with the flag 'hedin_irreps_broken'. On N2/6-31+G* pyscf's
-# active-space integrals in its D2h orbitals carry 7.3e-12 between pair irreps (rounding in the integrals, which
-# reaches the static kernel at 1.5e-13 to 3.8e-12), 15 times below the factors' own error against those integrals
-# (7.6e-11 at HEDIN_FACTOR_TOL), and the start's Fock matrix 2.3e-14. On Ar/6-31+G* they are 0.0 and 7.8e-16. A
-# geometry that breaks the group beyond rounding fails by orders of magnitude (lever 4's review, 2026-12-18,
-# backend_cost_2026-12/review_lever4_2026-12-18 in the notes).
-HEDIN_IRREP_TOL = 1e-10
+# without irreps and the start line takes one eigh, with the flag 'hedin_irreps_broken'. What it lets through is
+# rounding in pyscf's integrals, which grows with the diffuse functions of the basis: between pair irreps 0.0 on
+# Ar/6-31+G*, 7.3e-12 on N2/6-31+G*, 3.5e-10 on CH4 and 3.1e-9 on SiH4 in aug-cc-pVTZ, whose one-body parts keep the
+# group to 3.9e-13 and 1.2e-11 (ADA job 1007729, 2026-12-24). At 1e-10, the value until 2026-12-28, those two
+# molecules lost their irreps, and that job's runs of them were killed for their memory. At 1e-7 the bound costs
+# little: with random couplings of that size planted in all these elements of the integrals and the one-body part at
+# once, leaving them out moves the levels and SG-I/L's cycle-2 IPs by at most 0.1 meV on Ne/6-31G, whose 2p level spans
+# three irreps, and by 0.003 meV on H2O/6-31G (2026-12-28). A geometry that breaks the group is caught by
+# HEDIN_ORTHONORMAL_TOL, and orbitals labelled wrongly couple irreps by orders of magnitude more.
+HEDIN_IRREP_TOL = 1e-7
 # HEDIN_ORTHONORMAL_TOL: from_pyscf takes the mean field's orbitals C as an orthonormal basis and, where pyscf ran
 # with symmetry, refuses them where max |C^T S C - 1| (S the atomic orbitals' overlap) is above this. pyscf takes a
 # point group wherever the geometry holds it to pyscf.symm.geom.TOLERANCE (1e-5 Bohr) and builds its symmetry-adapted

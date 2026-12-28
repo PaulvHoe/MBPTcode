@@ -11,7 +11,9 @@ says otherwise.
    part between pair irreps that they leave out below FACTOR_TOL, and from_pyscf's factors those, bitwise. Ne's (SO3)
    and N2's (Dooh) irreps are pyscf's D2h labels (symmetry_subgroup='D2h') level by level, as equal sets within each
    degenerate level of the two runs' orbitals in the order of their levels. irreps=False, and a molecule run without
-   symmetry, give a system without irreps on coulomb_factors' factors. The refusals: a System whose h couples two
+   symmetry, give a system without irreps on coulomb_factors' factors. Integrals that couple two pair irreps by
+   rounding, at SIH4_COUPLING of the largest, give the irreps and the factors of integrals without the coupling, and
+   ten times HEDIN_IRREP_TOL raises 'hedin_irreps_broken'. The refusals: a System whose h couples two
    irreps, or one of whose factors spans two pair irreps, spin_orbital's irreps at SPIN_IRREP_BIT, and from_pyscf on
    orbitals that are not orthonormal where pyscf ran with symmetry (a mean field's orbitals times 1 + 1e-4). Orbitals
    labelled wrongly (two of Ne's p orbitals' ids swapped in pyscf's tag) raise 'hedin_irreps_broken' and give a system
@@ -62,7 +64,7 @@ from src.Base.numerics.constants import HEDIN_IRREP_TOL
 from src.Base.numerics.numerics import Numerics
 from src.Base.utils.parallel.threads import blas_single_threaded
 from src.SingleReference.HedinCycles import run_cycles
-from src.SingleReference.HedinCycles.matsubara import starts, tangents
+from src.SingleReference.HedinCycles.matsubara import starts, systems, tangents
 from src.SingleReference.HedinCycles.matsubara.backend import Kernel, MatsubaraBackend, leading_factors
 from src.SingleReference.HedinCycles.matsubara.systems import (SPIN_IRREP_BIT, System, coulomb_factors, factor_irreps,
                                                                from_pyscf, pair_irreps, pure_coulomb_factors,
@@ -73,6 +75,8 @@ from src.SingleReference.HedinCycles.schemes import start_level
 #: (measured 2.5e-16 to 1.4e-15 on Ne, H2O and N2 in 6-31G), and the integrals' part between pair irreps that they leave
 #: out (0.0, 7.7e-17 and 1.7e-14)
 FACTOR_TOL = 1e-12
+#: pyscf's rounding between pair irreps on SiH4/aug-cc-pVTZ, relative to the largest integral (ADA job 1007729)
+SIH4_COUPLING = 3.1e-9
 #: the start line by irrep against one eigh of the same Fock matrix, in Ha (measured 2.0e-15 on Ne/6-31G and 1.8e-15 on
 #: H2O/6-31G)
 LEVEL_TOL = 1e-13
@@ -215,7 +219,7 @@ def check_systems():
     pair = pair_irreps(ne.irreps)
     a, b = np.argwhere(pair != 0)[0]
     h_bad = ne.h.copy()
-    h_bad[a, b] = h_bad[b, a] = 1e-6
+    h_bad[a, b] = h_bad[b, a] = 10 * HEDIN_IRREP_TOL * np.abs(ne.h).max()
     P = int(np.flatnonzero(factor_irreps(ne.B, ne.irreps) != pair[a, b])[0])
     B_bad = ne.B.copy()
     B_bad[P, a, b] = B_bad[P, b, a] = 1e-6
@@ -228,6 +232,29 @@ def check_systems():
                 and refused(lambda: from_pyscf(bad_mf, 'H2O', spin_adapted=True), 'not orthonormal'),
                 'refused: h coupling two irreps, a factor on two pair irreps, irreps at the spin bit, orbitals that '
                 'are not orthonormal')
+    # two-electron integrals that couple two pair irreps, (ab|cc) with a and b of two irreps
+    real = systems.pure_coulomb_factors
+
+    def coupled(size):
+        """Ne's system and flags, from integrals with one such element at `size` times the largest."""
+        def call(eri, irreps):
+            eri = eri.copy()
+            for i, j in ((a, b), (b, a)):
+                eri[i, j, 0, 0] = eri[0, 0, i, j] = size * np.abs(eri).max()
+            return real(eri, irreps)
+        found = []
+        systems.pure_coulomb_factors = call
+        try:
+            with collecting(found):
+                system = from_pyscf(mean_field('Ne'), 'Ne', spin_adapted=True)
+        finally:
+            systems.pure_coulomb_factors = real
+        return system, flags_of(found)
+    (kept, none), (lost, raised) = coupled(SIH4_COUPLING), coupled(10 * HEDIN_IRREP_TOL)
+    ok &= check(np.array_equal(kept.irreps, ne.irreps) and np.array_equal(kept.B, ne.B) and not none
+                and lost.irreps is None and 'hedin_irreps_broken' in raised,
+                f'integrals that couple irreps by rounding ({SIH4_COUPLING:.1e} of the largest) give the factors without '
+                f'the coupling, and ten times HEDIN_IRREP_TOL a system without irreps and the flag')
     mf = mean_field('Ne')
     ids = np.array(mf.mo_coeff.orbsym)
     p = np.flatnonzero(ids != ids[0])[:2]

@@ -75,8 +75,8 @@ from src.Base.numerics.constants import (HEDIN_BSE_RESTART, HEDIN_CONFLUENT, HED
                                          HEDIN_RANKS_TOL, HEDIN_SPIN_SYMMETRY_TOL, HEDIN_TARGET_VERTEX_COPIES,
                                          HEDIN_THERMAL_FACTOR, HEDIN_THERMAL_TOL)
 from src.Base.numerics.numerics import Numerics
-from src.Base.utils.parallel.mpi_grid import (agreement, allgather_ranges, contiguous_block, current_comm, distributed,
-                                               lockstep, n_ranks)
+from src.Base.utils.parallel.mpi_grid import (agreement, allgather_ranges, broadcast, contiguous_block, current_comm,
+                                               distributed, lockstep, n_ranks)
 from src.Base.utils.parallel.threads import resolve_workers
 from src.SingleReference.HedinCycles.matsubara import dlr
 from src.SingleReference.HedinCycles.matsubara.grids import Grids
@@ -235,14 +235,26 @@ def fermi_slope(x, beta):
     return -beta * expit(-beta * x) * expit(beta * x)
 
 
+def _rank0_arrays(*arrays):
+    """Rank 0's arrays on every rank of the current distribution (mpi_grid.lockstep), None where rank 0 has none, for
+    arrays whose shape or presence a threshold decides: written into this rank's own array where that has rank 0's
+    shape, else into a new one. lockstep alone refuses ranks with arrays of different shapes. A number at a threshold
+    falls on either side of it by rounding, which differs between two types of CPU: the ranks of ADA job 1007732 held
+    1477 and 1476 Coulomb factors of N2/aug-cc-pVTZ (HEDIN_FACTOR_TOL, 2026-12-24)."""
+    shapes = broadcast([None if a is None else (a.shape, a.dtype.str) for a in arrays], current_comm())
+    return lockstep([None if s is None else a if a is not None and (a.shape, a.dtype.str) == s else np.zeros(*s)
+                     for a, s in zip(arrays, shapes)])
+
+
 def _rank0_system(system):
-    """The system with rank 0's arrays on every rank of the current distribution (mpi_grid.lockstep), as a system of its
-    own: the caller's stays as it was."""
+    """The system with rank 0's arrays on every rank of the current distribution, as a system of its own: the caller's
+    stays as it was. The ranks may hold different numbers of Coulomb factors, and irreps or none (_rank0_arrays), but
+    not systems of different numbers of orbitals, which mpi_grid.lockstep refuses on every rank."""
     ref = system.reference
-    h, B, density, levels, irreps, rest = lockstep([
-        np.array(system.h), np.array(system.B), None if ref is None else np.array(ref.density),
-        None if ref is None or ref.levels is None else np.array(ref.levels),
-        None if system.irreps is None else np.array(system.irreps), (system.nelec, system.name, system.spin)])
+    h, density, levels, rest = lockstep([
+        np.array(system.h), None if ref is None else np.array(ref.density),
+        None if ref is None or ref.levels is None else np.array(ref.levels), (system.nelec, system.name, system.spin)])
+    B, irreps = _rank0_arrays(np.array(system.B), None if system.irreps is None else np.array(system.irreps))
     nelec, name, spin = rest
     return System(h, B, nelec, name, spin, None if ref is None else Reference(density, levels), irreps)
 
@@ -250,11 +262,10 @@ def _rank0_system(system):
 def _rank0_start(start):
     """Rank 0's start line on every rank, in place: its levels, orbitals and Fock matrix, the numbers they give, and the
     record of its SCF."""
-    start.e, start.C, start.F, start.irreps, rest = lockstep([
-        np.array(start.e), np.array(start.C), np.array(start.F),
-        None if start.irreps is None else np.array(start.irreps),
-        [start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped]])
-    start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped = rest
+    start.e, start.C, start.F = lockstep([np.array(start.e), np.array(start.C), np.array(start.F)])
+    start.irreps, = _rank0_arrays(None if start.irreps is None else np.array(start.irreps))
+    start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped = broadcast(
+        (start.gap, start.mu, start.iterations, start.commutator, start.irreps_dropped), current_comm())
 
 
 def _apart(mine, x):
@@ -796,8 +807,8 @@ class MatsubaraBackend:
             raise RuntimeError('a Coulomb factor in the start\'s orbitals spans two pair irreps, though the system\'s '
                                'factors and the start\'s orbitals each keep one: an inconsistent start line')
         # rank 0's factors: the eigenvectors that leading_factors rotates to are free up to signs and to rotations
-        # among degenerate ones
-        cut = lockstep(np.ascontiguousarray(leading_factors(B, self.numerics.hedin.factor_cut, labels)))
+        # among degenerate ones, and one at the cut may be kept on some ranks alone
+        cut, = _rank0_arrays(np.ascontiguousarray(leading_factors(B, self.numerics.hedin.factor_cut, labels)))
         self.ctx = Context(grids, self.start.mu, cut, system.spin, B, irreps)
         # the vertex solves set up in the point group's blocks and densely on a context with them (tangents.PAIR_BLOCKS),
         # counted where each solve is set up (in the parent for the schemes' runs of up to two cycles)
@@ -812,8 +823,9 @@ class MatsubaraBackend:
             closed_flags = []
             with collecting(closed_flags):
                 self._closed = self._build_closed_sums()
-            if n_ranks() > 1:                  # one set of nodes: pivoted QR may break near ties another way elsewhere
-                self._closed = lockstep(self._closed)
+            # one set of nodes, or none: elsewhere pivoted QR may break near ties another way, and the grid's check may
+            # fall on the other side of its bar
+            self._closed = broadcast(self._closed, current_comm())
             self.numerical_flags = gathered(flags + closed_flags)
 
     def run_comm(self):

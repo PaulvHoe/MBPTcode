@@ -9,7 +9,7 @@ SG-Gamma/W in every column) on the wire, where the ranks fork their workers afte
 ranks, being threads, never do:
 
   * every rank makes its own SCF and enters the run with its own orbitals, half of them with other signs on the odd
-    ranks,
+    ranks, which also hold one Coulomb factor fewer,
   * Sigma^(2) on every rank is rank 0's, bitwise,
   * and the run on one rank with one worker that rank 0 makes, to SPLIT_TOL (bitwise on nodes of one CPU type, printed),
   * each rank forks WORKERS workers, which leave without touching MPI, and the communicator still works after them.
@@ -41,7 +41,7 @@ WORKERS = 2
 
 
 def sigma2(name, rank, workers):
-    """Sigma^(2) of one of the runs from this rank's own SCF, its orbitals' signs those of rank_system(rank % 2)."""
+    """Sigma^(2) of one of the runs from this rank's own SCF, its signs and factors those of rank_system(rank % 2)."""
     label, scheme, targets, hedin = runs()[name]
     hedin = dict(hedin)
     alg = backend(label, symmetry=SYMMETRY[label], n_workers=workers,
