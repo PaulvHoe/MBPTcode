@@ -145,7 +145,10 @@ exact derivative of the first cycle whose response drops those blocks.
 The kernel has the paper's terms with the bosons of L^(1) (TDHF poles and amplitudes
 instead of bare pairs). It also has three- and two-boson terms from the derivative of
 the ladder inside L^(1). With the kernel of L^(1) set to zero it is the paper's kernel
-exactly. The triplet kernel needs the triplet bosons of L^(1).
+exactly. The triplet kernel needs the triplet bosons of L^(1). A first cycle whose A − B is
+not positive definite is refused (LinAlgError). `FirstCycleKernel` takes one with
+excitations of negative norm if it gets a solver for them (`signed_casida`), as
+[CB-B2](hedin-closed-forms.md#cb-b2s-cycle-2) passes.
 
 With L^(1) kept the kernel is not symmetric, because Σ_c^(1) has v at one end and
 Ξ^(1) at the other, and B depends on ω. The code averages each block with its mirror,

@@ -133,6 +133,11 @@ ROOT_CASES = (((-0.3, 0.5), (0.002, -0.01), (0.019, 1.027, 1.027), 'a quasiparti
               ((-0.3,), (-0.0215,), (2.872, 2.872, 2.872), 'no root with Z in (0, 1]', False))
 #: the RHF of each start (check 8 runs second_order_bse on it)
 MEAN_FIELDS = {}
+
+
+def most(*values):
+    """The largest of the values, nan where one of them is nan (Python's max can drop it)."""
+    return float(np.max(values))
 #: the order of the coupling expansion per molecule and its levels (both, or cycle 1's alone)
 ORDERS = {'H4/STO-3G': (4, ('start', 'cycle 1')), 'H2O/STO-3G': (3, ('cycle 1',))}
 H4 = ('H 0 0 0; H 0 0 1.8; H 0 0 3.6; H 0 0 5.4', 'sto-3g')
@@ -177,10 +182,10 @@ def check_sgil_limit(cases):
         d_list = rel(cb.sigma_c()(z), sg.sigma_c()(z))
         d_diag, d_root = 0.0, 0.0
         for p in (st.nocc - 2, st.nocc - 1, st.nocc):
-            d_diag = max(d_diag, rel(diagonal_at(*cb.sigma_c_diagonal(p), z), diagonal_at(*sg.sigma_c_diagonal(p), z)))
+            d_diag = most(d_diag, rel(diagonal_at(*cb.sigma_c_diagonal(p), z), diagonal_at(*sg.sigma_c_diagonal(p), z)))
             r1, r2 = cb.quasiparticle(p)[0], sg.quasiparticle(p)[0]
-            d_root = max(d_root, abs(r1.energy - r2.energy), abs(r1.weight - r2.weight))
-        ok &= check(max(d_list, d_diag, d_root) < ROUNDING_TOL,
+            d_root = most(d_root, abs(r1.energy - r2.energy), abs(r1.weight - r2.weight))
+        ok &= check(most(d_list, d_diag, d_root) < ROUNDING_TOL,
                     f"{name}: closure 'dyson', kernel 'L1', response 'TDHF' at the start's levels = SG-I/L",
                     f'list {d_list:.1e}, one-orbital path {d_diag:.1e}, roots and Z {d_root:.1e}')
     return ok
@@ -198,8 +203,8 @@ def check_closure(cases):
         d_bi = np.abs(c.L.T @ c.R - np.eye(c.N1)).max()
         d_res = 0.0
         for z in points(c):
-            d_res = max(d_res, rel((c.R / (z - c.E)[None, :]) @ c.L.T, np.linalg.inv(z * np.eye(c.N1) - Ht)))
-        ok &= check(max(d_eig, d_bi, d_res) < ROUNDING_TOL, f'{name}: the closure is the eigen-decomposition of H~',
+            d_res = most(d_res, rel((c.R / (z - c.E)[None, :]) @ c.L.T, np.linalg.inv(z * np.eye(c.N1) - Ht)))
+        ok &= check(most(d_eig, d_bi, d_res) < ROUNDING_TOL, f'{name}: the closure is the eigen-decomposition of H~',
                     f'H~ R = R E {d_eig:.1e}, L^T R = 1 {d_bi:.1e}, resolvent {d_res:.1e}')
     return ok
 
@@ -215,7 +220,7 @@ def check_gf2(cases):
         for p in range(c.n):
             rD, rX, poles = sigma2_poles(lev, c.nocc, p, B_aa=st.B)
             ref = ((rD + rX)[None, :] / (z[:, None] - poles[None, :])).sum(1)
-            err = max(err, rel(sa[:, p, p], ref))
+            err = most(err, rel(sa[:, p, p], ref))
         ok &= check(err < ROUNDING_TOL, f"{name}: Sigma_A of the response 'L0' = GF2 at cycle 1's levels", f'{err:.1e}')
     return ok
 
@@ -238,38 +243,45 @@ def check_pph(cases):
                                  1.0 / (z[:, None, None] - lev[o][None, None, :] + c.sOm[None, :, None]))
                        + np.einsum('Spa,Saq,zSa->zpq', t[:, :, v], Km[:, v, :],
                                    1.0 / (z[:, None, None] - lev[v][None, None, :] - c.sOm[None, :, None])))
-                err = max(err, rel(c.sigma_c()(z), ref))
+                err = most(err, rel(c.sigma_c()(z), ref))
         ok &= check(err < ROUNDING_TOL, f'{name}: P-ph = cycle 1\'s form with the response\'s bosons and K + K_eff',
                     f'{err:.1e} over kernels L0, L1 and responses L0, L2')
     return ok
+
+
+def routes(st, lev, sk, variants=VARIANTS):
+    """(worst, pairs) of the variants at the levels lev with the static kernels sk by kernel: the largest differences of
+    the pole list from the body form (worst['body']), of the diagonal elements in one pass from the list's, for the
+    whole vertex and for each of its blocks ('diag'), and of three orbitals' roots and weights from those of the list's
+    elements ('root'), and the number of pair terms in each list."""
+    worst, pairs = dict(body=0.0, diag=0.0, root=0.0), []
+    for kernel, resp, vertex in variants:
+        c = CBB2Cycle2(st, lev, kernel, resp, vertex, static_kernel=sk[kernel])
+        z = points(c)
+        full = c.sigma_c()
+        worst['body'] = most(worst['body'], rel(full(z), c.sigma_c_at(z)))
+        pairs.append(len(full.pairs[0]))
+        for parts in (None,) + ((('pp',), ('b',), ('c',), ('b', 'c')) if vertex == 'dyn' else ()):
+            want = (full if parts is None else c.sigma_c(parts=parts))(z)
+            for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n), parts)):
+                worst['diag'] = most(worst['diag'], rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
+        ps = (st.nocc - 2, st.nocc - 1, st.nocc)
+        for p, (mine, _) in zip(ps, c.quasiparticles(ps)):
+            keep = np.abs(full.pairs[2][:, p, p]) > 0
+            ref = paired_root(p, float(c.e_hf[p]), PairedPoleSum(
+                np.zeros((1, 1)), full.poles, full.residues[:, p, p][:, None, None],
+                (full.pairs[0][keep], full.pairs[1][keep], full.pairs[2][keep, p, p])), z_max=CLOSED_FORMS_Z_MAX)
+            worst['root'] = most(worst['root'], abs(mine.energy - ref.energy), abs(mine.weight - ref.weight))
+    return worst, pairs
 
 
 def check_variants(cases):
     ok = True
     for name in ('H4/STO-3G', 'LiH/STO-3G'):
         st, lev = cases[name]
-        sk = {k: static_kernel_blocks(lev, st.B, st.nocc, k) for k in ('L0', 'L1')}
-        worst = dict(body=0.0, diag=0.0, root=0.0)
-        pairs = []
         batch = cb_b2_rows.CLOSED_FORMS_ROW_BATCH
         cb_b2_rows.CLOSED_FORMS_ROW_BATCH = 3 if name.startswith('H4') else batch
-        for kernel, resp, vertex in VARIANTS:
-            c = CBB2Cycle2(st, lev, kernel, resp, vertex, static_kernel=sk[kernel])
-            z = points(c)
-            full = c.sigma_c()
-            worst['body'] = max(worst['body'], rel(full(z), c.sigma_c_at(z)))
-            pairs.append(len(full.pairs[0]))
-            for parts in (None,) + ((('pp',), ('b',), ('c',), ('b', 'c')) if vertex == 'dyn' else ()):
-                want = (full if parts is None else c.sigma_c(parts=parts))(z)
-                for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n), parts)):
-                    worst['diag'] = max(worst['diag'], rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
-            ps = (st.nocc - 2, st.nocc - 1, st.nocc)
-            for p, (mine, _) in zip(ps, c.quasiparticles(ps)):
-                keep = np.abs(full.pairs[2][:, p, p]) > 0
-                ref = paired_root(p, float(c.e_hf[p]), PairedPoleSum(
-                    np.zeros((1, 1)), full.poles, full.residues[:, p, p][:, None, None],
-                    (full.pairs[0][keep], full.pairs[1][keep], full.pairs[2][keep, p, p])), z_max=CLOSED_FORMS_Z_MAX)
-                worst['root'] = max(worst['root'], abs(mine.energy - ref.energy), abs(mine.weight - ref.weight))
+        worst, pairs = routes(st, lev, {k: static_kernel_blocks(lev, st.B, st.nocc, k) for k in ('L0', 'L1')})
         cb_b2_rows.CLOSED_FORMS_ROW_BATCH = batch
         with warnings.catch_warnings():                                   # imaginary factors: no part is cast away
             warnings.simplefilter('error', np.exceptions.ComplexWarning)
@@ -277,8 +289,8 @@ def check_variants(cases):
             z = points(c)
             want = c.sigma_c()(z)
             for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n))):
-                worst['diag'] = max(worst['diag'], rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
-        ok &= check(max(worst['body'], worst['root']) < ROUNDING_TOL and worst['diag'] < ELEMENT_TOL,
+                worst['diag'] = most(worst['diag'], rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
+        ok &= check(most(worst['body'], worst['root']) < ROUNDING_TOL and worst['diag'] < ELEMENT_TOL,
                     f'{name}: ten variants, list = body form, diagonal elements in one pass = list, roots and Z',
                     f"{worst['body']:.1e}, {worst['diag']:.1e}, {worst['root']:.1e} (pair terms per variant {pairs})")
     st = start_from_mf(rhf(*LIH_LONG), 'LiH/STO-3G at 4.4 Bohr')
@@ -303,7 +315,7 @@ def check_near_poles(cases):
     pair = cb_b2_rows._Collect.pair
 
     def recorded(self, a, b, A, kind):
-        largest[kind] = max(largest.get(kind, 0.0), np.abs(A).max(initial=0.0))
+        largest[kind] = most(largest.get(kind, 0.0), np.abs(A).max(initial=0.0))
         pair(self, a, b, A, kind)
     wide, gap = 0.0, cb_b2_rows.CLOSED_FORMS_CONFLUENT_GAP
     for kernel, resp in variants:
@@ -314,7 +326,7 @@ def check_near_poles(cases):
         try:
             c = CBB2Cycle2(st, lev, kernel, resp, 'dyn', static_kernel=sk[kernel])
             for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n))):
-                wide = max(wide, rel(diagonal_at(pos, res, pp, z), full[:, p, p]))
+                wide = most(wide, rel(diagonal_at(pos, res, pp, z), full[:, p, p]))
         finally:
             cb_b2_rows._Collect.pair = pair
             cb_b2_rows.CLOSED_FORMS_CONFLUENT_GAP = cb_b2_cycle2.CLOSED_FORMS_CONFLUENT_GAP = gap
@@ -350,7 +362,7 @@ def check_near_poles(cases):
         f = {j: make(x + j * LIMIT_STEP).sigma_c()(z) for j in (-2, -1, 1, 2)}
         want = (4 * (f[1] + f[-1]) - f[2] - f[-2]) / 6
         for p, (pos, res, pp, _) in enumerate(c.sigma_c_diagonals(range(c.n))):
-            limit = max(limit, rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
+            limit = most(limit, rel(diagonal_at(pos, res, pp, z), want[:, p, p]))
         if resp == 'L2':
             alone.append(refused_alone(c))
     ok &= check(limit < LIMIT_TOL and refused == len(variants) == kept,
@@ -414,7 +426,7 @@ def check_structure(cases):
         c = CBB2Cycle2(st, lev, 'L0', 'TDHF', 'dyn')
         g = c.F[:3].astype(complex)
         _, Pm, Ppt = c._linear(g, np.flip(g, 0), ('b', 'c'))
-        two = max(np.abs(Pm).max(), np.abs(Ppt).max())
+        two = most(np.abs(Pm).max(), np.abs(Ppt).max())
         moved = 0.0
         for kernel in ('L0', 'L1'):
             c = CBB2Cycle2(st, lev, kernel, 'L2', 'dyn')
@@ -423,7 +435,7 @@ def check_structure(cases):
             H2 = c.pole_blocks(c.F[:3])
             for (_, A, _), (_, B, _) in zip([(0, H1[0], 0)] + H1[1], [(0, H2[0], 0)] + H2[1]):
                 a, b = acting(A), acting(B)
-                moved = max([moved] + [np.abs(a[f] - b[f]).max() for f in a if a[f] is not None])
+                moved = most([moved] + [np.abs(a[f] - b[f]).max() for f in a if a[f] is not None])
         ok &= check(two == 0.0 and moved < 1e-14,
                     f"{name}: bare pairs' two-boson coefficients, P-dyn's blocks as they act with K_eff in the fields",
                     f'{two:.1e}, {moved:.1e} (|K_eff rho| {np.abs(c.K_eff(c.s_rho_plus)).max():.1e})')
@@ -475,8 +487,8 @@ def check_orders(cases):
                 for parts, ref in ((('pp',), by_order(A)), (('b', 'c'), by_order(B))):
                     for k in range(2, order + 1):
                         want = orderings.sigma_sum(ref.get(k, {}), ns, z)
-                        worst = max(worst, np.abs(coef(vals[parts], k) - want).max())
-                        size = max(size, np.abs(want).max())
+                        worst = most(worst, np.abs(coef(vals[parts], k) - want).max())
+                        size = most(size, np.abs(want).max())
             ok &= check(worst < ORDER_TOL,
                         f"{name}, {label}'s levels: lambda^2 .. lambda^{order} of Sigma_A and Sigma_B = their diagrams",
                         f'{worst:.1e} absolute (largest coefficient {size:.1e})')
@@ -504,19 +516,19 @@ def check_seed(cases):
                     A2, B2 = (np.real(M) for M in FirstCycleKernel(lev, st.B, no, spin='singlet',
                                                                    rule='v').blocks(0.0))
                 c = CBB2Cycle2(st, lev, kernel, 'L2', 'dyn')
-                err_m = max(err_m, rel(c.A_seed, A1 + 0.5 * (A2 + A2.T)), rel(c.B_seed, B1 + 0.5 * (B2 + B2.T)))
+                err_m = most(err_m, rel(c.A_seed, A1 + 0.5 * (A2 + A2.T)), rel(c.B_seed, B1 + 0.5 * (B2 + B2.T)))
                 ref = np.sort(driver.second_order_bse(MEAN_FIELDS[name], kernel='v', dynamical_roots=0,
                                                       l1=kernel)['omega'])
-                err_w = max(err_w, rel(np.sort(CBB2Cycle2(st, None, kernel, 'L2', 'dyn').sOm), ref))
+                err_w = most(err_w, rel(np.sort(CBB2Cycle2(st, None, kernel, 'L2', 'dyn').sOm), ref))
                 rho = rng.standard_normal((n, n))
                 A4, B4 = (M.reshape(no, n - no, no, n - no) for M in (c.A_eff, c.B_eff))
                 o, v = slice(0, no), slice(no, n)
                 want = np.zeros((n, n))
                 want[v, o] = np.einsum('iajb,bj->ai', A4, rho[v, o]) + np.einsum('iajb,jb->ai', B4, rho[o, v])
                 want[o, v] = np.einsum('iajb,bj->ia', B4, rho[v, o]) + np.einsum('iajb,jb->ia', A4, rho[o, v])
-                err_k = max(err_k, rel(c.K_eff(rho), want))
+                err_k = most(err_k, rel(c.K_eff(rho), want))
                 c.A_eff, c.B_eff = (0.3 + 0.5j) * c.A_eff, (0.3 + 0.5j) * c.B_eff
-                err_k = max(err_k, rel(c.K_eff(rho), (0.3 + 0.5j) * want))
+                err_k = most(err_k, rel(c.K_eff(rho), (0.3 + 0.5j) * want))
                 try:
                     static_kernel_blocks(lev, st.B * np.sqrt(-0.4 + 0j), no, kernel)
                     err_k = np.inf
@@ -524,7 +536,7 @@ def check_seed(cases):
                     pass
         finally:
             driver.get_density_fitting_coefficients = factors
-        ok &= check(max(err_m, err_w, err_k) < ROUNDING_TOL,
+        ok &= check(most(err_m, err_w, err_k) < ROUNDING_TOL,
                     f"{name}: BSE(2)'s Casida matrices = the assembly here, its bosons = second_order_bse's roots, "
                     'K_eff = its real or complex blocks on a random density, complex factors refused',
                     f'{err_m:.1e}, {err_w:.1e}, {err_k:.1e}')
@@ -588,7 +600,7 @@ def check_root_rule(cases):
                 want, good, others = rule(w, Z, 0.0, z_max)
                 out = {}
                 root = paired_root(0, 0.0, element(z, r), out=out, z_max=z_max, **options)
-                err = max(err, abs(root.energy - w[want]), abs(root.weight - Z[want]))
+                err = most(err, abs(root.energy - w[want]), abs(root.weight - Z[want]))
                 told &= abs(Z[want] / weight - 1.0) < 0.02 and ('compressed' in out) == (how == 'compressed')
                 if z_max > 1.0:
                     told &= out['quasiparticle'] == good and out['z_above_one'] == bool(Z[want] > 1.0)
@@ -625,7 +637,7 @@ def check_root_rule(cases):
             if len(got) != on.sum():
                 wrong += 1
             elif len(got):
-                err = max(err, np.abs(got - np.column_stack([w[on], Z[on]])).max())
+                err = most(err, np.abs(got - np.column_stack([w[on], Z[on]])).max())
     finally:
         sg_il_cycle2.CLOSED_FORMS_SCAN_CELL = cell
     ok &= check(wrong == 0 and err < ROOT_TOL and found > 80,
@@ -645,14 +657,14 @@ def check_levels(cases):
         for p in range(st.N):
             _, poles, res = s1.element(p)
             d = 1.0 / (lev[p] - poles)
-            resid = max(resid, abs(lev[p] - st.e[p] - np.real((res * d).sum())),
+            resid = most(resid, abs(lev[p] - st.e[p] - np.real((res * d).sum())),
                         abs(Z[p] * np.real(1 + (res * d * d).sum()) - 1))
             w, weights = all_roots(poles, res, st.e[p])
-            against = max(against, abs(w[rule(w, weights, st.e[p], CLOSED_FORMS_Z_MAX)[0]] - lev[p]))
+            against = most(against, abs(w[rule(w, weights, st.e[p], CLOSED_FORMS_Z_MAX)[0]] - lev[p]))
             house = qp_root(st, s1, p, z_max=1.0)
             if abs(house.energy - lev[p]) > LEVEL_TOL:
                 moved.append((name, p, house.weight, Z[p]))
-        ok &= check(max(resid, against) < LEVEL_TOL and not kept.any(),
+        ok &= check(most(resid, against) < LEVEL_TOL and not kept.any(),
                     f"{name}: cycle 1's levels solve the equation of Cycle1's poles and are the rule's roots",
                     f'residual {resid:.1e} Ha, against all roots {against:.1e} Ha, Z {Z.min():.3f} to {Z.max():.3f}')
     st = start_from_mf(rhf(*CH2O), 'CH2O/6-31G')

@@ -422,7 +422,8 @@ class DiagonalRows:
 
     # ------------------------------------------------------------------------------------------ the lists
     def run(self):
-        """[(poles, residues, (a, b, A), counts)] over the orbitals: real arrays for real coupling. The residues below
+        """[(poles, residues, (a, b, A), counts)] over the orbitals: real arrays for real amplitudes, and for real
+        coupling with excitations of negative norm complex ones whose imaginary parts are zero. The residues below
         CLOSED_FORMS_ROW_CUT of the list's largest are left out. A refused orbital (`_Collect.triple`) has its
         ConfluentPoles in the place of its list."""
         c, n = self.c, self.c.n

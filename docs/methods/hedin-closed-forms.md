@@ -723,10 +723,12 @@ symmetric and definite, so that the energies come out real and degenerate excita
 real and positive raises UnstableStart, and so do two coupled excitations of opposite norm that lie too close to be told
 apart (they meet in a double pole).
 
-Cycle 1, SG-I/L and SG-Γ/W take these starts, and a start without such an excitation takes the path it took before, bit
-for bit. CB-B2 still refuses them (`CBB2Cycle2.negative_norm`). The arithmetic is complex then, at hardly any cost:
-χ^(2) at one frequency takes 1.1 s for C2 and 2.8 s for BN in 6-31+G\*, and 2.1 s for N2 and 4.8 s for CO, which have
-about their sizes and point groups (one BLAS thread of a workstation, three runs side by side).
+Cycle 1, SG-I/L, SG-Γ/W and CB-B2 (its own item in [CB-B2's cycle 2](#cb-b2s-cycle-2)) take these starts, and a start
+without such an excitation takes the path it took before, bit for bit. The arithmetic is complex then, which costs SG-I/L
+hardly anything: χ^(2) at one frequency takes 1.1 s for C2 and 2.8 s for BN in 6-31+G\*, and 2.1 s for N2 and 4.8 s for
+CO, which have about their sizes and point groups (one BLAS thread of a workstation, three runs side by side). One row of
+CB-B2 with the dynamic vertex takes 3.6 times as long (C2's HOMO in 6-31+G\*, 1.85 s against 0.52 s with real arrays of
+the same sizes).
 
 C2's IP in 6-31+G\* (factor cut 1e-3) against the Matsubara backend, whose β₀ is 30 over the start's gap:
 
@@ -977,6 +979,30 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
     high.
   - Many empty orbitals have no root with Z above 0.5 at all (21 of CS/aug-cc-pVDZ's 44 orbitals). Their level is a
     satellite by the scheme's own definition of G̃.
+- **Excitations of negative norm** (since 2026-12-23, section [Excitations of negative norm](#excitations-of-negative-norm)).
+  TDHF at the start's levels (which gives cycle 1's), TDHF at ε̃ (the kernel's L^(1)) and BSE(2)'s response can each have
+  them, and all three then get imaginary amplitudes as above.
+  - `FirstCycleKernel` works in real numbers. Each of its sums over a boson holds the boson's amplitudes twice, once in
+    the coupling t^m or K^C_n, so the sign of the norm goes on those two alone. It takes such a boson only with the solver
+    that `static_kernel_blocks` passes on (`signed_casida`). `second_order_bse` passes none and refuses it as before.
+  - A response with an imaginary energy has no T = 0 limit. The variants that need it raise UnstableStart, with the
+    response's name in the message (`TDHF at the levels` or `BSE(2)'s response`). The others run.
+  - C2 and BN in aug-cc-pVTZ (factor cut 1e-4) have their lowest excitation, a degenerate π pair, at these energies
+    (eV, the norm −1 where marked):
+
+    | response | C2 | BN |
+    |---|---|---|
+    | TDHF at HF's levels | 1.513 (−) | 0.577 (−) |
+    | TDHF at cycle 1's levels | 0.553 (−) | imaginary, Ω² = −4.3e-4 Ha² |
+    | BSE(2)'s with L_0 at HF's levels | 0.547 | 0.488 |
+    | BSE(2)'s with L_0 at cycle 1's levels | 1.319 | 1.193 |
+
+    So BN has no variant with L^(1) at cycle 1's levels. In 6-31+G\* (the same cut, frozen core) C2 has none either
+    (Ω² = −7.0e-5 Ha²), and the lowest energy of BN's BSE(2) response with L^(1) at HF's levels is imaginary there too
+    (−3.0e-4 Ha²).
+  - Closed with BSE(2)'s response, six of the eight combinations of levels, kernel and vertex exist for C2 in 6-31+G\* and
+    four for BN. C2's HOMO lies 530 to 1720 meV above sCI's 12.205 eV over the six, and BN's 21 to 215 meV below sCI's
+    11.767 eV over the four.
 - **Cost.** n_S = n_o n_v is the number of particle–hole pairs. One pass takes 2 n² n_S² (n_S + N_aux) + 8 n_S⁴ operations
   with the kernel's L^(1) and 2 n² n_S² (N_aux + 2n) with L_0, at 36 GFlop/s on one thread of the workstation. More
   orbitals p add little (three rows of H2O/aug-cc-pVDZ took 1.1 times one). On H2O a HOMO row with L^(1) takes 0.02 s in
@@ -1190,7 +1216,7 @@ excitations of norm −1:
   the others, some degenerate: energies, equations and norms to 8e-14, and imaginary amplitudes for just those. A stable
   problem gives the bits of the path without them.
 - Refused, each with its reason: imaginary and complex energies, two coupled excitations of opposite norm at one
-  energy, a start on its instability, and CB-B2 on C2.
+  energy, and a start on its instability.
 - A closed shell of four levels whose excitation of norm −1 lies above one of norm 1. The density response equals that
   of the linear response equations, which hold no amplitudes, to 3e-15, and every route gives the same Σ^(2), routes A
   and C to 2e-11.
@@ -1349,6 +1375,25 @@ Checked beside the test (the project's notes of 2026-12-09):
   poles. The search itself (`_good_roots`) finds every good root of 150 random lists and no other. A root 7 mHa from a
   double pole is refused, and kept where the double pole has no weight.
 
+`tests/test_cb_b2_negative_norm.py` (fast, 15 s and 0.19 GB on one thread), CB-B2 from starts whose responses have
+excitations of norm −1:
+- A closed shell of four levels with one such excitation in TDHF, singlet and triplet, and in BSE(2)'s response.
+  `FirstCycleKernel`'s four raw blocks equal the backend's kernel δ(Σ_H + Σ^(1))/δG minus TDHF's at three transfers, to
+  1.8e-5 (singlet) and 2.8e-5 (triplet) after a Richardson step. With the sign left out they are off by more than their
+  size.
+- The same model's Σ^(2) − Σ^(0) for the ten variants equals the backend's at β = 40/Ha by their definitions, to 9.3e-4
+  with P-dyn and 1.1e-5 with P-ph after a Richardson step over the vertex boxes 24 and 48. The static K_eff is the code's
+  own there, for L^(1) the kernel of the first item. With the sign left out the eight variants that hold such an
+  excitation are off by 6 to 130 %.
+- At the start's and at cycle 1's levels the ten variants equal those at the coupling 1 + 0i to 4.0e-14. The amplitudes
+  there come from the complex problem, normalized without a complex conjugate and without `signed_casida`. Both take the
+  same K_eff.
+- The pole list, the body form and the one-pass diagonal elements agree to 3.4e-13, the roots and Z to 5.8e-14, and the
+  response with its linear equations to 5.8e-15, also on C2/STO-3G at 1.36 Å with its π electrons alone, whose
+  excitation of norm −1 is a degenerate pair in all three responses.
+- Refused, with the unstable response's name: an imaginary energy of TDHF at the levels and of BSE(2)'s response, each
+  where A − B is not positive and where only A + B is not. A stable start never calls the solver.
+
 ## The IP panel at cycle 1
 
 Milestone 1's panel note (the project's notes, 2026-12-07) sets the exact cycle-1 roots of the 26 labels of the IP
@@ -1483,7 +1528,7 @@ module's docstring.
   cycle 2). Their diagram sets are milestone 3's, valued diagram by diagram. At cycle 1 the backend's two
   readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 from `'HF'` only,
   so a start with an imaginary excitation energy (MgO/6-31G) has none. Excitations of negative norm with real energies
-  are taken (C2 and BN), but not by CB-B2. Their full residue matrices refuse confluent partial fractions. The
+  are taken (C2 and BN). Their full residue matrices refuse confluent partial fractions. The
   one-orbital paths keep the pairs E_m − w_ν = D_k whole as pair terms, and refuse Ω_S = Ω_V + Ω_T only within
   CLOSED_FORMS_TRIPLE_GAP. At complex coupling both refuse a Casida spectrum with degenerate levels of one irrep, or
   with any without the point group.

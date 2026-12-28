@@ -12,8 +12,7 @@ the lowest one, so its density and levels are given to the backend.
    imaginary amplitudes for just those of norm -1, also where the eigensolver gives the vectors of a degenerate pair as
    complex conjugates. A stable problem takes the path it took before, bit by bit.
 2. What is refused, and with which reason: energies that are imaginary or complex, two coupled excitations of opposite
-   norm at one energy, a start on its instability, two-level starts with an imaginary energy, and CB-B2, which has not
-   taken up such starts.
+   norm at one energy, a start on its instability, and two-level starts with an imaginary energy.
 3. The model through every route of the closed forms: the density response against the linear response equations, which
    hold no amplitudes, cycle 1 from the amplitudes against its pair-space form, SG-I/L's pole forms against each other
    and against route C without re-screening, and SG-Gamma/W's routes A and C.
@@ -70,7 +69,6 @@ from src.Base.utils.parallel.threads import blas_single_threaded  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms import (Cycle1, SGGWContour, SGGWCycle2, SGILCycle2,  # noqa: E402
                                                           Start, UnstableStart, casida_t0, sg_il_cycle2)
 from src.SingleReference.HedinCycles.closed_forms.casida import signed_casida  # noqa: E402
-from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import CBB2Cycle2  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms.compare import backend_delta_sigma, fermion_points  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms.sg_gw_cycle2 import crossed_poles, imaginary_grid  # noqa: E402
 from src.SingleReference.HedinCycles.closed_forms.sg_il_cycle2 import casida_from_matrices  # noqa: E402
@@ -171,7 +169,7 @@ def two_levels(b):
     return Start('HF', [-0.05, 0.05], 0.0, 1, B, B, 2, 'two levels')
 
 
-def check_refusals(c2_start):
+def check_refusals():
     """2. What stays refused, each for its own reason."""
     A, B = problem(np.random.default_rng(3), np.linspace(0.3, 2.0, 6), np.r_[-1.0, np.ones(5)])
     plus, minus = A + B, A - B
@@ -191,8 +189,6 @@ def check_refusals(c2_start):
         out[f'two levels, b = {b}'] = (refused(lambda: casida_t0(st), squared)
                                        and refused(lambda: SGILCycle2(st), squared)
                                        and refused(lambda: Cycle1(st, None).sigma(), 'off the real axis'))
-    out['CB-B2 with TDHF bosons'] = refused(lambda: CBB2Cycle2(c2_start, kernel='L1', response='L0'), unasked)
-    out['CB-B2 with the TDHF response'] = refused(lambda: CBB2Cycle2(c2_start, response='TDHF'), unasked)
     return check(all(out.values()), 'refused with UnstableStart for the right reason: ' + ', '.join(out),
                  ', '.join(k for k, v in out.items() if not v) or 'all')
 
@@ -381,7 +377,7 @@ def run():
         st = Start.from_system(system, 'HF', Numerics())
         il = SGILCycle2(st)
         gw = SGGWCycle2.from_cycle(il)
-        for step in (check_solver, lambda: check_refusals(starts[0]), lambda: check_model(st, il, gw),
+        for step in (check_solver, check_refusals, lambda: check_model(st, il, gw),
                      lambda: check_backend(system, st, il, gw), lambda: check_c2(starts),
                      lambda: check_screening(starts)):
             t = time.perf_counter()

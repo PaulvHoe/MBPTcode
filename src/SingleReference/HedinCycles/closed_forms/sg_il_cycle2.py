@@ -129,22 +129,23 @@ def _bilinear_normalize(vecs, what):
     return vecs
 
 
-def casida_from_matrices(A, Bm, negative_norm=False):
+def casida_from_matrices(A, Bm, negative_norm=False, what='the start'):
     """(Omega, X + Y, X - Y) of the Casida problem with A and B (n_ov, n_ov), ascending in Re Omega, X^T X - Y^T Y = 1.
     Real matrices: the Hermitian form (A - B)^(1/2) (A + B) (A - B)^(1/2) as casida.casida_t0, raising UnstableStart.
     Where A - B is not positive, negative_norm=True takes the excitations of negative norm with imaginary amplitudes
-    (casida.signed_casida, which raises UnstableStart where an energy is not real), and False raises it at once.
+    (casida.signed_casida, which raises UnstableStart where an energy is not real), and False raises it at once. what
+    names the problem in the message.
     Complex symmetric matrices (complex coupling): the same form continued with the bilinear product."""
     if not (np.iscomplexobj(A) or np.iscomplexobj(Bm)):
         ev, vecs = np.linalg.eigh(A - Bm)
         if ev.min() <= 0:
             if negative_norm:
-                return signed_casida(A, Bm)
-            raise UnstableStart(f'A - B has the eigenvalue {ev.min():.3e}')
+                return signed_casida(A, Bm, what)
+            raise UnstableStart(f'{what}: A - B has the eigenvalue {ev.min():.3e}')
         sq, isq = (vecs * np.sqrt(ev)) @ vecs.T, (vecs / np.sqrt(ev)) @ vecs.T
         om2, Z = np.linalg.eigh(sq @ (A + Bm) @ sq)
         if om2.min() <= 0:
-            raise UnstableStart(f'the start has the squared excitation energy {om2.min():.3e}')
+            raise UnstableStart(f'{what} has the squared excitation energy {om2.min():.3e}')
     else:
         ev, vecs = np.linalg.eig(A - Bm)
         vecs = _bilinear_normalize(vecs, 'A - B')
@@ -920,15 +921,13 @@ class SGILCycle2:
     #: the irreps of the orbitals (Start.irreps) and of the excitations, None for one irrep, and the poles of G^(1) by
     #: irrep, as they are for a subclass that does not set them (CBB2Cycle2)
     irreps = exc = poles = None
-    #: whether the TDHF may have excitations of negative norm (casida_from_matrices), not in such a subclass
-    negative_norm = False
 
     def __init__(self, start, coupling=1.0, workers=1):
         if start.kind != 'HF':
             raise ValueError(f"SGILCycle2 takes an (HF) start, got {start.kind!r}")
         self.start, self.coupling = start, coupling
         self.irreps = start.irreps
-        self.workers, self.chunk_mb, self.negative_norm = workers, CLOSED_FORMS_CHUNK_MB, True
+        self.workers, self.chunk_mb = workers, CLOSED_FORMS_CHUNK_MB
         lam = coupling
         root = np.sqrt(complex(lam)) if (np.iscomplexobj(lam) or lam < 0) else np.sqrt(lam)
         self.F = root * start.B
@@ -953,7 +952,8 @@ class SGILCycle2:
         return np.zeros(self.n, dtype=int) if self.irreps is None else self.irreps
 
     # ------------------------------------------------------------------------------------------- TDHF
-    def _tdhf(self):
+    def _tdhf(self, what='the start'):
+        """TDHF at the levels e, its bosons and their couplings. what names it where it is refused."""
         n, o, v, s, eri, e = self.n, self.o, self.v, self.s, self.eri, self.e
         no, nv = len(o), len(v)
         J = eri[np.ix_(o, v, o, v)].reshape(no * nv, no * nv)                      # (ia|jb)
@@ -966,7 +966,7 @@ class SGILCycle2:
         orb = self.orbital_irreps()
         pair = (orb[o][:, None] ^ orb[v][None, :]).ravel()
         parts = [(y, np.flatnonzero(pair == y)) for y in np.unique(pair)]
-        solved = [casida_from_matrices(self.A[np.ix_(ov, ov)], self.Bm[np.ix_(ov, ov)], self.negative_norm)
+        solved = [casida_from_matrices(self.A[np.ix_(ov, ov)], self.Bm[np.ix_(ov, ov)], True, what)
                   for _, ov in parts]
         om = np.concatenate([got[0] for got in solved])
         order = np.argsort(om.real, kind='stable')

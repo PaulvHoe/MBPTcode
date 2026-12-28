@@ -55,6 +55,11 @@ hold N1^2 numbers and are for small systems and the checks. The quasiparticles t
 `cb_b2_rows` makes from the closure's structure at n^2 n_S^3 (kernel 'L1') or n^3 n_S^2 ('L0') operations for a whole
 list of orbitals (`sigma_c_diagonals`, `quasiparticles`, and for one orbital `sigma_c_diagonal`, `quasiparticle`).
 
+Negative norm. TDHF at the levels and BSE(2)'s response may have excitations with a real energy and X^T X - Y^T Y = -1
+(those of C2 and BN do). Both then get imaginary amplitudes, as in `sg_il_cycle2` (`casida.signed_casida`), and
+`static_kernel_blocks` passes that solver on to `FirstCycleKernel`, which keeps real amplitudes and a sign. A response
+with an imaginary energy has no T = 0 limit and raises UnstableStart with its name (NAMES).
+
 The root. Sigma^(2) - Sigma^(0) has negative residues: Sigma_A and Sigma_B close with different ends, so a pp residue
 is no square. Its quasiparticle root can then carry Z > 1, which the house rule (the largest Z in (0, 1],
 `quasiparticle_weight`) rejects for a satellite, and a second root with a large Z can lie far from the level.
@@ -63,12 +68,13 @@ CLOSED_FORMS_Z_MAX = 2 (`paired_root` with z_max). Where there is none, the row 
 the house rule's root, a satellite, is returned with out['quasiparticle'] False. Cycle 1's self-energy has the vertex at
 one end only, so the same holds for cycle 1's levels (`cycle1_levels`).
 """
-from functools import cached_property
+from functools import cached_property, partial
 
 import numpy as np
 
 from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_Z_MAX
+from src.SingleReference.HedinCycles.closed_forms.casida import signed_casida
 from src.SingleReference.HedinCycles.closed_forms.cb_b2_rows import DiagonalRows, snap
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root
@@ -86,6 +92,8 @@ VERTICES = ('dyn', 'ph')
 CLOSURES = ('qp', 'dyson')
 #: the blocks of the vertex under each prescription
 PARTS = {'dyn': ('pp', 'b', 'c'), 'ph': ('pp',)}
+#: the responses by name where one is refused (UnstableStart)
+NAMES = {'TDHF': 'TDHF at the levels', 'L2': "BSE(2)'s response"}
 
 
 def static_kernel_blocks(levels, B, nocc, kernel):
@@ -94,7 +102,8 @@ def static_kernel_blocks(levels, B, nocc, kernel):
     `SecondOrderKernel`'s A(2)(0) and B(2) with the rule 'v' (the paper's). 'L1': `FirstCycleKernel`'s mirror-averaged
     blocks at w = 0 (L^(1) kept), real parts. Each symmetrized, (M + M^T) / 2, as `second_order_bse` adds them. For the
     kernel at a coupling lambda > 0 the factors are B sqrt(lambda). Complex ones, a negative or a complex coupling, are
-    refused."""
+    refused. For 'L1' a TDHF at the levels with an imaginary or complex energy raises UnstableStart, and one with
+    excitations of negative norm is taken (casida's docstring)."""
     if np.iscomplexobj(levels) or np.iscomplexobj(B):
         raise ValueError('the static kernel takes real levels and factors only, so a coupling > 0')
     from src.SingleReference.LinearResponse.first_cycle_kernel import FirstCycleKernel
@@ -104,7 +113,9 @@ def static_kernel_blocks(levels, B, nocc, kernel):
         k = SecondOrderKernel(levels, B, nocc, spin='singlet', rule='v')
         A2, B2 = k.A(), k.B()
     elif kernel == 'L1':
-        A2, B2 = (np.real(M) for M in FirstCycleKernel(levels, B, nocc, spin='singlet', rule='v').blocks(0.0))
+        A2, B2 = (np.real(M) for M in FirstCycleKernel(levels, B, nocc, spin='singlet', rule='v',
+                                                       signed_casida=partial(signed_casida, what=NAMES['TDHF'])
+                                                       ).blocks(0.0))
     else:
         raise ValueError(f'kernel {kernel!r} is not one of {KERNELS}')
     return 0.5 * (A2 + A2.T), 0.5 * (B2 + B2.T)
@@ -236,7 +247,7 @@ class CBB2Cycle2(SGILCycle2):
         """The kernel's bosons m at the levels: TDHF (kernel 'L1', SG-I/L's _tdhf at eps~) or the bare pairs (jb) at
         eps~_b - eps~_j with X = e_jb and Y = 0 (kernel 'L0')."""
         if self.inner_kernel:
-            super()._tdhf()
+            super()._tdhf(NAMES['TDHF'])
             return
         o, v, e = self.o, self.v, self.e
         no, nv = len(o), len(v)
@@ -285,7 +296,7 @@ class CBB2Cycle2(SGILCycle2):
             if self.response == 'L2':
                 A, Bm = A + self.A_eff, Bm + self.B_eff
             self.A_seed, self.B_seed = A, Bm
-            om, XpY, XmY = casida_from_matrices(A, Bm)
+            om, XpY, XmY = casida_from_matrices(A, Bm, negative_norm=True, what=NAMES[self.response])
             self.sOm = om
             self.sX = ((XpY + XmY) / 2).T.reshape(-1, no, nv)
             self.sY = ((XpY - XmY) / 2).T.reshape(-1, no, nv)

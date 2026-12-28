@@ -17,6 +17,12 @@ s = 1 for singlets and 0 for triplets and K any kernel with exchange slot W,
 the couplings are t^m = (..|m) (S), K^S_m = K_V^1 rho^m (S), K^C_n = K_V^s rho^n (C), Lambda^S_m = K_L^1 rho^m (S) and
 Lambda^C_n = K_L^s rho^n (C), K_V the vertex kernel Xi^(1) (exchange slot v, or W0 for the GW sequence).
 
+Negative norm. Where A - B has negative eigenvalues, an excitation of real energy can have X^T X - Y^T Y = -1, as a
+degenerate pair of C2 and of BN has from (HF). L^(1) then has the poles +-Omega_m with residues of the opposite sign.
+Every sum over a boson below holds its amplitudes twice, once in t^m (S) or in K^C_n (C), so the sign of the norm goes
+on these two alone (`_Bosons.signed`). Such a boson is refused unless the caller passes a solver that finds it
+(`signed_casida`), as the closed forms of the Hedin cycles do (closed_forms.cb_b2_cycle2.static_kernel_blocks).
+
 Blocks. For a seed e_rs (one occupied, one empty index) the vertex has orbital -> satellite (pq), satellite ->
 orbital (qp) and satellite -> satellite (qq) blocks; satellites (r', m) sit at e_r' - Omega_m (r' occupied) or
 e_r' + Omega_m (r' empty). The measured pair (x, y) closes them with one factor per satellite (closing below). The
@@ -56,14 +62,23 @@ from src.SingleReference.LinearResponse.second_order_kernel import SLOT_RULES, S
 RESPONSES = ('L1', 'L0')
 
 
-def _casida(A, B):
-    """Omega > 0 and X, Y (o v x nS columns) of the full problem, X^T X - Y^T Y = 1 (A - B positive definite)."""
+def _casida(A, B, signed_casida=None):
+    """Omega > 0 and X, Y (o v x nS columns, real) of the full problem, X^T X - Y^T Y = 1. A - B must be positive
+    definite, unless signed_casida solves the other case: (A, B) -> (Omega, X + Y, X - Y) with the amplitudes imaginary
+    where the norm is negative, made real here, so that X^T X - Y^T Y = -1 for these. A problem with an energy that is
+    not real is then refused by its error, whichever of A - B and A + B is not positive."""
     w, U = np.linalg.eigh(A - B)
     if w.min() <= 0.0:
-        raise np.linalg.LinAlgError('the first cycle is unstable (A - B not positive definite)')
+        if signed_casida is None:
+            raise np.linalg.LinAlgError('the first cycle is unstable (A - B not positive definite)')
+        om, XpY, XmY = signed_casida(A, B)
+        XpY, XmY = (np.real(M) + np.imag(M) for M in (XpY, XmY))        # a column is real or imaginary as a whole
+        return om, (XpY + XmY) / 2, (XpY - XmY) / 2
     S = (U * np.sqrt(w)) @ U.T
     om2, Z = np.linalg.eigh(S @ (A + B) @ S)
     if om2.min() <= 0.0:
+        if signed_casida is not None:
+            signed_casida(A, B)
         raise np.linalg.LinAlgError('the first cycle is unstable (Omega^2 <= 0): L^(1) has no stable bosons')
     om = np.sqrt(om2)
     XpY = (S @ Z) / np.sqrt(om)
@@ -73,9 +88,10 @@ def _casida(A, B):
 
 class _Bosons:
     """The response of a spatial kernel k4 (k4[p,q,r,s], (K rho)_pq = sum_rs k4[p,q,r,s] rho_rs) at eps, or the bare
-    pairs for k4 None: Om (nS,), X, Y (nS, o, v), rho+ and rho- (nS, n, n)."""
+    pairs for k4 None: Om (nS,), X, Y (nS, o, v), rho+ and rho- (nS, n, n), and sign (nS,), the sign of each norm
+    X^T X - Y^T Y, None where all are positive."""
 
-    def __init__(self, eps, nocc, k4, tda=False):
+    def __init__(self, eps, nocc, k4, tda=False, signed_casida=None):
         n = eps.size
         o, v = slice(0, nocc), slice(nocc, n)
         no, nv = nocc, n - nocc
@@ -91,8 +107,10 @@ class _Bosons:
                 Y = np.zeros_like(X)
             else:
                 B = k4[v, o, o, v].transpose(1, 0, 2, 3).reshape(no * nv, no * nv)
-                om, X, Y = _casida(A, B)
+                om, X, Y = _casida(A, B, signed_casida)
         nS = om.size
+        norm = np.sum(X * X - Y * Y, axis=0)
+        self.sign = np.where(norm > 0.0, 1.0, -1.0) if np.any(norm < 0.0) else None
         self.Om = om
         self.X = X.T.reshape(nS, no, nv)
         self.Y = Y.T.reshape(nS, no, nv)
@@ -107,6 +125,10 @@ class _Bosons:
         """(K rho+_m)_pq for every boson, (nS, n, n)."""
         return np.einsum('pqrs,mrs->mpq', k4, self.rp, optimize=True)
 
+    def signed(self, K):
+        """The couplings K (nS, n, n) of the bosons times the signs of their norms."""
+        return K if self.sign is None else K * self.sign[:, None, None]
+
 
 class FirstCycleKernel:
     """The second-cycle kernel with L^(1) kept (module docstring): A(w), B(w), the raw blocks, and on a general seed
@@ -117,11 +139,13 @@ class FirstCycleKernel:
     (second_order_kernel.static_screening_aux) for the screened rules, None for 'v'; response: 'L1' (default) or 'L0'
     (the paper's kernel, for checks); tda: L^(1) in the Tamm-Dancoff approximation (Y = 0). W_L_aux: the static W0 of
     L^(1)'s own kernel K_L = v - W0, where it is screened otherwise than the vertex kernel's (`second_order_bse` with
-    a sequence whose qp_tda differs from tda); W_aux when None, screened rules only.
+    a sequence whose qp_tda differs from tda); W_aux when None, screened rules only. signed_casida: the solver of a
+    first cycle whose A - B is not positive definite, which may have excitations of negative norm (module docstring),
+    (A, B) -> (Omega, X + Y, X - Y) as HedinCycles.closed_forms.casida.signed_casida; None refuses it (LinAlgError).
     """
 
     def __init__(self, eps, coeff_df, nocc, spin='singlet', rule='v', W_aux=None, response='L1', tda=False,
-                 W_L_aux=None):
+                 W_L_aux=None, signed_casida=None):
         if spin not in SPIN_FACTOR:
             raise ValueError(f'spin {spin!r} is not one of {tuple(SPIN_FACTOR)}')
         if rule not in SLOT_RULES:
@@ -156,9 +180,9 @@ class FirstCycleKernel:
         # each kernel built once: K_L^1, and K_L^s (the same for singlets, s = 1, and the triplet kernel, s = 0)
         KL1 = None if bare else kernel(1.0, WL)
         KLs = KL1 if bare or self.s == 1.0 else kernel(self.s, WL)
-        self.bS = _Bosons(self.eps, nocc, KL1, tda)
-        self.bC = self.bS if self.s == 1.0 else _Bosons(self.eps, nocc, KLs, tda)
-        self.t = np.einsum('pqrs,mrs->mpq', self.eri, self.bS.rp, optimize=True)
+        self.bS = _Bosons(self.eps, nocc, KL1, tda, signed_casida)
+        self.bC = self.bS if self.s == 1.0 else _Bosons(self.eps, nocc, KLs, tda, signed_casida)
+        self.t = self.bS.signed(np.einsum('pqrs,mrs->mpq', self.eri, self.bS.rp, optimize=True))
         if bare:
             self.LS = np.zeros_like(self.t)
             self.LC = np.zeros((self.bC.Om.size, self.n, self.n))
@@ -170,10 +194,11 @@ class FirstCycleKernel:
         self._vertex = []
         for W in slots:
             if W is WL and not bare:                                   # K_V = K_L: L^(1)'s own couplings
-                self._vertex.append((self.LS, self.LC, KLs))
+                self._vertex.append((self.LS, self.bC.signed(self.LC), KLs))
                 continue
             kC = kernel(self.s, W)
-            self._vertex.append((self.bS.act(kC if self.s == 1.0 else kernel(1.0, W)), self.bC.act(kC), kC))
+            self._vertex.append((self.bS.act(kC if self.s == 1.0 else kernel(1.0, W)),
+                                 self.bC.signed(self.bC.act(kC)), kC))
 
     # ------------------------------------------------------------------ the raw blocks
     def _jproj(self, M, r, s, b):
