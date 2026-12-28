@@ -29,7 +29,8 @@ import itertools
 
 import numpy as np
 
-from src.SingleReference.HedinCycles.closed_forms.diagrams.evaluator import LETTERS, Structure, frequencies, terms_of
+from src.SingleReference.HedinCycles.closed_forms.diagrams.evaluator import (LETTERS, Structure, frequencies,
+                                                                             refuse_static, terms_of)
 
 
 def _linear_ordering(S, order, levels, nocc, z):
@@ -64,6 +65,7 @@ def _linear_ordering(S, order, levels, nocc, z):
 def sigma(d, start, z, eri=None):
     """Sigma_pq(z) of one self-energy diagram d on the start line at T = 0: an array (len(z), N, N) at the complex
     frequencies z (absolute energies). eri as in evaluator.sigma (the start's full integrals by default)."""
+    refuse_static(start)
     S = Structure(d)
     z = frequencies(z)
     levels, nocc = np.asarray(start.e, dtype=float), start.nocc

@@ -6,6 +6,19 @@ The closed forms must sit on the backend's own start to agree with it to roundin
 (kernels, polarizabilities, screening) and the full factors B_hf for the values of the Hartree and exchange
 self-energies (`matsubara.backend.Context`). Start.from_backend takes them from a backend, Start.from_system makes
 them the way the backend does, without its grids.
+
+A start of the kind 'static' has a self-energy of the form
+
+    Sigma^(0)[G] = Sigma_H[G] + Sigma_U[G] + V,   (Sigma_U)_pq = -sum_rs (pr|U|qs) gamma_rs,
+
+with gamma the density matrix of one spin, U a static interaction in the place of the Coulomb interaction v and V a
+one-body potential. Both are held fixed where Sigma^(0) is differentiated with respect to G, so that its kernel is
+K = s v - U (exchange). (HF) is the case U = v, V = 0. Two things enter the closed forms beside the levels and orbitals:
+
+    K_HF - K = U - v in the exchange (`Start.kernel_difference`),
+    shift = Sigma_HF[G^(0)] - Sigma^(0)[G^(0)], a matrix over the orbitals.
+
+`static_starts` makes such starts (COHSEX, qsGW and hybrid functionals), and the backend has none of them.
 """
 import numpy as np
 from scipy.special import expit
@@ -13,7 +26,7 @@ from scipy.special import expit
 from src.Base.numerics.numerics import Numerics
 from src.SingleReference.HedinCycles.matsubara.backend import leading_factors
 from src.SingleReference.HedinCycles.matsubara.starts import start_line
-from src.SingleReference.HedinCycles.matsubara.systems import factor_irreps
+from src.SingleReference.HedinCycles.matsubara.systems import factor_irreps, pair_irreps
 
 
 class Start:
@@ -22,13 +35,21 @@ class Start:
     factors B (N_aux, N, N) of the responses and B_hf of the Hartree and exchange values, all real, with symmetric
     integrals (the factors themselves symmetric only to rounding, `_real`).
 
+    C (N, N), None where it was not given, holds the orbitals as columns over the basis of the system they come from.
+
+    kind: 'H', 'HF' or 'static' (module docstring), and for 'static' alone B_x (any number, N, N), the factors of U,
+    (pr|U|qs) = sum_X B_x^X_pr B_x^X_qs (None: U = v), and shift (N, N), symmetric to the last bit (None: zero).
+
     irreps (N,), None without a point group, are the irreps of the orbitals in an Abelian point group, as
     `matsubara.systems.System` labels them (integers that multiply by XOR). Each factor in B then lies in the pairs
-    (p, q) of one pair irrep irreps[p] ^ irreps[q], or a ValueError is raised, and factor_irreps (N_aux,) holds it."""
+    (p, q) of one pair irrep irreps[p] ^ irreps[q], or a ValueError is raised, and factor_irreps (N_aux,) holds it.
+    The same is asked of each factor in B_x, and shift must have exact zeros between two irreps."""
 
-    def __init__(self, kind, e, mu, nocc, B, B_hf, spin, name='', irreps=None):
-        if kind not in ('H', 'HF'):
-            raise ValueError(f"unknown start {kind!r}: choose 'H' or 'HF'")
+    def __init__(self, kind, e, mu, nocc, B, B_hf, spin, name='', irreps=None, C=None, B_x=None, shift=None):
+        if kind not in ('H', 'HF', 'static'):
+            raise ValueError(f"unknown start {kind!r}: choose 'H', 'HF' or 'static'")
+        if kind != 'static' and (B_x is not None or shift is not None):
+            raise ValueError(f"B_x and shift belong to a 'static' start, not to {kind!r}")
         self.kind, self.name = kind, name
         self.e = np.asarray(e, dtype=float)
         if np.any(np.diff(self.e) < 0):
@@ -38,6 +59,12 @@ class Start:
         self.B_hf = _real(B_hf, 'B_hf')
         self.N, self.naux = self.B.shape[1], self.B.shape[0]
         self.x = self.e - self.mu
+        self.C = None if C is None else np.asarray(C)
+        self.B_x = None if B_x is None else _real(B_x, 'B_x')
+        self.shift = None if shift is None else np.array(shift, dtype=float)
+        if self.shift is not None and not (self.shift.shape == (self.N, self.N)
+                                           and np.array_equal(self.shift, self.shift.T)):
+            raise ValueError(f'shift must be a ({self.N}, {self.N}) matrix, symmetric to the last bit')
         self.irreps = self.factor_irreps = None
         if irreps is not None:
             self.irreps = np.asarray(irreps, dtype=int)
@@ -47,12 +74,16 @@ class Start:
             if self.factor_irreps is None:
                 raise ValueError('a Coulomb factor in B lies in the pairs of two pair irreps: with irreps the factors '
                                  'come cut within one pair irrep each (matsubara.backend.leading_factors)')
+            if self.B_x is not None and factor_irreps(self.B_x, self.irreps) is None:
+                raise ValueError('a factor in B_x lies in the pairs of two pair irreps')
+            if self.shift is not None and self.shift[pair_irreps(self.irreps) != 0].any():
+                raise ValueError('shift couples orbitals of two irreps')
 
     @classmethod
     def from_backend(cls, alg):
         ctx = alg.ctx
         return cls(alg.start_name, alg.e, ctx.mu, alg.start.nocc, ctx.B, ctx.B_hf, ctx.spin, alg.system.name,
-                   getattr(alg.start, 'irreps', None))
+                   getattr(alg.start, 'irreps', None), getattr(alg.start, 'C', None))
 
     @classmethod
     def from_system(cls, system, kind, numerics=None):
@@ -62,7 +93,7 @@ class Start:
         B = C.T @ system.B @ C
         labels = None if line.irreps is None else factor_irreps(B, line.irreps)
         return cls(kind, line.e, line.mu, line.nocc, leading_factors(B, hedin.factor_cut, labels), B, system.spin,
-                   system.name, line.irreps)
+                   system.name, line.irreps, C)
 
     @property
     def gap(self):
@@ -78,6 +109,15 @@ class Start:
         """(pq|rs) = sum_Q B^Q_pq B^Q_rs of the response factors (hf=False) or the full ones."""
         B = self.B_hf if hf else self.B
         return np.einsum('Qpq,Qrs->pqrs', B, B)
+
+    def kernel_difference(self, eri):
+        """K_HF - K (N^2, N^2), what the Hartree-Fock kernel has more than the start's: K_(pq),(rs) = s (pq|rs) -
+        (pr|U|qs) and K_HF the same with (pr|qs), so that it is (pr|U|qs) - (pr|qs). eri holds the integrals (pq|rs) of
+        the response factors, `eri()`. None where U = v."""
+        if self.B_x is None:
+            return None
+        N, flat = self.N, self.B_x.reshape(len(self.B_x), -1)
+        return ((flat.T @ flat).reshape(eri.shape) - eri).transpose(0, 2, 1, 3).reshape(N * N, N * N)
 
 
 def _real(B, name):

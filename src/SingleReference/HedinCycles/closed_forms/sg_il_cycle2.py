@@ -5,12 +5,12 @@ beside it), in the notation of Bruneval and Foerster's G3W2 paper (JCTC 20, 3218
 notes' Eq. B4, so that the equal-time L^(1) is the density response. This module evaluates its residues on the
 backend's start and factors.
 
-Symbols. The start is (HF), closed shell or spin orbitals, real orbitals. e_p are its levels, mu its chemical
-potential, i, j, k, l occupied and a, b, c, d virtual orbitals, p, q, r, s, t, u any, and S, T and V label TDHF
-excitations. F^Q (N_aux, n, n) are the Coulomb factors of the responses times sqrt(lambda), with lambda the coupling
-(1 for the physical system, any complex number for the lambda-Taylor coefficients of H(lambda) = f + lambda (H - f),
-whose (HF) start keeps its levels and orbitals), (pq|rs) = sum_Q F^Q_pq F^Q_rs and s the factor of a closed loop (2 in
-spatial orbitals, 1 in spin orbitals).
+Symbols. The start is (HF), or a static one (below), closed shell or spin orbitals, real orbitals. e_p are its levels,
+mu its chemical potential, i, j, k, l occupied and a, b, c, d virtual orbitals, p, q, r, s, t, u any, and S, T and V
+label TDHF excitations. F^Q (N_aux, n, n) are the Coulomb factors of the responses times sqrt(lambda), with lambda the
+coupling (1 for the physical system, any complex number for the lambda-Taylor coefficients of H(lambda) = f + lambda
+(H - f), whose (HF) start keeps its levels and orbitals), (pq|rs) = sum_Q F^Q_pq F^Q_rs and s the factor of a closed
+loop (2 in spatial orbitals, 1 in spin orbitals).
 
 - The start's kernel: (K rho)_pq = sum_rs [s (pq|rs) - (pr|qs)] rho_rs.
 - TDHF: excitations S with energies Omega_S and amplitudes X^S_ia, Y^S_ia, X^T X - Y^T Y = 1 (bilinear, so that the
@@ -32,7 +32,14 @@ spatial orbitals, 1 in spin orbitals).
   some E_m come in complex conjugate pairs far from mu (H2O/6-31G at -73, -54 and +44 eV, |Im| up to 3.7e-3 Ha).
   Every formula below holds for them with f_m from Re E_m, the T = 0 limit of the Fermi function at a complex E_m
   that the backend's Matsubara sums carry, and Sigma^(2) then has complex poles in conjugate pairs (`paired_root`).
+  A pole that crosses mu takes an electron out of G^(1) or brings one in, which a named flag reports
+  (`SGILCycle2._count_crossed`).
 - J(z) = [1, (z - D)^-1 C] (N1, n) is the incoming leg and Jout(z) = [1, (z - D)^-1 Cb^T] the outgoing one.
+- A static start (`start.Start`: COHSEX, qsGW, hybrid functionals, 2026-12-28) has the interaction U in the place of
+  (pr|qs) in the exchange of K, and so in the excitations S and in C. Cb and the ends keep (pq|rs), and cycle 1's own
+  static part stays Hartree-Fock's, whose kernel is K_HF. So diag e becomes diag e + shift in H1 and in M(z), with
+  shift = Sigma_HF[G^(0)] - Sigma^(0), and below R_a is K_HF drho, the block PP is g + K_HF drho
+  (`SGILCycle2.static_response`), and shift joins the static part of Sigma^(2) - Sigma^(0).
 
 The vertex of cycle 2 (derivation, "Cycle 2 of SG-I/L"). Cycle 1's self-energy differentiated with respect to the
 line G^(0), along the three-point line G^(0) Gamma[g] G^(0), is R^(1)[g] = R_a + R_b + R_c: R_a = K drho the static HF
@@ -83,6 +90,7 @@ import numpy as np
 from numpy.polynomial.chebyshev import chebinterpolate, chebpts1, chebval
 from scipy.optimize import brentq, minimize_scalar
 
+from src.Base.numerical_flags import flag
 from src.Base.numerics.constants import (CLOSED_FORMS_CHUNK_MB, CLOSED_FORMS_COMPRESS_MIN, CLOSED_FORMS_COMPRESS_NODES,
                                          CLOSED_FORMS_COMPRESS_RATIO, CLOSED_FORMS_COMPRESS_TOL,
                                          CLOSED_FORMS_COMPRESS_WINDOW, CLOSED_FORMS_CONFLUENT_GAP,
@@ -907,8 +915,8 @@ class Blocks:
 
 
 class SGILCycle2:
-    """SG-I/L's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), on `workers` forked
-    processes.
+    """SG-I/L's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), or from a static one at the
+    coupling 1, on `workers` forked processes.
 
     sym holds the index sets of the irreps (point_group.RowIrreps), poles the poles of G^(1) with their eigenvectors by
     irrep (point_group.IrrepPoles), and E, f, bright, pole_irrep and pole_col all of them in the order of Re E. The
@@ -917,6 +925,11 @@ class SGILCycle2:
     #: forked workers and the chunk size in MB (levers L2 and L3), here for a subclass that builds itself without
     #: this __init__ (CBB2Cycle2)
     workers, chunk_mb = 1, CLOSED_FORMS_CHUNK_MB
+    #: what a static start has beside its levels and orbitals: K_HF - K (n^2, n^2) and Sigma_HF[G^(0)] - Sigma^(0)
+    #: (n, n), both None from (HF)
+    dK = shift = None
+    #: how many poles of G^(1) have crossed mu (_count_crossed)
+    crossed_mu = 0
     #: the irreps of the orbitals (Start.irreps) and of the excitations, None for one irrep, and the poles of G^(1) by
     #: irrep, as they are for a subclass that does not set them (CBB2Cycle2)
     irreps = exc = poles = None
@@ -924,8 +937,10 @@ class SGILCycle2:
     negative_norm = False
 
     def __init__(self, start, coupling=1.0, workers=1):
-        if start.kind != 'HF':
-            raise ValueError(f"SGILCycle2 takes an (HF) start, got {start.kind!r}")
+        if start.kind not in ('HF', 'static'):
+            raise ValueError(f"SGILCycle2 takes an (HF) or a static start, got {start.kind!r}")
+        if start.kind == 'static' and coupling != 1.0:
+            raise ValueError('a static start is made at the coupling 1, and its U and V have no other')
         self.start, self.coupling = start, coupling
         self.irreps = start.irreps
         self.workers, self.chunk_mb, self.negative_norm = workers, CLOSED_FORMS_CHUNK_MB, True
@@ -940,6 +955,10 @@ class SGILCycle2:
         self.e, self.mu = start.e, start.mu
         self.eri = lam * start.eri()
         self.Kmat = (s * self.eri - self.eri.transpose(0, 2, 1, 3)).reshape(n * n, n * n)
+        if start.kind == 'static':
+            self.dK, self.shift = start.kernel_difference(self.eri), start.shift
+            if self.dK is not None:
+                self.Kmat -= self.dK
         self._tdhf()
         self._upfold()
 
@@ -962,6 +981,10 @@ class SGILCycle2:
         D = (e[v][None, :] - e[o][:, None]).ravel()
         self.A = np.diag(D) + s * J - Xab
         self.Bm = s * J - Xib
+        if self.dK is not None:                                                    # U in the place of v in Xab and Xib
+            dK = self.dK.reshape(n, n, n, n)
+            self.A -= dK[np.ix_(o, v, o, v)].reshape(no * nv, no * nv)
+            self.Bm -= dK[np.ix_(o, v, v, o)].transpose(0, 1, 3, 2).reshape(no * nv, no * nv)
         # one Casida problem per pair irrep of the excitations (i, a), all sorted together by their energies
         orb = self.orbital_irreps()
         pair = (orb[o][:, None] ^ orb[v][None, :]).ravel()
@@ -996,6 +1019,12 @@ class SGILCycle2:
         """The start's kernel on one-body matrices (..., n, n)."""
         rho = np.asarray(rho)
         return (rho.reshape(-1, self.n ** 2) @ self.Kmat.T).reshape(rho.shape)
+
+    def static_response(self, W, rho):
+        """W + (K_HF - K) rho for one-body matrices W and rho (..., n, n). Cycle 1's own static part is Hartree-Fock's
+        whatever the start, so where the start's vertex W = g + K rho enters a block between orbitals, the change of
+        that part takes the full kernel. From (HF) this is W."""
+        return W if self.dK is None else W + (rho.reshape(-1, self.n ** 2) @ self.dK.T).reshape(rho.shape)
 
     def proj(self, g):
         """(<V|g>, <V~|g>) for one-body matrices g (..., n, n): (..., n_S) each."""
@@ -1117,6 +1146,23 @@ class SGILCycle2:
             if x is not None:
                 x.at = at
                 self.bright[at] = x.bright
+        self._count_crossed()
+
+    def _count_crossed(self):
+        """Set crossed_mu, how many poles of G^(1) have crossed mu: in each irrep the number of poles below mu against
+        that of the zeroth-order energies below it (the start's levels and the satellites), the differences added up. A
+        level that a static start's shift or Sigma^(1) carries over mu takes its electron out of the density of cycle 1
+        and out of the occupied poles, and cycle 2 is then not that of the molecule. The named flag
+        'hedin_poles_crossed_mu' says so, and the numbers are left as they are."""
+        def below(x):
+            return np.count_nonzero(np.real(x) < self.mu)
+        rows = [(self.poles[h].E, self.sym.rows[h]) for h in self.sym.coupled]
+        self.crossed_mu = sum(abs(below(E) - below(self.e[row.orbs]) - below(self.D[row.sat])) for E, row in rows)
+        if self.crossed_mu:
+            flag('hedin_poles_crossed_mu', f'{self.crossed_mu} of the poles of G^(1) lie on the other side of the '
+                 f'chemical potential than the levels and satellites of the start that they come from: cycle 1 does '
+                 f'not hold the electrons of the start, and cycle 2 is not that of the molecule', RuntimeWarning,
+                 stacklevel=5)
 
     def _block_matrix(self, h):
         """The block of H1 on the rows of the irrep h, its orbitals first."""
@@ -1124,7 +1170,13 @@ class SGILCycle2:
         n = row.n
         H = np.diag(np.concatenate([self.e[row.orbs], self.D[row.sat]]).astype(np.result_type(self.Cb, self.C, self.D)))
         H[:n, n:], H[n:, :n] = self.Cb[np.ix_(row.orbs, row.sat)], self.C[np.ix_(row.sat, row.orbs)]
+        if self.shift is not None:
+            H[:n, :n] += self.shift_on(h)
         return H
+
+    def shift_on(self, h):
+        """The static start's shift on the orbitals of the irrep h, None from (HF)."""
+        return None if self.shift is None else self.shift[np.ix_(self.sym.orbs[h], self.sym.orbs[h])]
 
     def _whole(self, name):
         """The right ('R') or left ('L') eigenvectors of all irreps as columns (N1, N1), the orbitals first and the
@@ -1151,16 +1203,28 @@ class SGILCycle2:
 
     @cached_property
     def H1(self):
-        """Cycle 1's upfolded matrix [[diag e, Cb], [C, diag D]] (N1, N1), assembled when first asked for."""
+        """Cycle 1's upfolded matrix [[diag e, Cb], [C, diag D]] (N1, N1), with a static start's shift added to diag e,
+        assembled when first asked for."""
         n = self.n
         H = np.diag(np.concatenate([self.e, self.D]).astype(np.result_type(self.Cb, self.C, self.D)))
         H[:n, n:], H[n:, :n] = self.Cb, self.C
+        if self.shift is not None:
+            H[:n, :n] += self.shift
         return H
 
     def sigma1(self):
-        """Delta Sigma^(1) = Vd (z - D)^-1 V as a PoleSum, the cycle-1 self-energy of the upfolded form."""
+        """Delta Sigma^(1) = Vd (z - D)^-1 V as a PoleSum, the cycle-1 self-energy of the upfolded form, with a static
+        start's shift as its static part."""
         res = self.Cb.T[:, :, None] * self.C[:, None, :]
-        return PoleSum(np.zeros((self.n, self.n)), self.D, res)
+        return PoleSum(np.zeros((self.n, self.n)) if self.shift is None else self.shift, self.D, res)
+
+    def cycle1_quasiparticle(self, p, out=None):
+        """Cycle 1's Root of the orbital p, w = e_p + Delta Sigma^(1)_pp(w), by the rule of `quasiparticle`, from the
+        pp element of `sigma1` alone. out (a dict) receives paired_root's record."""
+        none, res = np.zeros(0, dtype=complex), self.Cb[p] * self.C[:, p]
+        static = np.zeros((1, 1)) if self.shift is None else self.shift[p, p].reshape(1, 1)
+        return paired_root(p, float(self.e[p]), PairedPoleSum(static, self.D, res[:, None, None], (none, none, none)),
+                           out=out, z_max=CLOSED_FORMS_Z_MAX)
 
     def line1(self):
         """G^(1) as a PoleSum: residues R_m L_m^T on the first n rows at E_m."""
@@ -1182,12 +1246,15 @@ class SGILCycle2:
         return 0.5 * (rho + rho.T) if hermitian else rho
 
     def sigma_hf_change(self, hermitian=True):
-        """Sigma_HF[G^(1)] - Sigma_HF[G^(0)] on the full factors, as the backend's sigma_h and sigma_x take it."""
+        """Sigma_HF[G^(1)] - Sigma_HF[G^(0)] on the full factors, as the backend's sigma_h and sigma_x take it. A static
+        start's shift is added, Sigma_HF[G^(0)] less the start's self-energy, so that this is the static part of
+        Sigma^(2) - Sigma^(0) from any start."""
         n = self.n
         drho = self.density1(hermitian) - np.diag((np.arange(n) < self.nocc).astype(float))
         B = self.F_hf
         hart = self.s * np.einsum('Ppq,P->pq', B, np.einsum('Psr,rs->P', B, drho))
-        return hart - (B @ drho @ B).sum(axis=0)
+        change = hart - (B @ drho @ B).sum(axis=0)
+        return change if self.shift is None else change + self.shift
 
     def J(self, z):
         """The incoming leg J(z) (N1, n)."""
@@ -1219,13 +1286,13 @@ class SGILCycle2:
 
     def _linear(self, Dr, W, parts):
         """The blocks linear in (Dr, W) without the two-boson factors, and the coefficients (Pm, Ppt) [x, T, V] =
-        (<V|gamma-_T>, <V~|gamma+_T>) that the two-boson terms carry. parts: a subset of 'pp' (the PP block W), 'b' and
-        'c' (derivation section 5)."""
+        (<V|gamma-_T>, <V~|gamma+_T>) that the two-boson terms carry. parts: a subset of 'pp' (the PP block W, from a
+        static start with `static_response`), 'b' and 'c' (derivation section 5)."""
         n, nS, o, v = self.n, self.nS, self.o, self.v
         k = Dr.shape[0]
         out = Blocks(n, nS, self.nocc)
         if 'pp' in parts:
-            out.pp = W.copy()
+            out.pp = W.copy() if self.dK is None else self.static_response(W, Dr)
         pq = np.zeros((k, n, n, nS), dtype=complex)
         qp = np.zeros((k, n, nS, n), dtype=complex)
         Pm = Ppt = None
@@ -1295,13 +1362,14 @@ class SGILCycle2:
 
     def vertex_at(self, g, z, w, parts=('a', 'b', 'c')):
         """R^(1)[g](z, w) by parts: a dict over the parts asked, each (k, len(z), n, n), g the ends (k, n, n), z an
-        array of fermion points and w one transferred frequency. Part a is K drho, b and c the folded
-        Jout(z + w)^T H_part(w) J(z)."""
+        array of fermion points and w one transferred frequency. Part a is K_HF drho, the change of cycle 1's static
+        part, b and c the folded Jout(z + w)^T H_part(w) J(z)."""
         g = np.asarray(g)
         z = np.atleast_1d(z)
         out = {}
         if 'a' in parts:
-            out['a'] = np.repeat(self.K(self.drho(g, w))[:, None], len(z), axis=1)
+            Dr = self.drho(g, w)
+            out['a'] = np.repeat(self.static_response(self.K(Dr), Dr)[:, None], len(z), axis=1)
         for part in ('b', 'c'):
             if part in parts:
                 H = self.blocks_at(g, w, (part,))
@@ -1811,9 +1879,9 @@ class SGILCycle2:
         row, x = self.sym.rows[h], self.poles[h]
         B, A = self.Cb[np.ix_(row.orbs, row.sat)], self.C[np.ix_(row.sat, row.orbs)]
         right, left = x.right_columns, x.left_columns
-        if transposed:
+        if transposed:                                                              # the shift is symmetric
             B, A, right, left = A.T, B.T, left, right
-        return Resolvent(self.e[row.orbs], B, A, self.D[row.sat], z, near, x.E, right, left, zeros)
+        return Resolvent(self.e[row.orbs], B, A, self.D[row.sat], z, near, x.E, right, left, zeros, self.shift_on(h))
 
     def _occupied_lines(self, hx, w):
         """{h: (left, right)}, chi_at's resolvents for the ends of the pair irrep hx: left acts at E_m - w on the rows

@@ -319,7 +319,9 @@ class VertexTables:
     - K_gam: the kernel from the pairs oo and vv to (a, i) and (i, a), and over the irrep hr of the satellite's orbital
       r K_o, K_v (the kernel) and J_o, J_v (the integrals) to the pairs (r, q) with r occupied or virtual,
     - over hr too: kapt_oq, kap_vq, tS_oq, tS_vq, the fields and (rq|V) of the excitations V on those pairs, for the
-      two-boson terms, (n_S of y, n_r n_q)."""
+      two-boson terms, (n_S of y, n_r n_q),
+    - K_rest, None from (HF): from a static start K_HF - K (`SGILCycle2.static_response`) from the pairs (a, i) and from
+      (i, a) to all pairs, two tables (n_ov, all pairs)."""
 
     def __init__(self, il, sym):
         n, nocc, labels = sym.n, sym.nocc, range(sym.g)
@@ -364,6 +366,7 @@ class VertexTables:
         self.X, self.Y, self.kap, self.kapt, self.proj, self.K_gam = ([] for _ in range(6))
         self.K_o, self.K_v, self.J_o, self.J_v = ([list(row) for row in grid] for _ in range(4))
         self.kapt_oq, self.kap_vq, self.tS_oq, self.tS_vq = ([list(row) for row in grid] for _ in range(4))
+        self.K_rest = None if il.dK is None else []
         for y in labels:
             S, ov = sym.excs[y], sym.ov[y].index
             i, a = np.divmod(ov, n)
@@ -375,6 +378,8 @@ class VertexTables:
             self.proj.append(_join([_join([x.T, yy.T], 1), _join([yy.T, x.T], 1)]))
             dens = _join([sym.oo[y].index, sym.vv[y].index])
             self.K_gam.append(K[np.ix_(_join([a * n + i, ov]), dens)].T)
+            if il.dK is not None:
+                self.K_rest.append([il.dK[np.ix_(sym.all[y].index, x)].T for x in (a * n + i, ov)])
             for hr in labels:
                 for side, Kt, Jt, fields in ((O, self.K_o, self.J_o, (('kapt', self.kapt_oq), ('tS', self.tS_oq))),
                                              (V, self.K_v, self.J_v, (('kap', self.kap_vq), ('tS', self.tS_vq)))):
@@ -392,8 +397,8 @@ class IrrepVertex:
 
     The ends come as u (k, pairs (i, a) of hx) and v, the (a, i) and (i, a) elements of drho (None both for drho = 0),
     and W (k, all pairs of hx), the vertex g + K drho. pp (k, all pairs of hx) is the block between orbitals (None for
-    none). w (k,) are the frequencies in the factors 1 / (w -+ (Omega_V + Omega_T)) of the two-boson terms, None to
-    leave these out.
+    none), to which a static start adds (K_HF - K) drho here. w (k,) are the frequencies in the factors
+    1 / (w -+ (Omega_V + Omega_T)) of the two-boson terms, None to leave these out.
 
     Attributes: HP[h] (k, rows of h, orbitals of h ^ hx) the columns of the orbitals, PQ[h] (k, satellites of h ^ hx,
     orbitals of h) the transpose of the block from orbitals to satellites, boson[side][hS] (k, n_S of hS, n_S of hS ^
@@ -488,6 +493,8 @@ class IrrepVertex:
 
         # the columns of the orbitals (HP) and the block from orbitals to satellites (PQ, transposed)
         kind = np.result_type(W, 0.0 if w is None else np.asarray(w), dtype)
+        if tables.K_rest is not None and pp is not None:
+            pp = pp + self._joined(u @ tables.K_rest[hx][0] + v @ tables.K_rest[hx][1])
         self.HP, self.PQ = {}, {}
         for h in self.rows:
             src, dst = sym.rows[h], sym.rows[h ^ hx]

@@ -15,8 +15,11 @@ diagram sets of every scheme from both starts through cycle 3 at v⁵, with each
 temperature and at T = 0, checked order by order from `'HF'` against the exact self-energy, milestones 1 to 2b and the
 backend, and from `'H'` by their counts and their place in the exact set (the section The diagram sets). CB-B2's cycle 2
 from `'HF'` at T = 0, the cycle-based scheme with the kernel of BSE(2) on cycle 1's quasiparticle line, one orbital at a
-time and with full residue matrices on small systems. The cycle-based cycle 2 as a closed expression (milestone 4) is
-the next stage.
+time and with full residue matrices on small systems. Since 2026-12-28 both SG schemes' quasiparticles below the
+chemical potential also come from the occupied poles of G^(1) alone, for molecules whose eigenproblem is too large (the
+section Cycle 2 on the occupied poles alone), and both schemes also start from COHSEX, quasiparticle self-consistent GW
+and hybrid functionals (the section Other starts). The cycle-based cycle 2 as a closed expression (milestone 4) is the
+next stage.
 
 **Notation.** The start line has the levels e_p (sorted, in Ha), the chemical potential μ (the backend's mid-gap
 value), x_p = e_p − μ, the occupations f_p (the Fermi function at the inverse temperature β, or 1 and 0 at T = 0),
@@ -702,6 +705,136 @@ and after):
 For HF in aug-cc-pVTZ the pair irreps a₁ and b₁ were timed (40 and 27 s) and the other two counted from them.
 `test_hedin_closed_forms_resolvent` checks both forms where they would lose digits.
 
+## Cycle 2 on the occupied poles alone
+
+Since 2026-12-28 both schemes' quasiparticles below μ can be had without the eigenproblem of H1
+(`closed_forms/occupied_poles.py` and `closed_forms/occupied_contour.py`). That step limits the size of a molecule: the
+block of an irrep with N_h rows takes about 25 N_h³ operations on one thread and several matrices of its size. Route C's
+sums over all poles E_m of G^(1) are resolvents already (the section before this one), and the poles that it names one
+by one lie between its point and μ or close to the point. For a point below μ all of them are occupied.
+
+```python
+from src.SingleReference.HedinCycles.closed_forms import OccupiedContour, OccupiedCycle
+
+il = OccupiedCycle(start, workers=8)                     # an 'HF' Start, all occupied poles
+bare = OccupiedContour.from_cycle(il, 'none')            # SG-I/L
+found = {}
+root, count = bare.quasiparticle(p, out=found)           # p occupied, found['certain'] says how safe the root is
+gw = OccupiedContour.from_cycle(il)                      # SG-Gamma/W, chi^(2) from the same poles
+root2, count2 = gw.quasiparticle(p, guess=root.energy)
+
+high = OccupiedCycle(start, workers=8, floor=start.e[p] - 0.6)  # for SG-I/L alone: the poles near the level and above
+```
+
+**The occupied poles** (`OccupiedCycle`). In one irrep let e_p be the levels of its n orbitals, D_k the energies of its
+satellites and H1 = [[e, C̄], [C, D]] its block. The projector on the poles left of a vertical line through the real
+point x is
+
+    P(x) = 1/2 + (1/2π) ∫ dν (x + iν − H1)⁻¹ = Σ_(Re E_m < x) R_m L_mᵀ.
+
+The integral converges as fast as route C's and takes the same kind of grid. With the resolvent in the block form of the
+section before this one, P(x) is a step function on the satellites plus one product of rank n for each frequency. Let O
+be the rows whose zeroth-order energy (e_p of an orbital, D_k of a satellite) lies below μ, and P = P(μ). Where the
+poles below μ are as many as the rows O, the columns P[:, O] span their right eigenvectors and the rows P[O, :] the left
+ones. The small problem
+
+    (H1 P)[O, O] x = E P[O, O] x,   with X the matrix of its vectors x,
+    R = P[:, O] X,   Lᵀ = (P[O, O] X)⁻¹ P[O, :],
+
+then gives the poles E and their vectors with Lᵀ R = 1, exactly but for the integral and rounding. The occupied poles
+are 3 to 7 times fewer than the rows of H1 in 6-31G and 6-31+G\* (H2O, NH3, CO, F2 and N2) and 11 and 17 times in
+aug-cc-pVTZ (Ne and HF). The largest irrep of CH2O in aug-cc-pVQZ has 2,483 of them on 96,366 rows, all four irreps
+together 8,790 on 366,250.
+
+The trace of P(x) is the number of poles left of the line, so each line is tested before it is used. The number must be
+that of the zeroth-order energies left of it, to CLOSED_FORMS_COUNT_TOL. At μ another number raises ValueError, since a
+pole has then crossed the chemical potential. The cycle with all poles keeps its numbers there and raises the named flag
+`'hedin_poles_crossed_mu'`. The vectors are tested too (CLOSED_FORMS_VECTORS_TOL).
+
+`floor` (Ha) asks for the poles above it alone, P = P(μ) − P(x₀), with x₀ in the widest gap of the zeroth-order energies
+at most CLOSED_FORMS_CUT_REACH below the floor whose count is right. Where there is none, all occupied poles are held.
+`held_from` is the highest x₀ of all irreps. SG-I/L needs the poles from about 0.6 Ha below its lowest level, while
+χ^(2), and so SG-Γ/W, needs all occupied ones and refuses a floor. The density of G^(1) is P(μ) on the orbitals, so it
+is complete under any floor.
+
+**Route C on them** is `OccupiedContour`. `SGGWContour` needs all poles of G^(1) and refuses a cycle that holds fewer. A
+point z keeps CLOSED_FORMS_CD_NEAR, or CLOSED_FORMS_CD_NEAR_RATIO |Im z| if that is larger, from μ and from `held_from`,
+and is refused otherwise. The pass over the nodes around a real point m serves all points within its half width of m. It
+interpolates by a polynomial what is left once the poles near m are taken out, so no pole that is not held may lie
+inside. The half width is therefore at most the distance of m from μ and from `held_from` over
+CLOSED_FORMS_CD_WINDOW_ROOM = 1.5, and CLOSED_FORMS_CD_WINDOW as before where that is smaller.
+With the fixed half width of 0.25 Ha the first empty level of a small gap lies inside, and the highest levels of Li2 in
+6-31+G\* and Na2 in 3-21G are off by 7 and 26 meV. The points are moved together, by at most 0.4 % of the half width,
+to where they lie farthest from the poles, and the pass is wider by that much, so that one pass about the level serves a
+search over 0.25 Ha on both sides of it.
+
+**SG-I/L's quasiparticle without a pole list.** The rule is `SGILCycle2.quasiparticle`'s, the root nearest the level
+among those with Z from 0.5 to 2, for roots within `reach` of the level (0.25 Ha by default, where the pole list is
+searched to 1 Ha). Newton's method from cycle 1's quasiparticle gives a root of
+
+    F(w) = w − e_p − (Σ^(2) − Σ^(0))_pp(w) = 0,
+
+and a search then shows that no other good one lies nearer the level. One evaluation of route C gives F and F', and the
+occupied poles give the places of all poles of Σ^(2)_pp (`OccupiedCycle.sigma_poles`), though not their residues. The
+search takes points CLOSED_FORMS_ROOT_STEP = 0.04 Ha apart on both sides of the level, each moved to the middle of the
+widest gap of the poles close by. Between two neighbouring points a and b = a + l there is no good root where F or F' is
+too large at both, since beside a root with 1/Z = F' ≤ 2 both stay small: |F| ≤ l (2 + l/d) and F' ≤ 1 + (1 + l/d)² for
+positive residues, with d the distance to the nearest pole. Σ^(2) has negative residues as well, so the search asks for
+CLOSED_FORMS_ROOT_FAR = 3 times these bounds. Where no pole lies between a and b, or too little weight to matter, the
+cubic through the values and slopes at both decides. Where all its slopes are below 1/2 there is no good root, and where
+all are above zero F rises and the signs of F at a and b tell. Any other pair is halved. The docstring of
+`occupied_contour` derives this. `out` receives `certain`, whether the search has decided every pair out to the root's
+distance (without a root, out to the ends of its range), the pairs left open, the stretch searched, the number of poles
+in it and the other good roots found. Where large terms of both signs cancel by chance a nearer root can be missed
+without a mark. Of 83,000 random sums of poles with residues of both signs one such answer was wrong and 0.03 % were not
+certain, and of 3,700 searches on the exact pole lists of eight molecules, from moved levels, none was wrong and 0.8 %
+were not certain.
+
+On 22 levels of six molecules in 6-31G and 6-31+G\* every answer was certain and right, after 6 to 28 evaluations at the
+18 that have a quasiparticle within `reach` and 78 to 159 at the four that have none, where the search covers the whole
+range. Each evaluation costs one closure for every pole of G^(1) between its point and μ, so a deep level of a large
+molecule without a quasiparticle can take days. `stop`, a function asked before each evaluation, ends the search where
+it returns True, with what it has found and `certain` False.
+
+SG-Γ/W's root is Newton's from SG-I/L's or from `guess`, as in `SGGWContour.quasiparticle`. It is NaN where no `guess`
+is given and the search for SG-I/L's root finds none, and where Newton's method leaves the energies whose poles are
+held. `reach`, `out` and `stop` go to the search for SG-I/L's root, and `stop` also ends Newton's method.
+
+**Several computers** (`RowFiles`). A pass over the nodes is a sum over 60 to 90 independent frequencies, and most of
+the cost of a row. One process on each computer can take its share of them and exchange the results through files in a
+folder that all of them see, without MPI:
+
+```python
+bare.files = RowFiles(folder, rank, size)                # the same folder for all, this process is rank of size
+for p in levels:
+    bare.window(p)                                       # shared, asked for in the same order by every process
+bare.files = RowFiles(folder)                            # from here on alone, with the passes that are there
+root, count = bare.quasiparticle(levels[rank])           # one level for each process
+```
+
+Every process builds the same cycle from the same `Start`, for which one process should make the start and the others
+read it. Signs and the mixing of degenerate states cancel in the numbers of a file, so computers whose processors round
+differently can share a pass. What rounding could still decide, the middle of the window and the poles that it takes
+out, process 0 decides and writes to a file too. A file holds one frequency's numbers together with the frequency iν,
+the points and the trace of M_Δ(iν) over the Coulomb factors, and files of another start, factor cut, grid or Δχ are
+refused. They do not show by which version of the code they were made, so a folder should not outlive a change
+of it. A frequency whose file is there is not computed again, so a stopped run goes on where it was. A process that
+stops for good leaves the others waiting, so a job should end all of them when one fails (`srun --kill-on-bad-exit=1`).
+A waiting process makes and removes an empty file in the folder before each look, since on a network disk a computer
+that changes nothing there can take a minute to see a new file.
+
+**Cost.** Times of the TDHF and the poles of H1 on one BLAS thread of a workstation, with the eigenproblem of H1 (the
+table of the section on the cost levers) and without it (2026-12-28):
+
+| molecule, basis | rows of H1 | occupied poles | with it (s) | without it (s) |
+|---|---|---|---|---|
+| N2, cc-pVDZ (frozen core) | 2756 | 530 | 0.30 | 0.1 |
+| Ne, aug-cc-pVTZ | 7425 | 660 | 3.8 | 0.5 |
+| HF, aug-cc-pVTZ | 17476 | 1028 | 176 | 5.7 |
+
+The passes over the nodes cost what they cost before. `test_hedin_closed_forms_occupied` checks all of this against the
+cycle with all poles.
+
 ## Excitations of negative norm
 
 The TDHF equations are (A + B)(X + Y) = Ω (X − Y) and (A − B)(X − Y) = Ω (X + Y), with A and B the matrices over the
@@ -743,6 +876,78 @@ the highest level's quasiparticle, and at the second level only a satellite (12.
 is unstable (above). The backend finds no root of SG-I/L with Z above 0.5 for either level, and in SG-Γ/W one for the
 highest level alone, 13.54 eV with Z = 0.82, which it flags as unstable. The checks are in
 `test_hedin_closed_forms_negative_norm`.
+
+## Other starts
+
+Since 2026-12-28 SG-I/L and SG-Γ/W also take a start whose self-energy is static but not Hartree-Fock's,
+
+    Σ^(0)[G] = Σ_H[G] + Σ_U[G] + V,   (Σ_U)_pq = −Σ_rs (pr|U|qs) γ_rs,
+
+with γ the density matrix of one spin, Σ_H the Hartree self-energy, U a static interaction in the place of v in the
+exchange and V a one-body potential. `'HF'` is the case U = v, V = 0. Both are held fixed where Σ^(0) is differentiated
+with respect to G, so that the start's kernel is K = s v − U (exchange). `closed_forms/static_starts.py` makes three
+such starts from an `'HF'` one, each self-consistent in its orbitals and levels:
+
+| start | U | V |
+|---|---|---|
+| COHSEX | W(0), the static RPA interaction at the start's own levels | its Coulomb hole, ½ Σ_r (pr\|W(0) − v\|rq) |
+| qsGW | W(0) at the levels of quasiparticle self-consistent GW | what is left of that method's static self-energy |
+| PBEh(a) | a v | (1 − a) PBE exchange + PBE correlation at the start's density |
+
+```python
+from src.SingleReference.HedinCycles.closed_forms import (SGGWContour, SGILCycle2, Start, cohsex_start, pbeh_start,
+                                                          qsgw_start)
+
+hf = Start.from_system(system, 'HF', numerics)      # system = from_pyscf(mf, name, spin_adapted=True, ncore=ncore)
+start, info = qsgw_start(hf)                        # or cohsex_start(hf), or pbeh_start(hf, mf, ncore, 0.25) for PBE0
+                                                    # info: the iterations, their error and what one more would move
+il = SGILCycle2(start)                              # from here on as from 'HF'
+one = il.cycle1_quasiparticle(p)                    # cycle 1
+two, sigma = il.quasiparticle(p)                    # SG-I/L
+gw, count = SGGWContour.from_cycle(il).quasiparticle(p, guess=two.energy)  # SG-Gamma/W
+```
+
+qsGW's self-energy is MBPTcode's own, the Hermitian one of `SelfEnergySolver.static_self_energy_matrix` with the flow
+QSGW_SRG_FLOW. A frozen core stays Hartree-Fock's: its orbitals always, and its potential too but for the functional's,
+which is taken on the whole density. Like `'HF'`, a start takes the full factors for the Hartree and exchange
+self-energies of v and the cut ones for all that responds or is screened, W(0) − v and qsGW's self-energy included.
+qsGW and PBEh need a closed shell in spatial orbitals.
+
+**What changes in the formulas.** The interactions that the schemes write out stay v: the Coulomb ends B^Q and the
+couplings (ur|S). U takes the place of v in the exchange of K, and so in the TDHF matrices A and B, whose excitations S
+are for U = W(0) those of the static Bethe–Salpeter equation, and in the couplings C. Cycle 1's own static part is
+Hartree-Fock's whatever the start. So
+
+    shift = Σ_HF[G^(0)] − Σ^(0)[G^(0)]
+
+joins diag(e) in H1 and the static part of Σ^(2) − Σ^(0), and the change of that part along the map takes the kernel
+K_HF of Hartree-Fock: R_a = K_HF δρ, and the upfolded vertex has g + K_HF δρ between orbitals, while its other blocks
+keep Γ[g] = g + K δρ. `Start` carries `B_x`, the factors of U, and `shift`. Both routes of SG-Γ/W and the occupied poles
+alone take these starts too, with the point group.
+
+**Where such a start fails.** A start can be unstable where Hartree-Fock is not. From qsGW C2 has a squared excitation
+energy of −3.2e-4 Ha² in 6-31G and −5.1e-4 Ha² in 6-31+G\*, and BN one of −1.8e-5 and −3.5e-4 Ha², so that
+`SGILCycle2` raises `UnstableStart`. From COHSEX both are stable. The shift also moves the poles of G^(1). Where one
+crosses μ, cycle 1 loses its electron or gains one, and cycle 2 is not that of the molecule any more. `SGILCycle2` then
+raises the named flag `'hedin_poles_crossed_mu'`, from Hartree-Fock too, with the number of such poles in `crossed_mu`,
+and `OccupiedCycle` refuses the start. No molecule tried so far has one.
+
+**Orders.** From COHSEX and qsGW cycle 1 misses the exact self-energy first at v³ and cycle 2 of both schemes at v⁴, as
+from `'HF'`, since U − v and V begin at v². What K leaves out, the change of W(0) and of the potential with G, begins
+there too. A hybrid is wrong at v already, so that its cycles miss it first at v² and v³. On H4/STO-3G, with the
+interaction scaled by λ about the Hartree-Fock operator, the error of the highest level against full CI falls between
+λ = 0.04 and 0.02 as λ^k:
+
+| start | cycle 1 | SG-I/L | SG-Γ/W |
+|---|---|---|---|
+| `'HF'` | 3.03 | 4.02 | |
+| COHSEX | 2.98 | 3.95 | |
+| qsGW | 2.97 | 3.93 | 3.95 |
+| half of the exchange and a random potential of first order | 1.98 | 2.97 | 2.97 |
+
+The backend has none of these starts, and `Cycle1` and CB-B2 refuse them. The checks are in
+`test_hedin_closed_forms_other_starts`. The evaluators of the diagram sets refuse such a start too, since the sets hold
+no diagram of U − v or of V.
 
 ## The diagram sets
 
@@ -1207,6 +1412,28 @@ excitations of norm −1:
   with a pole crossed each way count as two, with the larger turn of the two in any order of the blocks and nodes.
   C2/STO-3G has one, which its first node alone shows, and nothing is raised without the re-summation.
 
+`tests/test_hedin_closed_forms_occupied.py` (fast, 48 s and 0.2 GB on one thread), cycle 2 on the occupied poles alone
+against the cycle with all poles and its exact pole lists:
+- The occupied poles, their projectors, G^(1)'s density and the resolvent with poles left out, to 1.4e-13, for all of
+  them and above floors 0.03 to 1.6 Ha below μ, on H2O, CO, N2, C2 and Li2 in STO-3G and BF in 6-31G. χ^(2) from them
+  to 4e-11.
+- A line whose count of poles is wrong is not taken, and without the count the vectors fail. A chemical potential that a
+  pole has crossed, χ^(2) under a floor, every sum over all poles and `SGGWContour` on such a cycle are refused.
+- The places of 13,141 poles of Σ^(2)_pp, none of them missed.
+- Σ^(2)_pp below μ, on the axis and off it, to 1.6e-10, for SG-Γ/W, its linearization and SG-I/L, also on a grid of
+  its own.
+- Li2's highest level with the window that leaves its first empty level outside, to 1.2e-14 Ha, and wrong by 2.8e-4 Ha
+  with the fixed one. Points close to a floor to 4.4e-14. Points that need poles which are not held are refused.
+- The search for SG-I/L's quasiparticle on 3000 random sums with residues of both signs, half of them without a start
+  for Newton's method, against the eigenvalues of their arrowhead matrices: no wrong root where it is certain, and at
+  most 0.1 % not certain. Eight sums that need one part of its rule each, and some where it has to say that it is not
+  certain.
+- 22 quasiparticles against the exact lists' or route C's with all poles, to 1.4e-11 Ha and 3.7e-10 in Z, among them
+  O 1s of H2O, 0.33 Ha from its level, with a longer reach, and two levels without one.
+- Two processes that share a pass through files, also where rounding makes them count different poles as bright, a run
+  that goes on after a stop, and two forked workers against one, all bitwise. Files and rows of another calculation are
+  refused.
+
 `tests/test_hedin_closed_forms_mp.py` (fast, 4 s and 0.15 GB on one thread), E0 on the Hubbard dimer and seven
 molecules at ten couplings from 0.01 to 1:
 - The backend's HF start on the System at λ ends on f's levels to 8.9e-15 Ha, from D_HF and from the aufbau density of
@@ -1311,6 +1538,26 @@ Checked beside the test (the project's notes of 2026-12-09):
 - L's poles on H4, in the HOMO's element by route C at E_m − Ω_S, with E_m the HOMO's pole of G^(1) and Ω_S = 0.96259
   and 1.57097 Ha: the element grows as δ^−k at the distance δ, with k about 1 for SG-I/L, 0 for SG-Γ/W and 2 for L, the
   double pole above.
+
+`tests/test_hedin_closed_forms_other_starts.py` (fast, 15 s and 0.21 GB on one thread), the starts of the section Other
+starts:
+- With U = v and V = 0 a static start gives Hartree-Fock's numbers on every route, and to the last bit where neither is
+  given.
+- On a model of five levels with a random U and V the closed vertex at Ω = 0 equals the derivative of cycle 1's
+  self-energy with respect to a one-body perturbation of the self-consistent start, to 1.3e-10 relative.
+- On that model and on H2O/STO-3G from the three starts, the excitations are those of the matrices A and B written out,
+  and the pole lists, the body form, route C and the occupied poles alone agree (1.4e-13 relative at most), on the model
+  and from qsGW also without the point group. There SG-Γ/W's two routes agree as well (1.3e-12). Cycle 1's quasiparticle
+  is that of its arrowhead matrix, also with a weight of 1.29, and two forked workers give the bits of one. A shift that
+  lifts the highest occupied level above μ is taken while the level's pole stays below μ. Where it does not, the
+  occupied poles refuse it and the cycle with all poles raises its flag.
+- The orders of the section Other starts against full CI.
+- The starts against their definitions on H2O/6-31G, also with 9 of the 77 Coulomb factors, which tells the terms of the
+  full factors from those of the cut ones. COHSEX with W(0) from the RPA's excitations, 3e-11 Ha, with the same levels
+  in spin orbitals, and in STO-3G the same cycle 1 and SG-I/L energies. qsGW against its self-energy at its own levels,
+  6e-11 Ha, and against the levels of `qsgw_eigenvalues`, 4e-8 Ha. PBE0 and PBE against pyscf's levels, 4e-8 Ha, and
+  with a frozen core against pyscf's Kohn-Sham matrix, 7e-12 Ha.
+- What is refused, C2 from qsGW included, and how the iterations end.
 
 `tests/test_cb_b2_cycle2.py` (fast, 53 s and 0.39 GB on one thread), CB-B2's cycle 2:
 - The SG-I/L limit (`closure='dyson'`, `kernel='L1'`, `response='TDHF'`, the start's levels) equals SG-I/L on H4 and
@@ -1441,6 +1688,7 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_CD_TAIL_NODES | 8 | nodes of route C's grid on [0, ν_lo] and beyond ν_hi |
 | CLOSED_FORMS_CD_PHASE_STEP | 0.1 | the largest turn of the phase of det(1 − Δχ) between two of route C's nodes, in units of π, without the flag of a coarse grid |
 | CLOSED_FORMS_CD_WINDOW | 0.25 | route C takes the imaginary grid's part of an element in one pass over the nodes for all points within this distance (Ha) of a real energy |
+| CLOSED_FORMS_CD_WINDOW_ROOM | 1.5 | on the occupied poles alone, the half width of such a pass is at most the distance of its middle from μ, and from the line down to which the poles are held, over this |
 | CLOSED_FORMS_CHUNK_MB | 256 | the levers' chunks (L3): the blocks of the ends, the left products, the two-boson arrays, the occupied poles of χ^(2) and route C's re-screened ends are taken in chunks of about this many MB in each process |
 | CLOSED_FORMS_COMPRESS_MIN | 10000 | above this many real poles `paired_root` searches near the level alone, or with z_max = 1 a compressed list first |
 | CLOSED_FORMS_COMPRESS_NODES | 12 | nodes of the Gauss rule that replaces one bin of far poles |
@@ -1449,6 +1697,9 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_COMPRESS_WINDOW | 2.0 | poles within this distance (Ha) of the level stay exact in the compressed list |
 | CLOSED_FORMS_CONFLUENT_PAIR | 1e-12 | a pair whose level difference is below this is confluent: no pole, the backend's Ω = 0 term |
 | CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital paths (E_m − w_ν = D_k, while Ω_S = Ω_V + Ω_T has CLOSED_FORMS_TRIPLE_GAP there), and a pole of W^(2) whose real part lies this close to zero is refused (UnstableScreening) |
+| CLOSED_FORMS_COUNT_TOL | 1e-8 | a line of the projector on the occupied poles is used where its count of poles is that of the zeroth-order energies left of it to this. The files of a shared pass must hold the same frequencies, points and traces of the re-screening to this, relative above 1 |
+| CLOSED_FORMS_CUT_REACH | 0.25 | the occupied poles are held down to a line at most this far (Ha) below the floor asked for |
+| CLOSED_FORMS_DARK_TOL | 1e-10 | an occupied pole from the projector whose right vector on the orbitals is below this fraction of its irrep's largest counts as dark |
 | CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
@@ -1463,15 +1714,26 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_REAL_TOL | 1e-8 | a pole (Ha) or residue (Ha²) with a smaller imaginary part counts as real, and so does a squared excitation energy (Ha²) of `signed_casida`, whose equation S K y = Ω² y must hold to this |
 | CLOSED_FORMS_RESIDUE_MAX | 1.0 | the largest pp residue (Ha²) counts as this at most in the cut below and in the test of a pair term against it |
 | CLOSED_FORMS_RESIDUE_TOL | 1e-12 | pp residues below this fraction of the largest are dropped before a root search |
+| CLOSED_FORMS_ROOT_FAR | 3.0 | the search for SG-I/L's quasiparticle without a pole list rules out a pair of points where F or F' exceeds its bound for positive residues by more than this factor at both |
+| CLOSED_FORMS_ROOT_LEAST | 1e-5 | a pair of points closer than this (Ha) that is still undecided stays open, and the root is then not certain |
+| CLOSED_FORMS_ROOT_POINTS | 400 | the most evaluations of Σ^(2)_pp in that search |
+| CLOSED_FORMS_ROOT_SMOOTH | 0.05 | the poles between two of its points count as having little weight where F'(a) + F'(b) and twice the slope of the chord differ by less than this, and the two points are then read as if no pole lay between them |
+| CLOSED_FORMS_ROOT_STEP | 0.04 | the distance (Ha) of its first points |
 | CLOSED_FORMS_ROW_BATCH | 16 | the response's bosons whose two-boson couplings CB-B2's diagonal elements add up in one matrix product |
 | CLOSED_FORMS_ROW_CUT | 1e-18 | residues of CB-B2's diagonal elements below this fraction of the list's largest are left out |
 | CLOSED_FORMS_SATELLITE_GAP | 1e-3 | satellites this close (Ha) to a resolvent's frequency stay unknowns of its linear system |
 | CLOSED_FORMS_SCAN_CELL | 256 | intervals between poles that share one short sum in the root search with weights above one |
 | CLOSED_FORMS_SCAN_DEGREE | 24 | degree of the Chebyshev interpolant that stands for the poles far from such a cell, and for those more than 2 Ha from the level of a long list. Also that of the polynomial in route C's window |
 | CLOSED_FORMS_SCAN_RATIO | 5 | a root search splits an interval between poles that is wider than this many times the distance of a complex pole above it from the axis, at the pole's real part and that distance on either side of it |
+| CLOSED_FORMS_START_ACCEPT | 1e-7 | iterations of a COHSEX, qsGW or PBEh start that bring no smaller error any more are accepted below this error (Ha) |
+| CLOSED_FORMS_START_GRID | 4 | pyscf's level of the grid for the functional of a PBEh start |
+| CLOSED_FORMS_START_MAX_ITER | 200 | the most iterations of such a start before RuntimeError |
+| CLOSED_FORMS_START_STALL | 12 | the iterations without a smaller error after which it counts as having no better one |
+| CLOSED_FORMS_START_TOL | 1e-10 | such a start's iterations end below this error, the largest element (Ha) of the new Fock matrix less the one that gave the orbitals and levels |
 | CLOSED_FORMS_SPAN_TOL | 1e-8 | route A refuses a system whose vertex residues leave the span of Δχ's right factors by more than this fraction of the largest |
 | CLOSED_FORMS_TRIPLE_GAP | 1e-9 | the one-orbital path of SG-I/L's cycle 2 refuses a TDHF energy Ω_S closer than this (Ha) to a sum Ω_V + Ω_T of two others |
 | CLOSED_FORMS_TRIPLE_LOSS | 1e-12 | CB-B2's diagonal elements refuse three coupled poles so close that splitting them would leave more than this (Ha²) of rounding in the residues (ConfluentPoles) |
+| CLOSED_FORMS_VECTORS_TOL | 1e-8 | the largest error of the occupied poles' vectors in H1 R = R E, Lᵀ H1 = E Lᵀ (Ha) and Lᵀ R = 1 before ValueError |
 | CLOSED_FORMS_Z_MAX | 2.0 | the largest Z of the closed forms' one-orbital roots (cycle 1, SG-I/L, SG-Γ/W's pole list, CB-B2): the root nearest the level among those with Z from QP_WINDOW_Z_MIN = 0.5 to this is kept |
 
 The tests' bars are constants of the test modules, as for milestones 1 to 2b, each with its measured value in the
@@ -1481,17 +1743,27 @@ module's docstring.
 
 - The cycle-based schemes' cycle 2 and every scheme's cycle 3 as closed expressions (milestone 4 for the cycle-based
   cycle 2). Their diagram sets are milestone 3's, valued diagram by diagram. At cycle 1 the backend's two
-  readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 from `'HF'` only,
+  readings of W (`w_order`) agree, and both are accepted. SG-I/L's and SG-Γ/W's cycle 2 run at T = 0 only, from `'HF'`
+  and the static starts of the section Other starts and not from `'H'`,
   so a start with an imaginary excitation energy (MgO/6-31G) has none. Excitations of negative norm with real energies
   are taken (C2 and BN), but not by CB-B2. Their full residue matrices refuse confluent partial fractions. The
   one-orbital paths keep the pairs E_m − w_ν = D_k whole as pair terms, and refuse Ω_S = Ω_V + Ω_T only within
   CLOSED_FORMS_TRIPLE_GAP. At complex coupling both refuse a Casida spectrum with degenerate levels of one irrep, or
   with any without the point group.
+- From COHSEX, qsGW and the hybrid functionals the kernel is that of a fixed U and V. How W(0), qsGW's self-energy and
+  the functional's potential change with G is left out, for qsGW also how its self-energy depends on the energy. These
+  starts run at the coupling 1 alone, without a counterpart in the backend, and leave a frozen core Hartree-Fock's.
 - The point group of lever L4 is Abelian, so the partners of a degenerate irrep (an atom's three p-like ones, a linear
   molecule's pi pairs) are solved each on their own. CB-B2 and the full residue matrices take no irreps.
 - `sigma_diagonal(p)` holds the pole list of one orbital whole, 32 bytes a pole: 35 GB for F2 in aug-cc-pVTZ and about
   280 GB for CO2, both with their eight irreps. The quasiparticle rows do not need it since 2026-12-23 (`sigma_near`).
-  What a row then needs most of are H1's eigenvectors, about 45 GB for CH2O there.
+  What a row then needs most of are H1's eigenvectors, about 45 GB for CH2O there, and `OccupiedCycle` holds those of
+  the occupied poles alone.
+- Cycle 2 on the occupied poles alone (`OccupiedCycle`, `OccupiedContour`) gives no electron affinity, no pole list and
+  no root above μ, since it does not know the empty poles. Its search for SG-I/L's quasiparticle goes to 0.25 Ha from
+  the level, where the pole list is searched to 1 Ha: the 1s level of H2O in STO-3G, whose root lies 0.33 Ha from it,
+  gets none by default. A level without a quasiparticle gets NaN, not a satellite's root or the complex pair in its
+  place.
 - SG-Γ/W's route A lists the families (i) and (ii) only. It refuses a system whose span test fails, among the panel's
   labels Ne/6-31G and Ar/6-31G (the dark multiplet above) and HF/6-31G (one TDHF excitation at 1.45683 Ha whose Coulomb
   end vanishes), where poles of the vertex stay in Σ^(2) with residues re-screened by M_Δ there. Route A also needs
