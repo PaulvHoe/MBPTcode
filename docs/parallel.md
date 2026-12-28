@@ -215,6 +215,10 @@ forked workers inside a node, which share what the run holds, and with one rank 
 a contiguous share of the transfers of the vertex box and runs it over its own workers, so ranks x workers should divide
 the number of transfers, m_vertex + 1, with little left over.
 
+The closed forms of these cycles need no MPI. Their processes share the frequencies of a self-energy element through
+files in a folder that all nodes see (`closed_forms.RowFiles`, the section on the occupied poles in [Closed forms of the
+Hedin cycles](methods/hedin-closed-forms.md)). The rest of this section is about the backend.
+
 ```python
 from src.Base.utils.parallel.mpi_grid import distributed, grid_comm
 from src.SingleReference.HedinCycles import run_cycles

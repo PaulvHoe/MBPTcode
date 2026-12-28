@@ -2,7 +2,8 @@
 
 The derivation is section 11 of ~/Documents/Soft mode GW/hedin_closed_forms_2026-12/m2_dev/derivation_m2.pdf, in the
 notation of Bruneval and Foerster's G3W2 paper (JCTC 20, 3218 (2024)). The module builds on milestone 2's SG-I/L cycle
-(`sg_il_cycle2.SGILCycle2`, whose docstring defines the symbols not defined here) and leaves it unchanged.
+(`sg_il_cycle2.SGILCycle2`, whose docstring defines the symbols not defined here) and leaves it unchanged. It takes the
+same starts, (HF) and the static ones (`start.Start`), whose kernel enters through that cycle alone.
 
 Symbols. F^I (N_aux, n, n) are the Coulomb factors times sqrt(lambda), lambda the coupling, and s is the factor of a
 closed loop. Omega_S are the TDHF energies. E_m, R_m and L_m are the poles and the right and left eigenvectors of
@@ -194,8 +195,8 @@ def _screening_flags(crossed, step=0.0):
 
 
 class SGGWCycle2:
-    """SG-Gamma/W's cycle 2 from an (HF) Start at T = 0 and coupling lambda (module docstring), on the SG-I/L cycle il
-    of the same start and coupling.
+    """SG-Gamma/W's cycle 2 from an (HF) or a static Start at T = 0 and coupling lambda (module docstring), on the
+    SG-I/L cycle il of the same start and coupling.
 
     Attributes: Omega (n_P,) the eigenvalues Omega2_x in the order of their real and then imaginary parts, p and q
     (N_aux, n_P) M_D's residue factors, h (n_P,) the boson occupations, A, B and d dchi's factors, n_P, n_complex (the
@@ -616,8 +617,8 @@ class GridPart:
 
 
 class SGGWContour:
-    """SG-Gamma/W's cycle 2 from an (HF) Start at T = 0 by contour deformation (route C, module docstring): diagonal
-    elements of Sigma^(2) - Sigma^(0) at chosen points and the quasiparticle roots, without the boson matrix.
+    """SG-Gamma/W's cycle 2 from an (HF) or a static Start at T = 0 by contour deformation (route C, module docstring):
+    diagonal elements of Sigma^(2) - Sigma^(0) at chosen points and the quasiparticle roots, without the boson matrix.
 
     rescreening 'resummed' is SG-Gamma/W, M_D = (1 - dchi)^-1. 'linear' is its linearization L, M_D = 1 + dchi, that is
     W^(2) = W^(1) + W^(1) [P^(2) - P^(1)] W^(1), which differs from SG-Gamma/W from lambda^7 on and whose W^(2) has
@@ -629,7 +630,9 @@ class SGGWContour:
     re-screening at the nodes i nu, crossed and phase_step (crossed_poles on them, None without dchi, with their named
     flags for 'resummed' alone), and evaluations (the re-screenings at points off the grid so far, one per group of
     coinciding subtracted poles). The coupling must be real and positive, since M_D(-i nu) is taken as the complex
-    conjugate of M_D(i nu).
+    conjugate of M_D(i nu). il must hold all N1 poles of G^(1), since route C looks up in its list which of them to
+    subtract (subtracted, _window). ValueError refuses a cycle with fewer, as an OccupiedCycle is. OccupiedContour takes
+    that one.
 
     The nodes (dchi in the build, an orbital's closures in _nodes) run on il.workers processes forked from this one (the
     cost note's lever L2), and so do chi^(2) at each point off the grid (SGILCycle2.chi_at) and the closures of its
@@ -638,6 +641,8 @@ class SGGWContour:
     The Coulomb ends t go in chunks of at most CLOSED_FORMS_ENDS_MB, or il.chunk_mb where that is less (lever L3)."""
 
     RESCREENINGS = ('resummed', 'linear', 'none')
+    #: whether il must hold all poles of G^(1). A subclass that keeps clear of the missing ones sets False.
+    ALL_POLES = True
 
     def __init__(self, start, coupling=1.0, rescreening='resummed', near=CLOSED_FORMS_CD_NEAR, grid=None, workers=1):
         self._build(SGILCycle2(start, coupling, workers), rescreening, near, grid)
@@ -658,6 +663,9 @@ class SGGWContour:
         lam = il.coupling
         if np.iscomplexobj(lam) or not lam > 0:
             raise ValueError('route C takes a real positive coupling')
+        if self.ALL_POLES and len(il.E) < il.N1:
+            raise ValueError(f'the cycle holds {len(il.E)} of the {il.N1} poles of G^(1), and {type(self).__name__} '
+                             'needs all of them. For the occupied poles alone take OccupiedContour')
         self.il, self.rescreening, self.near = il, rescreening, near
         if grid is None:
             grid = contour_grid(il, near)

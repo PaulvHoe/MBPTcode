@@ -76,8 +76,15 @@ def pair_weights(start, beta, w):
     return np.where(tiny, np.broadcast_to(fermi_slope(x, beta), F.shape), F)
 
 
+def refuse_static(start, what):
+    """ValueError for a start of the kind 'static', whose exchange has another interaction than the Coulomb one."""
+    if start.kind == 'static':
+        raise ValueError(f"{what} takes an (H) or an (HF) start, got 'static' (SGILCycle2 takes it)")
+
+
 def kernel_matrix(start, hartree, exchange):
     """The start's kernel on vectorized pair densities, K[(a, b), (c, d)] with (a, b) -> a N + b."""
+    refuse_static(start, 'the pair response')
     B, N = start.B, start.N
     K = np.zeros((N, N, N, N))
     if exchange:
@@ -178,6 +185,7 @@ def casida_t0(start):
     form (A - B)^(1/2) (A + B) (A - B)^(1/2) Z = Omega^2 Z, X + Y = (A - B)^(1/2) Z / sqrt(Omega),
     X - Y = (A - B)^(-1/2) Z sqrt(Omega), or from `signed_casida` where A - B is not positive. Raises UnstableStart
     where an energy is not real and positive."""
+    refuse_static(start, 'casida_t0')
     o = np.arange(start.nocc)
     v = np.arange(start.nocc, start.N)
     no, nv = len(o), len(v)

@@ -5011,6 +5011,80 @@ CLOSED_FORMS_CD_NEWTON_TOL = 1e-8
 CLOSED_FORMS_CD_NEWTON_MAX_ITER = 20
 CLOSED_FORMS_CD_NEWTON_REACH = 0.1
 CLOSED_FORMS_CD_NEWTON_Z_MIN = 1e-3
+# CLOSED_FORMS_COUNT_TOL, CLOSED_FORMS_CUT_REACH, CLOSED_FORMS_VECTORS_TOL, CLOSED_FORMS_DARK_TOL: the occupied poles of
+# cycle 1's G^(1) without the eigenproblem of its whole upfolded matrix (`closed_forms.occupied_poles`, 2026-12-28).
+# The projector on the poles left of a vertical line is an integral over imaginary frequencies, and its trace counts
+# them. A line is used where the count equals the number of zeroth-order energies (start levels and satellites) left of
+# it to within CLOSED_FORMS_COUNT_TOL. Measured on 530 lines in gaps of these energies from mu down to 3 Ha below it
+# (eleven molecules, 6-31G to aug-cc-pVTZ): 522 are right to 5.8e-13, and eight count another whole number, since a
+# pole has crossed them. Beside a pole the count is no whole number (0.16 off on a line 4e-4 Ha from the real part of a
+# complex pair). A pass over the nodes that several processes share through files holds the frequencies, points and
+# traces of the re-screening in the files against its own to the same bar, relative above 1
+# (`closed_forms.occupied_contour`).
+# The poles are held down to a line in the widest of these gaps at most CLOSED_FORMS_CUT_REACH (Ha) below the floor
+# asked for. In a wide gap the integral takes fewer frequencies and a crossing is less likely, and a longer reach holds
+# more poles.
+# The vectors found have to satisfy H1 R = R E, L^T H1 = E L^T (Ha) and L^T R = 1 to CLOSED_FORMS_VECTORS_TOL. Measured:
+# 2.6e-14 to 2.8e-13 on N2, NH3, Ne and HF up to aug-cc-pVTZ, and 1.3e-2 to 8 with lines whose count is wrong.
+# A pole whose right vector on the orbitals stays below CLOSED_FORMS_DARK_TOL of the irrep's largest counts as dark,
+# and the sums with that part as a factor leave it out. CLOSED_FORMS_RANK_TOL = 1e-13, the bar of the whole
+# eigenproblem, lies within the rounding here, up to 5.4e-11 on Ne in aug-cc-pVTZ and 4e-9 on N2 in 6-31+G*, where the
+# smallest real parts are 5.1e-5 and 1.4e-4. The smallest found is above 1e-7 (NH3 in 6-31+G*). A dark pole that counts
+# as bright costs time and changes no number.
+CLOSED_FORMS_COUNT_TOL = 1e-8
+CLOSED_FORMS_CUT_REACH = 0.25
+CLOSED_FORMS_VECTORS_TOL = 1e-8
+CLOSED_FORMS_DARK_TOL = 1e-10
+# CLOSED_FORMS_CD_WINDOW_ROOM: route C on the occupied poles alone (`closed_forms.occupied_contour`, 2026-12-28) knows
+# neither the empty poles nor those below the line down to which the occupied ones are held, so its window of half
+# width half around the real point mid must hold none of them. half is at most the distance of mid from mu and from
+# that line divided by this. The polynomial through the CLOSED_FORMS_SCAN_DEGREE + 1 points then misses the term of
+# such a pole by about (1.5 + sqrt(1.5^2 - 1))^-24 = 9e-11 of it at worst. Measured: 1.4e-9 meV at most for ratios from
+# 1 to 2 (Li2, Na2, H4), and 7 and 26 meV on the highest levels of Li2 in 6-31+G* and Na2 in 3-21G with the half width
+# CLOSED_FORMS_CD_WINDOW whatever the gap.
+CLOSED_FORMS_CD_WINDOW_ROOM = 1.5
+# CLOSED_FORMS_ROOT_STEP, CLOSED_FORMS_ROOT_FAR, CLOSED_FORMS_ROOT_SMOOTH, CLOSED_FORMS_ROOT_LEAST and
+# CLOSED_FORMS_ROOT_POINTS: the search for SG-I/L's quasiparticle without a pole list
+# (`closed_forms.occupied_contour._LevelSearch`, 2026-12-28), which has to show that no root of Z between
+# QP_WINDOW_Z_MIN and CLOSED_FORMS_Z_MAX lies nearer the level than the one found. It takes F(w) = w - level -
+# Sigma_pp(w) and its slope at points CLOSED_FORMS_ROOT_STEP (Ha) apart. Two neighbouring points have no such root
+# between them where F or F' exceeds its bound for positive residues at both points by more than CLOSED_FORMS_ROOT_FAR
+# times, since Sigma^(2) has negative residues too. They are read from the values and slopes at the two points where no
+# pole lies between them, or where the slopes and the chord agree to CLOSED_FORMS_ROOT_SMOOTH (q in the module's
+# docstring) and a pole between them therefore has little weight. Any other pair is halved, and one shorter than
+# CLOSED_FORMS_ROOT_LEAST (Ha) that is still undecided makes the root "not certain". A search ends after
+# CLOSED_FORMS_ROOT_POINTS evaluations. For each group of poles that it subtracts an evaluation costs 1/300 to 1/76 of a
+# pass over the nodes.
+# Measured (one BLAS thread, 2026-12-28): of 83,000 random sums of up to 60 poles with residues of both signs one
+# answer called certain was wrong, by a chance cancellation, and 0.03 % were not certain. Half of these searches took
+# fewer than 40 evaluations and nine tenths fewer than 74. Of 3,700 searches on the exact pole lists of eight molecules
+# in 6-31G, from moved levels, none was wrong and 0.8 % were not certain. Half of them took at most 16 evaluations, nine
+# tenths at most 107, and none more than 209. With one bar changed, on 23,000 random sums: CLOSED_FORMS_ROOT_FAR at 1
+# made two certain answers wrong, at 2, 3 and 4 none, for a median of 22, 28, 33 and 36 evaluations. With
+# CLOSED_FORMS_ROOT_LEAST at 1e-3 14 % were not certain and at 1e-4 1.1 %, where 1e-5 leaves fewer than 0.05 % for the
+# same number of evaluations. Route C gives F' at 5e-6 Ha from a pole of Sigma^(2)_pp to 4e-9 relative.
+# CLOSED_FORMS_ROOT_SMOOTH from 0.01 to 0.2 and CLOSED_FORMS_ROOT_STEP from 0.02 to 0.08 change the median by at most
+# 3 evaluations.
+CLOSED_FORMS_ROOT_STEP = 0.04
+CLOSED_FORMS_ROOT_SMOOTH = 0.05
+CLOSED_FORMS_ROOT_FAR = 3.0
+CLOSED_FORMS_ROOT_LEAST = 1e-5
+CLOSED_FORMS_ROOT_POINTS = 400
+# CLOSED_FORMS_START_TOL, CLOSED_FORMS_START_ACCEPT, CLOSED_FORMS_START_STALL, CLOSED_FORMS_START_MAX_ITER,
+# CLOSED_FORMS_START_GRID: the iterations of the closed forms' COHSEX, qsGW and PBEh starts
+# (`closed_forms.static_starts`, 2026-12-28). The error of one is the largest element (Ha) of its Fock matrix less the
+# one that gave its orbitals and levels. They end where it is below CLOSED_FORMS_START_TOL, which leaves the levels of
+# H2O, N2, HF, HCl, CO and Ne in 6-31G within 9e-11 Ha of those of one more iteration, after 7 to 14 of them. Rounding
+# keeps the error of H2O in STO-3G at 1e-15 Ha. Where it should stay above CLOSED_FORMS_START_TOL, they end once it is
+# below CLOSED_FORMS_START_ACCEPT and CLOSED_FORMS_START_STALL iterations have brought no smaller one. After
+# CLOSED_FORMS_START_MAX_ITER they raise RuntimeError. CLOSED_FORMS_START_GRID is pyscf's level of the grid for the
+# functional: from level 3 to 4 the levels of H2O in 6-31G move by up to 3e-7 Ha (occupied) and 1.6e-6 Ha (empty), and
+# from 4 to 5 by up to 2.2e-7 Ha.
+CLOSED_FORMS_START_TOL = 1e-10
+CLOSED_FORMS_START_ACCEPT = 1e-7
+CLOSED_FORMS_START_STALL = 12
+CLOSED_FORMS_START_MAX_ITER = 200
+CLOSED_FORMS_START_GRID = 4
 # CLOSED_FORMS_EXP_CLUSTER, CLOSED_FORMS_EXP_TAYLOR: the evaluator of milestone 3 (`closed_forms.diagrams.evaluator`)
 # takes the time integrals of a diagram as divided differences e[x_0, ..., x_k] of e(x) = exp(-beta x) over real points
 # x >= 0 (sums of start levels). Over sorted points it uses the recurrence e[x_s..x_t] = (e[x_s+1..x_t] -

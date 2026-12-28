@@ -240,12 +240,20 @@ def _circle_ordering(S, order, x, beta, zeta):
     return sign * weight * _bivariate(X, Y, beta, zeta, n)
 
 
+def refuse_static(start):
+    """ValueError for a start of the kind 'static' (`closed_forms.start.Start`), whose self-energy holds another
+    interaction and a potential: a diagram set of (H) or (HF) lacks the diagrams that these leave."""
+    if getattr(start, 'kind', None) == 'static':
+        raise ValueError("the diagram sets are those from an (H) or an (HF) start, got 'static'")
+
+
 def sigma(d, start, z, beta, eri=None):
     """Sigma_pq(z) of one self-energy diagram d on the start line at the inverse temperature beta: an array
     (len(z), N, N) at the complex frequencies z (absolute energies). eri holds the integrals (pq|rs) of v in the
     start's orbitals, by default the start's full ones (Start.eri(hf=True)), the bare interaction of the diagrams."""
     if not beta > 0:
         raise ValueError(f'beta must be positive, got {beta!r}')
+    refuse_static(start)
     S = Structure(d)
     z = frequencies(z)
     zeta = z - start.mu

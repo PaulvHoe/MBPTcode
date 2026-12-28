@@ -1,7 +1,8 @@
 """The resolvent of cycle 1's upfolded matrix on vectors, without its eigenvectors (2026-12-23).
 
 One irrep's block of the upfolded matrix, H1 = [[e, B], [A, D]], couples the n orbitals of the irrep (levels e) to its
-satellites D_k by B (n, satellites) and A (satellites, n). For a vector u = (u_P, u_S), the orbitals first, the vector
+satellites D_k by B (n, satellites) and A (satellites, n). From a static start (`start.Start`) e is a matrix, the levels
+on its diagonal plus the start's shift. For a vector u = (u_P, u_S), the orbitals first, the vector
 y = (z - H1)^-1 u is
 
     y_P = M(z)^-1 [u_P + B (z - D)^-1 u_S],   M(z) = z - e - B (z - D)^-1 A,   y_S = (z - D)^-1 (u_S + A y_P),
@@ -51,7 +52,7 @@ class Resolvent:
     """The orbital parts of y_a = (z_a - H1)^-1 u_a for the frequencies z (a,), one vector u_a each, without the poles
     near[a] (index arrays, None for none), whose eigenvalues are E[near[a]] and whose right and left eigenvectors
     right(ms) and left(ms) give as columns (rows, ms), real where H1 and all these poles are. e, B, A and D are the
-    blocks of H1 (module docstring).
+    blocks of H1 (module docstring), e as the levels (n,), and shift (n, n), if any, is added to them.
 
     The matrices of the frequencies are built in `parts` parts, each from the same arithmetic whoever builds it. With
     `zeros` (a function of a shape and a dtype) their arrays come from there and are left empty, and the caller runs
@@ -62,8 +63,9 @@ class Resolvent:
     #: frequencies whose matrices are built together, in one part
     PART = 32
 
-    def __init__(self, e, B, A, D, z, near=None, E=None, right=None, left=None, zeros=None):
+    def __init__(self, e, B, A, D, z, near=None, E=None, right=None, left=None, zeros=None, shift=None):
         self.n, self.e, self.B, self.A, self.D, self.right, self.left = len(e), e, B, A, D, right, left
+        self.shift = shift
         self.z = z = np.array(z)
         kind, none, held = np.result_type(z, B, A, D, float), np.zeros(0, dtype=int), []
         order, reach = np.argsort(D.real), 2.0 * CLOSED_FORMS_SATELLITE_GAP
@@ -109,6 +111,8 @@ class Resolvent:
         for r in range(self.n):
             M[:, r] = -product((self.A * self.B[r][:, None]).T, q).T
         M[:, np.arange(self.n), np.arange(self.n)] += self.z[some][:, None] - self.e
+        if self.shift is not None:
+            M -= self.shift
         plain = self.plain[some]
         self.inverse[some[plain]] = np.linalg.inv(M[plain])
         for j in np.flatnonzero(~plain):
