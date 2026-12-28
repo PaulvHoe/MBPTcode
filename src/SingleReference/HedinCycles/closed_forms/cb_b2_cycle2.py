@@ -11,7 +11,7 @@ with
 - G~ the quasiparticle line of cycle 1, the paper's approximation (i): the start's orbitals and occupations, unit
   weights and the levels eps~ (`levels`), the quasiparticle energies of cycle 1 from (HF), the paper's
   Sigma_TDHF@L_TDHF (`cycle1_levels`). Its density is the start's, so Sigma_HF[G~] = Sigma^(0) and Sigma^(2) -
-  Sigma^(0) = Sigma_A + Sigma_B has no static part.
+  Sigma^(0) = Sigma_A + Sigma_B has no static part, unless the density of Sigma_HF is updated (`density`, below).
 - K the start's (HF) kernel and K_c = i delta Sigma^(1)_c[G] / delta G at G~, the derivative of cycle 1's correlation
   Sigma^(1)_c[G] = i v G K L_k[G] with its response L_k the bare L_0 (kernel='L0', the paper's approximation (ii)) or
   cycle 1's TDHF L^(1) kept (kernel='L1'). Approximation (iii) is void from (HF).
@@ -49,6 +49,19 @@ outgoing satellites, not absorbed), C at D_y (the incoming ones), and with kerne
 E -+ (Omega_V + Omega_T). Under 'ph' only A. With response 'L0' the Omega_S are the bare pairs and Sigma_A is GF2 on
 the quasiparticle line.
 
+The density update (`density`, off by default). Sigma_HF then takes cycle 1's density gamma^(1) in place of G~'s:
+
+    Sigma^(2) - Sigma^(0) = Delta + Sigma_A + Sigma_B,
+    Delta_pq = sum_rs [2 (pq|rs) - (pr|sq)] (gamma^(1) - gamma_HF)_rs,
+
+per spin and on the start's full factors, as SG-I/L has it. Nothing else changes: G~ keeps the start's occupations and
+its levels eps~ in Sigma_A and Sigma_B. The third-order diagrams of Delta are the four that Sigma_A + Sigma_B with
+BSE(2)'s response under P-dyn lack (class alpha of COMPARISON.md), so that all 14 are then there. `cycle1_density`
+gives gamma^(1) to first order in Sigma^(1) ('first', the one to use), which keeps the number of electrons, or that of
+the whole line G^(1) ('whole', SG-I/L's), which does not. They differ from the fifth order of Delta on. Either is an
+unrelaxed density: Delta does not act back on it. Delta is the same for all kernels, vertices, responses and levels,
+since cycle 1 from (HF) is.
+
 Spin. Closed shells in spatial orbitals (s = 2) with singlet bosons, as `sg_il_cycle2`, and MBPTcode's singlet static
 kernel. The closure has N1 = n (1 + n_S) poles, n_S = n_o n_v for either kernel. The full residue matrices (`sigma_c`)
 hold N1^2 numbers and are for small systems and the checks. The quasiparticles take the diagonal elements alone, which
@@ -73,8 +86,11 @@ from functools import cached_property, partial
 import numpy as np
 
 from src.Base.numerical_flags import flag
-from src.Base.numerics.constants import CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_RANK_TOL, CLOSED_FORMS_Z_MAX
-from src.SingleReference.HedinCycles.closed_forms.casida import signed_casida
+from src.Base.numerics.constants import (CLOSED_FORMS_CONFLUENT_GAP, CLOSED_FORMS_DENSITY_GRIDS,
+                                         CLOSED_FORMS_DENSITY_TOL, CLOSED_FORMS_DENSITY_TRACE, CLOSED_FORMS_RANK_TOL,
+                                         CLOSED_FORMS_Z_MAX)
+from src.Base.utils.grids.grids import gauss_legendre_grid
+from src.SingleReference.HedinCycles.closed_forms.casida import UnstableStart, signed_casida
 from src.SingleReference.HedinCycles.closed_forms.cb_b2_rows import DiagonalRows, snap
 from src.SingleReference.HedinCycles.closed_forms.poles import PoleSum
 from src.SingleReference.HedinCycles.closed_forms.realaxis import Root
@@ -90,6 +106,8 @@ RESPONSES = ('L0', 'L2', 'TDHF')
 VERTICES = ('dyn', 'ph')
 #: the closure line: the quasiparticle line (CB-B2) or SG-I/L's Dyson line (a check)
 CLOSURES = ('qp', 'dyson')
+#: cycle 1's density for the static term: to first order in Sigma^(1), or of the whole line G^(1)
+DENSITIES = ('first', 'whole')
 #: the blocks of the vertex under each prescription
 PARTS = {'dyn': ('pp', 'b', 'c'), 'ph': ('pp',)}
 #: the responses by name where one is refused (UnstableStart)
@@ -145,6 +163,77 @@ def cycle1_levels(start):
     return levels, Z, kept
 
 
+def cycle1_density(start, which='first', coupling=1.0):
+    """gamma^(1) - gamma_HF (n, n) per spin, the change of the density from the (HF) start to cycle 1, for the static
+    term of CB-B2 (`density` of CBB2Cycle2). Cycle 1's self-energy is Sigma^(1)_c(z)_pq = sum_y Cb_py C_yq / (z - D_y)
+    at the start's levels e, as in `cycle1_levels`.
+
+    which='first': to first order in Sigma^(1)_c, the integral of G^(0) Sigma^(1)_c G^(0) over the poles below mu, by
+    the closed form of the GW density (`casida_density_blocks`) with cycle 1's couplings. Before it is symmetrized,
+
+        ij: -sum_(y above mu) Cb_iy C_yj / ((D_y - e_i) (D_y - e_j)),
+        ab:  sum_(y below mu) Cb_ay C_yb / ((D_y - e_a) (D_y - e_b)),
+        ia:  [sum_(y above mu) Cb_iy C_ya / (e_i - D_y) + sum_(y below mu) Cb_iy C_ya / (e_a - D_y)] / (e_i - e_a).
+
+    Its trace is zero, and no denominator is smaller than the gap. At lambda^2 it is the exact second-order density.
+
+    which='whole': of the whole line G^(1)(z) = [z - e - Sigma^(1)_c(z)]^-1 with its poles left of mu occupied, SG-I/L's
+    `density1` without the eigenproblem of n (1 + n_S) rows, as the integral of (G^(1) - G^(0))(mu + i w) dw / (2 pi).
+    The grids CLOSED_FORMS_DENSITY_GRIDS are taken in turn until two agree to CLOSED_FORMS_DENSITY_TOL. At a real
+    coupling the half axis w > 0 is enough. Its trace is not zero, and it is returned as it stands, not symmetrized.
+    RuntimeError is raised where no two grids agree, and where the trace exceeds CLOSED_FORMS_DENSITY_TRACE, as it does
+    where a quasiparticle pole of G^(1) has crossed mu."""
+    if which not in DENSITIES:
+        raise ValueError(f'density {which!r} is not one of {DENSITIES}')
+    try:                                                                # 'L0': the response is not used
+        c = CBB2Cycle2(start, kernel='L1', response='L0', vertex='dyn', coupling=coupling)
+    except UnstableStart as err:
+        raise UnstableStart(f"cycle 1's density is made at the start's levels, and there {err}") from err
+    n, e, real = c.n, c.e, np.isrealobj(coupling)
+    if which == 'first':
+        from src.SingleReference.GW.density_matrix import casida_density_blocks
+        half = 0.5 * c.C.reshape(n, c.nS, n).transpose(1, 0, 2)     # the blocks add Sigma^(1)_c and its transpose
+        oo, ov, vv = casida_density_blocks(e, c.nocc, c.Om, c.tS, half)
+        change = np.block([[oo, ov], [ov.T, vv]])
+        return change.real if real else change
+    last = None
+    for nodes in CLOSED_FORMS_DENSITY_GRIDS:
+        change = np.zeros((n, n), dtype=complex)
+        for w, weight in zip(*gauss_legendre_grid(nodes, 1.0)):
+            for z in (c.mu + 1j * w,) if real else (c.mu + 1j * w, c.mu - 1j * w):
+                q = 1.0 / (z - c.D)
+                sigma = (c.Cb * q.real) @ c.C + 1j * ((c.Cb * q.imag) @ c.C)
+                change += weight * (np.linalg.inv(np.diag(z - e) - sigma) - np.diag(1.0 / (z - e)))
+        change = change.real / np.pi if real else change / (2.0 * np.pi)
+        if last is not None and np.abs(change - last).max() < CLOSED_FORMS_DENSITY_TOL:
+            if abs(np.trace(change)) > CLOSED_FORMS_DENSITY_TRACE:
+                raise RuntimeError(f"cycle 1's whole line gains {2 * np.trace(change).real:+.2f} electrons, as where a "
+                                   "pole of G^(1) has crossed mu. density='first' keeps their number")
+            return change
+        last = change
+    raise RuntimeError(f"the density of cycle 1's whole line does not converge with {nodes} nodes: a pole of G^(1) "
+                       "lies close to the line Re z = mu. density='first' does without that line")
+
+
+def _density_change(density, start, coupling):
+    """The option `density` of CBB2Cycle2 as an array (n, n) of its own, the change of the density per spin. ValueError
+    for an unknown name, another shape, entries that are no finite numbers, an imaginary part at a real coupling, and a
+    trace above CLOSED_FORMS_DENSITY_TRACE, as the density itself has it in place of its change."""
+    if isinstance(density, str):
+        return cycle1_density(start, density, coupling)
+    n, density = start.N, np.array(density)
+    if density.shape != (n, n) or density.dtype.kind not in 'iufc' or not np.all(np.isfinite(density)):
+        raise ValueError(f'density must be one of {DENSITIES} or ({n}, {n}) finite numbers')
+    if np.isrealobj(coupling):
+        if density.imag.any():
+            raise ValueError('density has an imaginary part, but the coupling is real')
+        density = density.real.astype(float)
+    if abs(np.trace(density)) > CLOSED_FORMS_DENSITY_TRACE:
+        raise ValueError("density is the change from the start's density per spin, whose trace is about zero, not the "
+                         f'density itself: the trace of this matrix is {np.trace(density).real:.2f}')
+    return density
+
+
 class PairedPoleMatrix(PoleSum):
     """A PoleSum plus pair terms A_j / ((z - a_j)(z - b_j)) with matrices A_j (k, n, n): two poles too close for
     partial fractions (`CBB2Cycle2.sigma_c`), a double pole where a_j = b_j. `element` sees the simple poles only."""
@@ -169,10 +258,15 @@ class CBB2Cycle2(SGILCycle2):
     VERTICES, CLOSURES. static_kernel: (A_eff, B_eff) of `static_kernel_blocks`, built at the levels when None and
     needed (response 'L2' or vertex 'ph'; only at coupling 1). For response 'TDHF' under 'dyn' none is needed. A
     static_kernel passed is used as given at any coupling, real or complex. `static_kernel_blocks` makes one for a
-    coupling lambda > 0, on the factors times sqrt(lambda)."""
+    coupling lambda > 0, on the factors times sqrt(lambda).
+
+    density: the density of the static term Sigma_HF. None (the default) keeps the start's, where that term does not
+    change. 'first' and 'whole' take cycle 1's, by `cycle1_density` at the same coupling, and 'first' is the one to use
+    (module docstring). An (n, n) matrix is the change from the start's density per spin itself, so that variants can
+    share one, not the density. Not with closure 'dyson', whose static term has G^(1)'s density."""
 
     def __init__(self, start, levels=None, kernel='L0', response='L2', vertex='dyn', static_kernel=None,
-                 coupling=1.0, closure='qp'):
+                 coupling=1.0, closure='qp', density=None):
         for name, value, allowed in (('kernel', kernel, KERNELS), ('response', response, RESPONSES),
                                      ('vertex', vertex, VERTICES), ('closure', closure, CLOSURES)):
             if value not in allowed:
@@ -181,6 +275,8 @@ class CBB2Cycle2(SGILCycle2):
             raise ValueError(f"CBB2Cycle2 takes an (HF) start, got {start.kind!r}")
         if start.spin != 2:
             raise ValueError('CB-B2 is written for closed shells in spatial orbitals (loop factor 2)')
+        if density is not None and closure == 'dyson':
+            raise ValueError("closure='dyson' takes the density of its own line G^(1): leave out density")
         self.start, self.coupling = start, coupling
         lam = coupling
         root = np.sqrt(complex(lam)) if (np.iscomplexobj(lam) or lam < 0) else np.sqrt(lam)
@@ -198,6 +294,8 @@ class CBB2Cycle2(SGILCycle2):
             raise ValueError('the levels put an occupied orbital at or above a virtual one')
         self.e = e
         self.mu = 0.5 * (e[:nocc].max() + e[nocc:].min())
+        # cycle 1's density takes integrals of its own, so it comes before those of this object
+        self.density = None if density is None else _density_change(density, start, coupling)
         self.eri = lam * start.eri()
         self.Kmat = (s * self.eri - self.eri.transpose(0, 2, 1, 3)).reshape(n * n, n * n)
         self.kernel_choice, self.response, self.vertex, self.closure = kernel, response, vertex, closure
@@ -414,12 +512,21 @@ class CBB2Cycle2(SGILCycle2):
         L[self.n:, :self.n] = -self.Rb.reshape(self.n, -1).T
         return L
 
-    def sigma_hf_change(self, hermitian=True):
-        """Sigma_HF[G~] - Sigma_HF[G^(0)] = 0: G~ has the start's density. With closure 'dyson', SG-I/L's change on
-        G^(1)'s density."""
+    def density1(self, hermitian=True):
+        """The density (n, n) per spin of the static term: the start's plus the change `density`, or with closure
+        'dyson' G^(1)'s, its symmetric part with hermitian=True."""
         if self.closure == 'dyson':
-            return super().sigma_hf_change(hermitian)
-        return np.zeros((self.n, self.n))
+            return super().density1(hermitian)
+        rho = np.diag((np.arange(self.n) < self.nocc).astype(float))
+        if self.density is None:
+            return rho
+        return rho + (0.5 * (self.density + self.density.T) if hermitian else self.density)
+
+    def sigma_hf_change(self, hermitian=True):
+        """The static term, Sigma_HF on `density1` minus Sigma^(0), in SG-I/L's form. Zero on the start's density."""
+        if self.closure == 'qp' and self.density is None:
+            return np.zeros((self.n, self.n))
+        return super().sigma_hf_change(hermitian)
 
     def chi(self, return_counts=False):
         raise NotImplementedError("CB-B2's density response is its BSE(2) response, not the closure's bubble")
@@ -534,10 +641,11 @@ class CBB2Cycle2(SGILCycle2):
 
     # ------------------------------------------------------------------------------- the self-energy
     def sigma_c(self, return_counts=False, parts=None):
-        """Sigma^(2) - Sigma^(0) as a PairedPoleMatrix (no static part): the F1 poles E_m - w_nu and, with the parts b
-        and c, the satellites D_k of the incoming leg (as SGILCycle2.sigma_c), a pair E_m - w_nu, D_k closer than
-        CLOSED_FORMS_CONFLUENT_GAP kept whole (a double pole where the closure makes them equal, `snap`). parts: the
-        vertex's blocks, the vertex end's by default; ('pp',) under 'dyn' gives Sigma_A and ('b', 'c') Sigma_B."""
+        """Sigma_A + Sigma_B as a PairedPoleMatrix, that is Sigma^(2) - Sigma^(0) without the static term
+        (sigma_hf_change): the F1 poles E_m - w_nu and, with the parts b and c, the satellites D_k of the incoming leg
+        (as SGILCycle2.sigma_c), a pair E_m - w_nu, D_k closer than CLOSED_FORMS_CONFLUENT_GAP kept whole (a double
+        pole where the closure makes them equal, `snap`). parts: the vertex's blocks, the vertex end's by default;
+        ('pp',) under 'dyn' gives Sigma_A and ('b', 'c') Sigma_B."""
         parts = self.parts if parts is None else tuple(parts)
         n, E, f, R, L = self.n, self.E, self.f, self.R, self.L
         FR = np.einsum('xpt,tm->xpm', self.F, R[:n])
@@ -588,8 +696,8 @@ class CBB2Cycle2(SGILCycle2):
         return out
 
     def sigma_c_at(self, z, H_inf=None, poles=None, parts=None):
-        """Sigma^(2) - Sigma^(0) at the points z by the body form (one sum over m and nu at each z, J(z) whole): a
-        second evaluation of sigma_c's pole list. (len(z), n, n)."""
+        """Sigma_A + Sigma_B at the points z by the body form (one sum over m and nu at each z, J(z) whole): a second
+        evaluation of sigma_c's pole list. (len(z), n, n)."""
         parts = self.parts if parts is None else tuple(parts)
         n, f, R, L = self.n, self.f, self.R, self.L
         if H_inf is None:
@@ -608,16 +716,16 @@ class CBB2Cycle2(SGILCycle2):
         return np.array(out)
 
     def sigma(self, hermitian=True):
-        """Sigma^(2) - Sigma^(0) as a PairedPoleMatrix: sigma_c plus the static HF change (zero on G~)."""
+        """Sigma^(2) - Sigma^(0) as a PairedPoleMatrix: sigma_c plus the static term (sigma_hf_change)."""
         sc = self.sigma_c()
         return PairedPoleMatrix(self.sigma_hf_change(hermitian), sc.poles, sc.residues, sc.pairs)
 
     def sigma_c_diagonals(self, ps, parts=None):
-        """The pp elements of Sigma^(2) - Sigma^(0) for the orbitals ps, [(poles, residues, pairs, counts)], without the
-        closure's eigenvectors or the full residue matrices (`cb_b2_rows.DiagonalRows`). They share every step but the
-        last, so a list costs about what one orbital does. pairs = (a, b, A) are the pair terms A / ((z - a)(z - b)) of
-        near-confluent poles, and counts the residues 'listed', those 'kept', the 'pairs' and their 'kinds'
-        (cb_b2_rows). parts as in sigma_c. With closure 'dyson' each element is SG-I/L's
+        """The pp elements of sigma_c, so without the static term, for the orbitals ps, [(poles, residues, pairs,
+        counts)], without the closure's eigenvectors or the full residue matrices (`cb_b2_rows.DiagonalRows`). They
+        share every step but the last, so a list costs about what one orbital does. pairs = (a, b, A) are the pair
+        terms A / ((z - a)(z - b)) of near-confluent poles, and counts the residues 'listed', those 'kept', the 'pairs'
+        and their 'kinds' (cb_b2_rows). parts as in sigma_c. With closure 'dyson' each element is SG-I/L's
         (`SGILCycle2.sigma_c_diagonal`), for its response 'TDHF' alone. An orbital with three coupled poles too close
         to split raises ConfluentPoles (`quasiparticles` goes on with the others)."""
         lists = self._diagonals(ps, parts)
@@ -641,10 +749,10 @@ class CBB2Cycle2(SGILCycle2):
         return out if return_counts else out[:3]
 
     def sigma_diagonal(self, p, hermitian=True, parts=None):
-        """(Sigma^(2) - Sigma^(0))_pp as a 1 x 1 PairedPoleSum: sigma_c_diagonal plus the static HF change (zero on
-        G~)."""
+        """(Sigma^(2) - Sigma^(0))_pp as a 1 x 1 PairedPoleSum: sigma_c_diagonal plus the static term
+        (sigma_hf_change). That term comes with any parts, so ('pp',) and ('b', 'c') together hold it twice."""
         pos, res, pairs = self.sigma_c_diagonal(p, parts=parts)
-        static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
+        static = self.sigma_hf_change(hermitian)[p, p]
         return PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
 
     def quasiparticles(self, ps, hermitian=True, out=None, parts=None):
@@ -652,15 +760,15 @@ class CBB2Cycle2(SGILCycle2):
         (`sigma_c_diagonals`). out (a list) receives one dict per orbital, that of `paired_root`. An orbital without a
         list (sigma None) or without a root that can be weighed, which `quasiparticle` raises, does not stop the others:
         its Root is NaN, and the reason goes to its dict as 'refused' and into the named flag 'cb_b2_row_refused'."""
-        found = []
+        found, static = [], self.sigma_hf_change(hermitian)
         for p, got in zip(ps, self._diagonals(ps, parts)):
-            root, sig, note = Root(p, float('nan'), float('nan'), float(self.e_hf[p])), None, {}
+            level = float(self.e_hf[p] + static[p, p].real)                 # as paired_root has it
+            root, sig, note = Root(p, float('nan'), float('nan'), level), None, {}
             try:
                 if isinstance(got, ConfluentPoles):
                     raise got
                 pos, res, pairs, _ = got
-                static = self.sigma_hf_change(hermitian)[p, p] if self.closure == 'dyson' else 0.0
-                sig = PairedPoleSum(np.array([[static]]), pos, res[:, None, None], pairs)
+                sig = PairedPoleSum(np.array([[static[p, p]]]), pos, res[:, None, None], pairs)
                 root = paired_root(p, float(self.e_hf[p]), sig, out=note, z_max=CLOSED_FORMS_Z_MAX)
             except (ConfluentPoles, RuntimeError) as err:
                 note['refused'] = str(err)
@@ -673,8 +781,9 @@ class CBB2Cycle2(SGILCycle2):
     def quasiparticle(self, p, hermitian=True, scan=False, out=None, compress=None, parts=None):
         """(Root, sigma): the root of w = e_p + (Sigma^(2) - Sigma^(0))_pp(w), e_p the start's (HF) level, by
         `paired_root` with z_max = CLOSED_FORMS_Z_MAX (module docstring: the root nearest the level among those with Z
-        in [0.5, 2]), and the 1 x 1 PairedPoleSum it was taken on (SGILCycle2.quasiparticle's arguments). out (a dict)
-        receives 'quasiparticle', False where no root has such a Z, 'z_above_one', the 'others' and the search's own
-        entries (`paired_root`)."""
+        in [0.5, 2]), and the 1 x 1 PairedPoleSum it was taken on (SGILCycle2.quasiparticle's arguments). The static
+        term (`density`) moves the level that the rule measures from, as in SG-I/L. out (a dict) receives
+        'quasiparticle', False where no root has such a Z, 'z_above_one', the 'others' and the search's own entries
+        (`paired_root`)."""
         sig = self.sigma_diagonal(p, hermitian, parts=parts)
         return paired_root(p, float(self.e_hf[p]), sig, scan, out, compress, z_max=CLOSED_FORMS_Z_MAX), sig

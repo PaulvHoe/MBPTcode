@@ -913,8 +913,9 @@ evaluator.
 project's comparison note of the SG and cycle-based schemes (2026-12-15).
 - **The self-energy.** Σ^(2) − Σ^(0) = Σ_A + Σ_B on the quasiparticle line G̃ of cycle 1, the BSE(2) paper's
   approximation (i): the start's orbitals and occupations, unit weights and the levels ε̃. G̃ has the start's density,
-  so Σ_H + Σ_x do not change. Σ_A = i v G̃ K L is cycle 1's form closed with the response L. Σ_B = i v G̃ K_c L adds
-  K_c = i δΣ^(1)_c[G]/δG at G̃, the derivative of cycle 1's correlation self-energy Σ^(1)_c = i v G K L_k[G].
+  so Σ_H + Σ_x do not change unless `density` says so (below). Σ_A = i v G̃ K L is cycle 1's form closed with the
+  response L. Σ_B = i v G̃ K_c L adds K_c = i δΣ^(1)_c[G]/δG at G̃, the derivative of cycle 1's correlation self-energy
+  Σ^(1)_c = i v G K L_k[G].
 - **The options.**
   - `kernel`: L_k = L_0 (`'L0'`, the paper's approximation (ii)) or the TDHF L^(1) (`'L1'`).
   - `response`: L = L_0 on G̃ (`'L0'`), BSE(2)'s (`'L2'`: the Casida problem at ε̃ with K + K_eff, K_eff the static
@@ -927,6 +928,8 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
   - `levels`: ε̃, the start's levels by default. `cycle1_levels(start)` gives cycle 1's quasiparticle energies from
     (HF) at T = 0: for each orbital the root of w = e_p + ΔΣ^(1)_pp(w) by the rule of Σ^(2)'s own roots (below), the HF
     level kept where there is no real root.
+  - `density`: the density of the static term Σ_H + Σ_x, the start's (`None`, the default) or cycle 1's (`'first'` or
+    `'whole'`, or the matrix of its change per spin), the density update below.
 - **The closed form.** SG-I/L's, with three changes.
   - The kernel's bosons m are bare pairs (jb) at ε̃_b − ε̃_j (X = e_jb, Y = 0) for `'L0'`, or TDHF at ε̃ for `'L1'`.
     For bare pairs the ends of the boson part are γ^±_m = J_n[Γ, ρ^±_m], without [κ_m, δρ] and K𝒟^±_m (L_0 holds no
@@ -967,12 +970,51 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
   (2026-12-21), but inner-valence roots come close: H2O's 2a1 at 6-31G lies 0.016 Ha from one, and in aug-cc-pVTZ most
   of the inner-valence window lies within 0.01 Ha of one. Inner-valence rows may therefore be refused, but only in the
   variants of this item, whose response's bosons are the kernel's.
+- **The density update** (`density`, since 2026-12-28, off by default). Cycle 1 changes the density, and approximation
+  (i) drops what this does to Σ_H + Σ_x. With the option the static term takes cycle 1's density γ^(1) in place of the
+  start's γ_HF, both per spin, on the start's full factors:
+
+      Σ^(2) − Σ^(0) = Δ + Σ_A + Σ_B,   Δ_pq = Σ_rs [2 (pq|rs) − (pr|sq)] (γ^(1) − γ_HF)_rs
+
+  - Σ_A and Σ_B stay as they are: G̃ keeps the start's occupations and its levels ε̃ there. Δ is the same whatever the
+    kernel, the response, the vertex and the levels, since cycle 1 from `'HF'` is.
+  - SG-I/L and SG-Γ/W have this term (class α of the comparison note). With BSE(2)'s response and P-dyn, Σ_A + Σ_B holds
+    10 of the exact self-energy's 14 diagrams at v³, for either kernel. The other four are Δ's.
+  - `'first'`, the one to use, is γ^(1) to first order in cycle 1's self-energy: the integral of G^(0) Σ^(1)_c G^(0)
+    over the poles below μ, its symmetric part. With the satellites D_y and the couplings C_b (outgoing) and C
+    (incoming) of Σ^(1)_c,pq(z) = Σ_y C_b,py C_yq / (z − D_y), holes i, j and particles a, b, the change γ^(1) − γ_HF
+    is the symmetric part of the blocks
+
+        ij:  −Σ_(D_y > μ) C_b,iy C_yj / ((D_y − ε_i)(D_y − ε_j))
+        ab:   Σ_(D_y < μ) C_b,ay C_yb / ((D_y − ε_a)(D_y − ε_b))
+        ia:  [Σ_(D_y > μ) C_b,iy C_ya / (ε_i − D_y) + Σ_(D_y < μ) C_b,iy C_ya / (ε_a − D_y)] / (ε_i − ε_a)
+
+    and ai, which is ia with C_b,ay C_yi in place of C_b,iy C_ya. This is the formula of the GW density
+    (`casida_density_blocks`) with cycle 1's couplings. Its trace is zero, so the number of electrons stays. No
+    denominator is smaller than the gap. At v² it is the exact second-order density. MP2's unrelaxed density has the
+    same blocks ij and ab and leaves ia out.
+  - `'whole'` is the density of the whole line G^(1)(z) = [z − ε − Σ^(1)_c(z)]^−1 with its poles left of μ occupied,
+    SG-I/L's `density1`. It is taken as the integral of (G^(1) − G^(0))(μ + iw) dw/(2π), without the eigenproblem of H1,
+    on Gauss–Legendre grids of CLOSED_FORMS_DENSITY_GRIDS nodes in turn until two agree to CLOSED_FORMS_DENSITY_TOL
+    (with frozen cores 40 nodes on 21 molecules in 6-31+G\* and 80 on Ne and HF in aug-cc-pVTZ, with all electrons 80 or
+    160). This density does not keep the number of electrons, because Σ^(1) is built on the start's line and not on
+    G^(1). H2O gains 0.0023 in 6-31+G\*, the same with the symmetric part of Σ^(1), and 0.0021 with G0W0's self-energy,
+    which has no vertex. RuntimeError is raised where no two grids agree, and where the density gains or loses more than
+    half an electron (CLOSED_FORMS_DENSITY_TRACE), as it does when a quasiparticle pole of G^(1) has crossed μ.
+  - Δ takes the symmetric part of either, and the two Δ differ from the fifth order on. Both densities are unrelaxed: Δ
+    does not act back on them. A relaxed density, which ADC can take too, adds Δ_ia / (ε_i − ε_a) to its block ia until
+    the two agree (for GW in Bruneval et al., arXiv:2607.15695). There is no option for it.
+  - An (n, n) matrix is taken as the change γ^(1) − γ_HF per spin itself, so that several variants can share the one
+    that `cycle1_density(start, which)` returns. The density in place of its change is refused, by its trace.
+  - Cycle 1's density needs a stable TDHF at the start's levels, whatever the variant and its levels, and raises
+    UnstableStart without it. `closure='dyson'` has G^(1)'s density already and refuses the option.
 - **The root.** Σ_A and Σ_B close with different ends, so the pp residues of Σ^(2) − Σ^(0) are not squares and can be
   negative. Its quasiparticle root can then carry Z > 1. `quasiparticle` passes `z_max` = CLOSED_FORMS_Z_MAX = 2 to
   `paired_root`, which keeps the root nearest the level among those with Z from 0.5 to 2 (weights above one, in the
   section on SG-I/L's cycle 2). On the IP panel of 2026-12-21 (ADA job 1004883) the rule with Z in (0, 1] kept satellites
   17 to 21 eV away, at Z 0.02 to 0.11, on six rows of NaF and LiF/6-31G whose quasiparticle roots have Z 1.01 to 1.21.
   The cap keeps out the closer near-tangencies, whose weights grow without bound.
+  - The level that the rule measures from is e_p + Δ_pp, so it moves with the density update, as in SG-I/L.
   - Cycle 1's Σ^(1) has the vertex at one end only, so its residues can be negative too, and `cycle1_levels` uses the same
     rule since 2026-12-22. Before, the level of CH2O's 1b2 orbital in aug-cc-pVTZ was a satellite at 21.924 eV (Z 0.102)
     in place of its quasiparticle at 17.747 eV (Z 1.146), and in Ne/aug-cc-pVTZ seven empty orbitals had levels 61 eV too
@@ -986,7 +1028,8 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
     the coupling t^m or K^C_n, so the sign of the norm goes on those two alone. It takes such a boson only with the solver
     that `static_kernel_blocks` passes on (`signed_casida`). `second_order_bse` passes none and refuses it as before.
   - A response with an imaginary energy has no T = 0 limit. The variants that need it raise UnstableStart, with the
-    response's name in the message (`TDHF at the levels` or `BSE(2)'s response`). The others run.
+    response's name in the message (`TDHF at the levels` or `BSE(2)'s response`). The others run, unless `density` asks
+    for cycle 1's.
   - C2 and BN in aug-cc-pVTZ (factor cut 1e-4) have their lowest excitation, a degenerate π pair, at these energies
     (eV, the norm −1 where marked):
 
@@ -1009,17 +1052,21 @@ project's comparison note of the SG and cycle-based schemes (2026-12-15).
   6-31G with all electrons (0.9 s by the path before 2026-12-22, whose time goes as n² n_S⁴), and with a frozen core
   1.2 s in aug-cc-pVDZ and 53 s in aug-cc-pVTZ (n = 91, n_S = 348, 2.2 GB), where its root takes 3.4 s. For CO2 in
   aug-cc-pVTZ (n_S = 1016) a pass is sized at 35 min. The static kernel with L^(1) that shapes BSE(2)'s response then
-  costs more than the rows. Under P-ph a row takes milliseconds.
+  costs more than the rows. Under P-ph a row takes milliseconds. The density update takes 11 s for H2O/aug-cc-pVTZ,
+  nearly all of it for cycle 1's satellites, and `'whole'` 2 s more.
 
 ```python
 from src.SingleReference.HedinCycles.closed_forms import CBB2Cycle2
-from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import cycle1_levels
+from src.SingleReference.HedinCycles.closed_forms.cb_b2_cycle2 import cycle1_density, cycle1_levels
 
 levels, Z, kept = cycle1_levels(start)                 # cycle 1's quasiparticle energies from (HF)
 c2 = CBB2Cycle2(start, levels, kernel='L1', response='L2', vertex='dyn')
 root, sigma = c2.quasiparticle(p)                      # w = e_p + (Sigma^(2) - Sigma^(0))_pp(w), e_p the HF level
 rows = c2.quasiparticles([p, p - 1])                   # [(root, sigma)] of several orbitals at about the cost of one
 root_a, _ = c2.quasiparticle(p, parts=('pp',))         # Sigma_A alone
+
+change = cycle1_density(start)                         # cycle 1's density minus the start's, to first order
+c2 = CBB2Cycle2(start, density=change)                 # the static term on it, the same as density='first'
 ```
 
 ## Conventions against the notes
@@ -1394,6 +1441,25 @@ excitations of norm −1:
 - Refused, with the unstable response's name: an imaginary energy of TDHF at the levels and of BSE(2)'s response, each
   where A − B is not positive and where only A + B is not. A stable start never calls the solver.
 
+`tests/test_cb_b2_density.py` (fast, 5 s and 0.15 GB on one thread), CB-B2's density update:
+- `'whole'` equals SG-I/L's density of G^(1), from the eigenvectors of H1, to 4.4e-15, and the static term SG-I/L's to
+  1.6e-15: on H2O/6-31G, also with its response factors cut, C2/STO-3G (excitations of norm −1) and H4/STO-3G at the
+  couplings −0.3 and 0.4 + 0.3i. On the same starts `'first'` equals the integral of G^(0) Σ^(1)_c G^(0) on 200 nodes,
+  with Σ^(1)_c from its poles, to 2.9e-15, and its trace is zero to 5e-16.
+- The static term of a random density equals the explicit sum over the integrals to 2.3e-14, on the start whose response
+  factors are cut and so give other integrals.
+- The coupling expansion on H4/STO-3G: both densities at λ² are the exact second-order density, from perturbation theory
+  in all determinants (1.5e-13), and Δ at λ³ and λ⁴ is the diagram set of its definition for either (7e-16). At λ⁵ the
+  two differ. Σ^(2) − Σ^(0) with P-dyn and BSE(2)'s response equals the exact self-energy's diagrams, 2 at λ² and 14 at
+  λ³, with either kernel (1.6e-16). Without the update Δ's four are missing.
+- For the ten variants at cycle 1's levels on H4 and LiH/STO-3G Δ is the same explicit sum, the pole lists stay the same
+  bits, and every form of the self-energy, also of the vertex's parts alone, is the lists plus Δ. The roots solve the
+  new equation (6.3e-14), and those of the four variants with BSE(2)'s response are the rule's among all of its roots.
+- Without the option, and with a change of zero, the static term is zero and the roots are the same bits. Refused, each
+  with its reason, are an unknown name, a matrix of another shape, of words or booleans, with a nan or an imaginary
+  part, the density in place of its change, the option with `closure='dyson'`, grids that do not converge, a whole line
+  with a pole that has crossed μ, and a start whose TDHF is unstable.
+
 ## The IP panel at cycle 1
 
 Milestone 1's panel note (the project's notes, 2026-12-07) sets the exact cycle-1 roots of the 26 labels of the IP
@@ -1495,6 +1561,9 @@ In `src/Base/numerics/constants.py`, each with its reason there:
 | CLOSED_FORMS_CONFLUENT_PAIR | 1e-12 | a pair whose level difference is below this is confluent: no pole, the backend's Ω = 0 term |
 | CLOSED_FORMS_CONFLUENT_GAP | 1e-6 | two poles of one of cycle 2's partial fractions closer than this (Ha) are refused (ConfluentPoles), or kept whole as a pair term by the one-orbital paths (E_m − w_ν = D_k, while Ω_S = Ω_V + Ω_T has CLOSED_FORMS_TRIPLE_GAP there), and a pole of W^(2) whose real part lies this close to zero is refused (UnstableScreening) |
 | CLOSED_FORMS_DEFECTIVE_COND | 1e10 | a boson matrix whose eigenvectors' condition number in the 1-norm exceeds this is refused as defective (a double pole of W^(2), not carried). Below it a condition number c costs about c × 1e-16 of relative accuracy |
+| CLOSED_FORMS_DENSITY_GRIDS | 20, 40, … 640 | nodes of the grids on which the density of cycle 1's whole line (CB-B2's `density='whole'`) is taken in turn |
+| CLOSED_FORMS_DENSITY_TOL | 1e-8 | the largest difference of an element between two such grids in a row at which the finer one is taken (itself off by at most 2e-12 for atoms up to Ar, 1e-9 for HBr) |
+| CLOSED_FORMS_DENSITY_TRACE | 0.25 | a change of the density whose trace per spin is larger is refused for CB-B2's static term: the density given in place of its change, or a quasiparticle pole of G^(1) that has crossed μ. Cycle 1 changes it by at most 0.013 on 23 molecules |
 | CLOSED_FORMS_EXP_CLUSTER | 2.0 | the evaluator's divided differences of exp(−β x) use the recurrence over points at least this over β apart, and the cluster's Taylor series below |
 | CLOSED_FORMS_EXP_TAYLOR | 30 | the last term of that Taylor series, whose terms fall as 2^j / j! within a cluster (4e-24 at j = 30) |
 | CLOSED_FORMS_ENDS_MB | 8 | the chunks of ends of χ^(2) at one frequency and of route C's closures, which are the tasks of the forked workers, take at most this many MB of vertex |

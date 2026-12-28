@@ -945,7 +945,7 @@ class SGILCycle2:
     @classmethod
     def from_backend(cls, alg, coupling=1.0):
         """Cycle 2 on a backend's own start and factors."""
-        return cls(Start.from_backend(alg), coupling)
+        return cls(Start.from_backend(alg), coupling=coupling)
 
     def orbital_irreps(self):
         """The irreps of the orbitals (n,), one irrep (0) for all of them without a point group."""

@@ -183,8 +183,9 @@ def check_sgil_limit(cases):
         d_diag, d_root = 0.0, 0.0
         for p in (st.nocc - 2, st.nocc - 1, st.nocc):
             d_diag = most(d_diag, rel(diagonal_at(*cb.sigma_c_diagonal(p), z), diagonal_at(*sg.sigma_c_diagonal(p), z)))
-            r1, r2 = cb.quasiparticle(p)[0], sg.quasiparticle(p)[0]
-            d_root = most(d_root, abs(r1.energy - r2.energy), abs(r1.weight - r2.weight))
+            want = sg.quasiparticle(p)[0]
+            for root in (cb.quasiparticle(p)[0], cb.quasiparticles([p])[0][0]):
+                d_root = most(d_root, abs(root.energy - want.energy), abs(root.weight - want.weight))
         ok &= check(most(d_list, d_diag, d_root) < ROUNDING_TOL,
                     f"{name}: closure 'dyson', kernel 'L1', response 'TDHF' at the start's levels = SG-I/L",
                     f'list {d_list:.1e}, one-orbital path {d_diag:.1e}, roots and Z {d_root:.1e}')
@@ -576,9 +577,9 @@ def rule(w, Z, e_p, z_max):
     return kept, bool(good), sorted({*good, house} - {kept}, key=lambda k: abs(w[k] - e_p))
 
 
-def element(z, r, pairs=None):
+def element(z, r, pairs=None, static=0.0):
     none = np.zeros(0, dtype=complex)
-    return PairedPoleSum(np.zeros((1, 1)), np.asarray(z, dtype=complex), np.asarray(r, dtype=complex)[:, None, None],
+    return PairedPoleSum(np.array([[static]]), np.asarray(z, dtype=complex), np.asarray(r, dtype=complex)[:, None, None],
                          (none, none, none) if pairs is None else pairs)
 
 
@@ -598,17 +599,19 @@ def check_root_rule(cases):
             w, Z = all_roots(z, r)
             for z_max, weight in zip((1.0, CLOSED_FORMS_Z_MAX, 10.0), weights):
                 want, good, others = rule(w, Z, 0.0, z_max)
-                out = {}
-                root = paired_root(0, 0.0, element(z, r), out=out, z_max=z_max, **options)
-                err = most(err, abs(root.energy - w[want]), abs(root.weight - Z[want]))
-                told &= abs(Z[want] / weight - 1.0) < 0.02 and ('compressed' in out) == (how == 'compressed')
-                if z_max > 1.0:
-                    told &= out['quasiparticle'] == good and out['z_above_one'] == bool(Z[want] > 1.0)
-                    listed = np.array(out['others']).reshape(-1, 2)
-                    told &= len(listed) == len(others) and np.abs(
-                        listed - np.column_stack([w[others], Z[others]])).max(initial=0.0) < ROOT_TOL
+                for e_p in (0.0, -0.6):                             # the level e_p + the static part stays at zero
+                    out = {}
+                    root = paired_root(0, e_p, element(z, r, static=-e_p), out=out, z_max=z_max, **options)
+                    err = most(err, abs(root.energy - w[want]), abs(root.weight - Z[want]))
+                    told &= abs(Z[want] / weight - 1.0) < 0.02 and ('compressed' in out) == (how == 'compressed')
+                    if z_max > 1.0:
+                        told &= out['quasiparticle'] == good and out['z_above_one'] == bool(Z[want] > 1.0)
+                        listed = np.array(out['others']).reshape(-1, 2)
+                        told &= len(listed) == len(others) and np.abs(
+                            listed - np.column_stack([w[others], Z[others]])).max(initial=0.0) < ROOT_TOL
         ok &= check(err < ROOT_TOL and told, f'z_max 1, {CLOSED_FORMS_Z_MAX:g}, 10 on {what}: the root nearest the level '
-                    'with Z in [0.5, z_max], else the largest Z in (0, 1], the others listed',
+                    'with Z in [0.5, z_max], else the largest Z in (0, 1], the others listed, also with the level '
+                    'split into e_p and a static part',
                     f"Z {', '.join(f'{x:.3f}' for x in weights)}; {err:.1e} against all roots")
     z, r = (np.array(x) for x in ROOT_CASES[0][:2])
     w0, held = paired_root(0, 0.0, element(z, r), z_max=CLOSED_FORMS_Z_MAX).energy, []

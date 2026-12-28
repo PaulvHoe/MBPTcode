@@ -4876,6 +4876,22 @@ CLOSED_FORMS_ROW_BATCH = 16
 # the third from the pair leaves two residues of opposite sign that cancel to rounding times their size, in Ha^2. Above
 # this the element is refused (ConfluentPoles). 1e-12 Ha^2 moves the self-energy by 1e-10 Ha at 0.01 Ha from the poles.
 CLOSED_FORMS_TRIPLE_LOSS = 1e-12
+# CLOSED_FORMS_DENSITY_GRIDS, CLOSED_FORMS_DENSITY_TOL: the density of cycle 1's whole line G^(1) for CB-B2's static
+# term (`closed_forms.cb_b2_cycle2.cycle1_density`, 'whole', 2026-12-28) is an integral over z = mu + i w. It is taken
+# on Gauss-Legendre grids of these numbers of nodes in turn (`gauss_legendre_grid` at the scale 1 Ha) until two in a row
+# agree to CLOSED_FORMS_DENSITY_TOL in every element, and the finer one is kept. Against 320 nodes that one was off by
+# at most 2e-12 for atoms up to Ar and by 1e-9 for HBr/STO-3G. Frozen cores took 40 or 80 nodes (6-31+G* and
+# aug-cc-pVTZ, gaps from 5 to 30 eV) and all electrons 80 or 160, since the deep levels need more. A real pole of G^(1)
+# closer than about 4e-4 Ha to the line Re z = mu uses up the grids, which raises RuntimeError.
+CLOSED_FORMS_DENSITY_GRIDS = (20, 40, 80, 160, 320, 640)
+CLOSED_FORMS_DENSITY_TOL = 1e-8
+# CLOSED_FORMS_DENSITY_TRACE: a change of the density whose trace per spin is larger, half an electron in all, is
+# refused for that static term (2026-12-28). Cycle 1 changes it by 0.013 at most on 23 molecules in aug-cc-pVTZ. The
+# density itself, given in place of its change, has the trace n_o >= 1. A quasiparticle pole of G^(1) that has crossed
+# mu adds its weight to the whole line's (half of it where it lies on mu, which the grids do not notice). Of 1751 random
+# starts with three and four levels the bar refuses 195 of the 196 whose number of poles left of mu has changed, and 2
+# of the others.
+CLOSED_FORMS_DENSITY_TRACE = 0.25
 # CLOSED_FORMS_POLE_MERGE: the real axis of a closed form (`closed_forms.realaxis`: the diagonal quasiparticle
 # equation and `line_pole`) takes poles closer than this (Hartree) as one, with their residues summed. Degenerate levels
 # and degenerate excitations (closed shells of atoms) give poles equal to rounding, up to 5e-14 apart on Ne/6-31G and

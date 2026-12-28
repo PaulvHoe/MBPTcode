@@ -17,7 +17,8 @@ from either kernel have one excitation of norm -1 each, some below and some abov
    blocks, and the screened slot rules with W = v give the rule 'v'.
 2. Sigma^(2) - Sigma^(0) of all ten variants at the start's levels against the backend by their definitions,
    sigma_il(G, V L) with the vertex V = K + K_c or K + K_eff and the closing response L. K_eff is the code's own here
-   (check 1 for L^(1)). With the sign left out every variant that has such an excitation misses it.
+   (check 1 for L^(1)). With the sign left out every variant that has such an excitation misses it. `from_backend` gives
+   the closed form of the same start.
 3. All ten variants at the start's and at cycle 1's levels against the coupling 1 + 0i, whose amplitudes come from a
    complex problem, normalized without a complex conjugate and without the solver for negative norms. Both take the same
    K_eff.
@@ -40,6 +41,7 @@ Measured on one thread (16 s, 0.19 GB, 2026-12-23), relative to the largest elem
 | 1. a general seed against the raw blocks, the screened rules with W = v | 5.3e-15, 0 | ROUTE_TOL |
 | 2. the variants against the backend after a Richardson step, P-dyn and P-ph | 9.3e-4, 1.1e-5 | BACKEND_TOL |
 | 2. the least miss of the eight variants with the sign left out | 0.057 | above 0.02 |
+| 2. `from_backend` against the closed form of the start | 0 | ROUTE_TOL |
 | 3. the variants against the coupling 1 + 0i | 4.0e-14 | ROUTE_TOL |
 | 4. the pole list against the body form and against the one pass | 2.7e-14, 3.4e-13 | ROUTE_TOL |
 | 4. the roots (Ha) and Z, the response against its linear equations | 5.8e-14, 5.8e-15 | ROUTE_TOL |
@@ -236,6 +238,9 @@ def check_backend(system, st):
             negative.append(v)
     ok = all(errs[v] < BACKEND_TOL[v[2]] for v in VARIANTS)
     print('      ' + ', '.join(f"{'/'.join(v)} {errs[v]:.1e} ({misses[v]:.1e})" for v in VARIANTS))
+    alg = MatsubaraBackend(system, 'HF', Numerics(hedin=dict(beta=BETA, n_vertex=BOX, m_vertex=BOX)))
+    own = rel(cycles['L0', 'L2', 'dyn'].sigma_c()(z), CBB2Cycle2.from_backend(alg).sigma_c()(z))
+    ok &= check(own < ROUTE_TOL, 'the model: from_backend = the closed form of the same start', f'{own:.1e}')
     worst = {end: most(*(errs[v] for v in VARIANTS if v[2] == end)) for end in ('dyn', 'ph')}
     least = np.min([misses[v] for v in negative])
     return check(ok and len(negative) == 8 and least > 0.02,
